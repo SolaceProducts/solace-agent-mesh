@@ -55,7 +55,7 @@
         "@xyflow/react": "12.12.1",
         "class-variance-authority": "0.7.1",
         "clsx": "2.1.1",
-        "dompurify": "3.4.18",
+        "dompurify": "3.5.1",
         "html-react-parser": "6.1.10",
         "js-yaml": "4.3.2",
         "json-edit-react": "2.0.5",
