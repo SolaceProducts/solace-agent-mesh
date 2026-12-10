@@ -32,6 +32,7 @@ var nodeBaselines = map[string]map[string]any{
 
 var nodeKeysProbedElsewhere = map[string][]string{
 	"decision": {"questions", "route_on", "routes", "min_confidence", "escalate", "escalation_mode", "default", "on_provider_error", "image_resolution", "video_resolution"},
+	"tool":     {"volume_bindings"},
 }
 
 func TestWorkflowSchemaTopLevelKeysAreParsed(t *testing.T) {
@@ -159,6 +160,8 @@ func probeValue(t *testing.T, f FieldSchema) any {
 		return map[string]any{"limit": 7}
 	case "*DecisionProviderConfig":
 		return map[string]any{"model_alias": "probe"}
+	case "[]volumeslot.Slot":
+		return []any{map[string]any{"name": "probe", "provision": "static", "volume_id": "probe"}}
 	case "[]SwitchCase":
 		return []any{map[string]any{"condition": "probe", "node": "probe"}}
 	default:

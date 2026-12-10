@@ -29,6 +29,9 @@ func TestEmbeddedGoSDKMatchesLiveSource(t *testing.T) {
 		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
+		if isMainModuleOnly(name) {
+			continue
+		}
 		liveFiles = append(liveFiles, name)
 	}
 

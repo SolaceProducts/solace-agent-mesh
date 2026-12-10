@@ -257,7 +257,17 @@ func summarize(ctx context.Context, p SummarizeParams, tc *sdk.ToolContext) (*sd
 }
 ```
 
-LLM calls require the STR to be configured with an LLM service. If not available, `CallLLM` returns an error.
+#### Which model `CallLLM` uses
+
+`CallLLM` does not use the calling agent's model. The STR picks the model for each call, in this order:
+
+1. `_model_alias` in the tool's `tool_config`, set for this tool by whoever configures the toolset, skill or agent.
+2. The STR's `tool_model_alias` setting (environment variable `STR_TOOL_MODEL_ALIAS`).
+3. `general`, the platform's default model.
+
+Each value is the alias of a chat model configuration on the platform. A tool does not declare `_model_alias` in its config schema; every remote tool accepts it, and the platform refuses an alias that names no model configuration, a model that is not configured, or a decision model. Do not declare a config field of your own with that name.
+
+When the platform cannot resolve the alias at call time, `CallLLM` returns an error rather than using a different model, with one exception. An alias set in `_model_alias` always fails this way, even `general`. When the tool sets no `_model_alias` and `tool_model_alias` is unset or `general`, the STR falls back to its own `model` settings (`LLM_SERVICE_*`). With neither available, `CallLLM` returns an error.
 
 ## Result Types
 

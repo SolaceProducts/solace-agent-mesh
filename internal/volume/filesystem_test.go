@@ -238,8 +238,8 @@ func TestFilesystemStore_CleanupExpired(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CleanupExpired: %v", err)
 	}
-	if removed != 1 {
-		t.Errorf("removed = %d, want 1", removed)
+	if len(removed) != 1 || removed[0].ID != id1 || removed[0].CreatorType != CallerHuman {
+		t.Errorf("removed = %v, want only %s, created by a human", removed, id1)
 	}
 
 	if _, err := os.Stat(filepath.Join(store.root, id1)); !os.IsNotExist(err) {
@@ -274,6 +274,91 @@ func TestFilesystemStore_RecordAccessNotFound(t *testing.T) {
 	if err := store.RecordAccess(context.Background(), "nope"); err != ErrNotFound {
 		t.Errorf("expected ErrNotFound, got %v", err)
 	}
+}
+
+func TestRecordAccessRestartsTheTTLOfAVolumeThatHasNotExpired(t *testing.T) {
+	t.Parallel()
+
+	type store interface {
+		Service
+		setExpiry(t *testing.T, id string, at time.Time)
+	}
+	stores := map[string]func(t *testing.T) store{
+		"filesystem": func(t *testing.T) store { return expiryFilesystemStore{newTestFilesystemStore(t)} },
+		"shared list database": func(t *testing.T) store {
+			return expiryFilesystemStore{processesSharingOneVolumeList(t, 1)[0]}
+		},
+		"memory": func(*testing.T) store { return expiryMemoryStore{NewMemoryStore()} },
+	}
+	ttl := time.Hour
+	for _, tc := range []struct {
+		name          string
+		ttl           *time.Duration
+		expiresIn     time.Duration
+		wantExpiresIn *time.Duration
+	}{
+		{name: "an hour TTL ten minutes from expiry gets a fresh hour", ttl: &ttl, expiresIn: 10 * time.Minute, wantExpiresIn: &ttl},
+		{name: "a volume already past its expiry stays expired", ttl: &ttl, expiresIn: -time.Minute, wantExpiresIn: durationPtr(-time.Minute)},
+		{name: "a volume without a TTL never gains an expiry", wantExpiresIn: nil},
+	} {
+		for storeName, newStore := range stores {
+			t.Run(storeName+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				ctx := t.Context()
+				s := newStore(t)
+				id, err := s.Create(ctx, CreateOptions{Name: "v", UserID: "u", CreatorType: CallerAgent, TTL: tc.ttl})
+				if err != nil {
+					t.Fatalf("Create: %v", err)
+				}
+				if tc.ttl != nil {
+					s.setExpiry(t, id, time.Now().Add(tc.expiresIn))
+				}
+
+				before := time.Now()
+				if accessErr := s.RecordAccess(ctx, id); accessErr != nil {
+					t.Fatalf("RecordAccess(%s): %v", id, accessErr)
+				}
+				v, err := s.Get(ctx, id)
+				if err != nil {
+					t.Fatalf("Get: %v", err)
+				}
+
+				if tc.wantExpiresIn == nil {
+					if v.ExpiresAt != nil {
+						t.Fatalf("ExpiresAt = %v, want none", *v.ExpiresAt)
+					}
+					return
+				}
+				if v.ExpiresAt == nil {
+					t.Fatal("ExpiresAt = none, want a time")
+				}
+				want := before.Add(*tc.wantExpiresIn)
+				if diff := v.ExpiresAt.Sub(want); diff < -2*time.Second || diff > 2*time.Second {
+					t.Errorf("ExpiresAt = %v, want %v", *v.ExpiresAt, want)
+				}
+			})
+		}
+	}
+}
+
+func durationPtr(d time.Duration) *time.Duration { return &d }
+
+type expiryFilesystemStore struct{ *FilesystemStore }
+
+func (s expiryFilesystemStore) setExpiry(t *testing.T, id string, at time.Time) {
+	t.Helper()
+	if _, err := s.db.ExecContext(t.Context(), "UPDATE volumes SET expires_at = ? WHERE id = ?", at.Unix(), id); err != nil {
+		t.Fatalf("set expires_at: %v", err)
+	}
+}
+
+type expiryMemoryStore struct{ *MemoryStore }
+
+func (s expiryMemoryStore) setExpiry(t *testing.T, id string, at time.Time) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.volumes[id].ExpiresAt = &at
 }
 
 func TestFilesystemStore_SessionAffinity(t *testing.T) {
@@ -358,8 +443,8 @@ func TestFilesystemStore_CleanupExpiredCascadesSessionAssociations(t *testing.T)
 	if err != nil {
 		t.Fatalf("CleanupExpired: %v", err)
 	}
-	if removed != 1 {
-		t.Errorf("removed = %d, want 1", removed)
+	if len(removed) != 1 || removed[0].ID != id {
+		t.Errorf("removed = %v, want only %s", removed, id)
 	}
 
 	ids, _ := store.ListSessionVolumes(ctx, "sess-1")

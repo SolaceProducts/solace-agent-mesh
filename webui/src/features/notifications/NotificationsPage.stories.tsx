@@ -40,10 +40,10 @@ const inbox = {
 
 const categories = {
     data: [
-        { category: "scheduled_task", label: "Scheduled task results", enabled: true },
-        { category: "agent_message", label: "Messages from agents and workflows", enabled: true },
-        { category: "hil", label: "Tool approvals and agent input requests", enabled: true },
-        { category: "chat_share", label: "Chats shared with me", enabled: true },
+        { category: "scheduled_task", label: "Scheduled task results", enabled: true, alwaysInInbox: false },
+        { category: "agent_message", label: "Messages from agents and workflows", enabled: true, alwaysInInbox: false },
+        { category: "hil", label: "Tool approvals and agent input requests", enabled: true, alwaysInInbox: true },
+        { category: "chat_share", label: "Chats shared with me", enabled: true, alwaysInInbox: false },
     ],
     meta: { pagination: { pageNumber: 1, pageSize: 50, totalPages: 1, count: 4, nextPage: null } },
 };

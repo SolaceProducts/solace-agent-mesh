@@ -196,7 +196,7 @@ func TestResolveNetworkBindings_NoBindingsForTool(t *testing.T) {
 }
 
 func TestResolveVolumeBindings_PropagatesAllowExec(t *testing.T) {
-	a := volumeTestAgent(AgentConfig{
+	a, vrc := volumeTestAgentWithStaticVolumes(t, AgentConfig{
 		Name: "test",
 		VolumeSlots: []VolumeSlot{
 			{Name: "code", Provision: "static", VolumeID: "vol-code", AllowExec: true},
@@ -206,7 +206,7 @@ func TestResolveVolumeBindings_PropagatesAllowExec(t *testing.T) {
 			"tool": {"workspace": "code", "reference": "docs"},
 		},
 	})
-	got, err := a.resolveVolumeBindings("tool", nil)
+	got, err := a.resolveVolumeBindings("tool", vrc)
 	if err != nil {
 		t.Fatalf("resolveVolumeBindings: %v", err)
 	}

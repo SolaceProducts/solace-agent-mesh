@@ -131,3 +131,71 @@ func TestSpendLedgerRepo_CostByTraceReportsAFailedBatch(t *testing.T) {
 		t.Errorf("costs = %v, err = %v; want the failure reported and no partial costs", costs, err)
 	}
 }
+
+func TestSpendLedgerRepo_CostByTraceTask(t *testing.T) {
+	db := TestDB(t)
+	repo := NewSpendLedgerRepo(db)
+	ctx := t.Context()
+
+	owner := idgen.New()
+	filed := func(e SpendLedgerEntry, trace string, task *string, edit func(*SpendLedgerEntry)) SpendLedgerEntry {
+		e.ID = idgen.New()
+		e.TraceID, e.TaskID = &trace, task
+		if edit != nil {
+			edit(&e)
+		}
+		return e
+	}
+	ownedBy := func(id string) func(*SpendLedgerEntry) {
+		return func(e *SpendLedgerEntry) { e.UserID, e.UserSub = &id, nil }
+	}
+	bySubject := func(sub string) func(*SpendLedgerEntry) {
+		return func(e *SpendLedgerEntry) { e.UserID, e.UserSub = nil, &sub }
+	}
+	priced := pricedLedgerEntry()
+	entries := []SpendLedgerEntry{
+		filed(priced, "trace-a", new("root"), ownedBy(owner)),
+		filed(priced, "trace-a", new("root"), ownedBy(owner)),
+		filed(priced, "trace-a", new("sub"), ownedBy(owner)),
+		filed(unpricedLedgerEntry(), "trace-a", new("sub"), ownedBy(owner)),
+		filed(priced, "trace-a", nil, ownedBy(owner)),
+		filed(priced, "trace-b", new("other-root"), bySubject("carol")),
+		filed(priced, "trace-c", new("unasked"), ownedBy(owner)),
+	}
+	if _, err := repo.Insert(ctx, entries); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	const call = 28_200_000
+	asked := []string{"trace-b", "trace-a", "trace-a", "trace-none"}
+
+	for _, tc := range []struct {
+		name string
+		user *LedgerUser
+		want []TaskCost
+	}{
+		{"every user", nil, []TaskCost{
+			{TraceID: "trace-a", TaskID: "root", Cost: 2 * call, Calls: 2},
+			{TraceID: "trace-a", TaskID: "sub", Cost: call, Calls: 2, Unpriced: 1},
+			{TraceID: "trace-b", TaskID: "other-root", Cost: call, Calls: 1},
+		}},
+		{"one user by id", &LedgerUser{ID: owner}, []TaskCost{
+			{TraceID: "trace-a", TaskID: "root", Cost: 2 * call, Calls: 2},
+			{TraceID: "trace-a", TaskID: "sub", Cost: call, Calls: 2, Unpriced: 1},
+		}},
+		{"one user by subject", &LedgerUser{Sub: "carol"}, []TaskCost{
+			{TraceID: "trace-b", TaskID: "other-root", Cost: call, Calls: 1},
+		}},
+		{"a user with nothing filed", &LedgerUser{ID: idgen.New()}, nil},
+	} {
+		got, err := repo.CostByTraceTask(ctx, asked, tc.user)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if fmt.Sprint(got) != fmt.Sprint(tc.want) {
+			t.Errorf("%s = %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+	if none, err := repo.CostByTraceTask(ctx, nil, nil); err != nil || len(none) != 0 {
+		t.Errorf("no traces = %v, %v", none, err)
+	}
+}

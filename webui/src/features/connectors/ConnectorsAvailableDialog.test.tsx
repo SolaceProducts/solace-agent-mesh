@@ -13,7 +13,9 @@ import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vite
 import { mockConnectorSchemas } from "@/testing/data";
 import { getPaginatedMeta } from "@/testing/helpers";
 
+import awsLogo from "./assets/aws.svg";
 import exaLogo from "./assets/exa.svg";
+import mcpLogo from "./assets/mcp.svg";
 import tavilyLogo from "./assets/tavily.svg";
 import meta from "./ConnectorsAvailableDialog.stories";
 
@@ -64,5 +66,43 @@ describe("ConnectorsAvailableDialog web search cards", () => {
 
         await user.click(card);
         expect(handleCreateConnector).toHaveBeenCalledWith(expect.objectContaining({ type: "web_search", subtype }));
+    });
+});
+
+describe("ConnectorsAvailableDialog MCP cards", () => {
+    beforeAll(() => server.listen());
+    afterEach(() => server.resetHandlers());
+    afterAll(() => server.close());
+
+    test("lists AWS Context under Apps, not Custom, with the AWS logo and its MCP type line", async () => {
+        const user = userEvent.setup();
+        render(<Picker />);
+        await user.click(await screen.findByTestId("createConnector"));
+        const dialog = await screen.findByRole("dialog");
+
+        const card = await within(dialog).findByTestId("connector-type-mcp-aws_context");
+
+        expect(within(card).getByText("AWS Context")).toBeInTheDocument();
+        expect(within(card).getByText("MCP")).toBeInTheDocument();
+        expect(within(card).queryByText("Convert any MCP server into a connector for your agents.")).not.toBeInTheDocument();
+        expect(within(card).getByRole("img", { name: "AWS Context" })).toHaveAttribute("src", awsLogo);
+
+        await user.click(card);
+        expect(handleCreateConnector).toHaveBeenCalledWith(expect.objectContaining({ type: "mcp", subtype: "aws_context" }));
+    });
+
+    test("keeps the generic MCP description on the remote MCP card", async () => {
+        const user = userEvent.setup();
+        render(<Picker />);
+        await user.click(await screen.findByTestId("createConnector"));
+        const dialog = await screen.findByRole("dialog");
+        await user.click(within(dialog).getByTestId("custom"));
+
+        const card = await within(dialog).findByTestId("connector-type-mcp-remote");
+        expect(within(dialog).queryByTestId("connector-type-mcp-aws_context")).not.toBeInTheDocument();
+
+        expect(within(card).getByText("Remote MCP")).toBeInTheDocument();
+        expect(within(card).getByText("Convert any MCP server into a connector for your agents.")).toBeInTheDocument();
+        expect(within(card).getByRole("img", { name: "Remote MCP" })).toHaveAttribute("src", mcpLogo);
     });
 });

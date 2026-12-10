@@ -129,8 +129,10 @@ func injectToolEnums(schemaYAML []byte) ([]byte, error) {
 		if props := yamlMapGet(bg, "properties"); props != nil {
 			if gn := yamlMapGet(props, "group_name"); gn != nil {
 				groups := make([]string, 0, len(ValidBuiltinGroups))
-				for name := range ValidBuiltinGroups {
-					groups = append(groups, name)
+				for name, info := range ValidBuiltinGroups {
+					if !info.hidden() {
+						groups = append(groups, name)
+					}
 				}
 				slices.Sort(groups)
 
@@ -155,7 +157,7 @@ func injectToolEnums(schemaYAML []byte) ([]byte, error) {
 			if tn := yamlMapGet(props, "tool_name"); tn != nil {
 				names := make([]string, 0, len(ValidBuiltinToolNames))
 				for name := range ValidBuiltinToolNames {
-					if !UngroupedBuiltinToolNames[name] {
+					if !UngroupedBuiltinToolNames[name] && !builtinToolNameHidden(name) {
 						names = append(names, name)
 					}
 				}

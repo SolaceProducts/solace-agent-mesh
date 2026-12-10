@@ -83,7 +83,7 @@ func requestAuthFields(r *http.Request) []any {
 	}
 	fields := []any{
 		"method", r.Method,
-		"path", LoggablePath(r),
+		"path", capAuthLogField(LoggablePath(r)),
 		"clientIP", capAuthLogField(clientIP(r)),
 		"userAgent", capAuthLogField(r.UserAgent()),
 	}
@@ -94,13 +94,18 @@ func requestAuthFields(r *http.Request) []any {
 }
 
 const (
-	sharePathPrefix      = "/api/v1/share/"
-	sharePathPlaceholder = sharePathPrefix + "..."
+	sharePathPrefix              = "/api/v1/share/"
+	sharePathPlaceholder         = sharePathPrefix + "..."
+	artifactSharePathPrefix      = "/api/v1/artifactShares/"
+	artifactSharePathPlaceholder = artifactSharePathPrefix + "..."
 )
 
 func LoggablePath(r *http.Request) string {
-	if strings.HasPrefix(r.URL.Path, sharePathPrefix) {
+	switch {
+	case strings.HasPrefix(r.URL.Path, sharePathPrefix):
 		return sharePathPlaceholder
+	case strings.HasPrefix(r.URL.Path, artifactSharePathPrefix):
+		return artifactSharePathPlaceholder
 	}
 	return r.URL.Path
 }
@@ -109,7 +114,7 @@ const maxAuthLogFieldLen = 256
 
 func capAuthLogField(s string) string {
 	if len(s) > maxAuthLogFieldLen {
-		return s[:maxAuthLogFieldLen]
+		return strings.ToValidUTF8(s[:maxAuthLogFieldLen], "")
 	}
 	return s
 }
@@ -132,3 +137,5 @@ func clientIP(r *http.Request) string {
 	}
 	return r.RemoteAddr
 }
+
+func ClientIP(r *http.Request) string { return capAuthLogField(clientIP(r)) }

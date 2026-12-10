@@ -68,7 +68,7 @@ type Story = StoryObj<typeof meta>;
 
 export const Prompt: Story = {
     play: async () => {
-        const dialog = await screen.findByRole("dialog", { name: "Sign In Again to Keep Using Free Credits" });
+        const dialog = await screen.findByRole("dialog", { name: "Sign In Again to Keep Using Free Trial Credits" });
         await expect(within(dialog).getByRole("button", { name: "Sign In Again" })).toBeEnabled();
     },
 };

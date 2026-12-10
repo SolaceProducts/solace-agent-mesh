@@ -6,6 +6,8 @@
 package agent
 
 import (
+	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,26 +21,40 @@ type settledNotifyAnswer struct {
 	nacked chan struct{}
 }
 
-func queuedNotifyAnswer(t *testing.T, store session.Store, taskID string) *settledNotifyAnswer {
+type answerRecordingStore struct {
+	session.Store
+
+	recorded atomic.Int32
+}
+
+func (s *answerRecordingStore) RecordToolResult(ctx context.Context, taskID, corrID string, result *session.ToolCallResult) (int, error) {
+	remaining, err := s.Store.RecordToolResult(ctx, taskID, corrID, result)
+	if err == nil {
+		s.recorded.Add(1)
+	}
+	return remaining, err
+}
+
+func queuedNotifyAnswer(t *testing.T, taskID string, recordedOnce func() bool) *settledNotifyAnswer {
 	t.Helper()
 	settled := &settledNotifyAnswer{acked: make(chan bool, 4), nacked: make(chan struct{}, 4)}
 	plain := notifyAnswer(t, regionAnswer())
 	settled.msg = broker.NewDeliveredMessage("notify-"+taskID, plain.Topic, plain.Payload,
-		func() { settled.acked <- len(recordedAnswers(t, store, taskID)) == 1 },
+		func() { settled.acked <- recordedOnce() },
 		func() { settled.nacked <- struct{}{} },
 	)
 	return settled
 }
 
 func TestNotifyAnswerOnTheRequestQueueIsAckedOnlyOnceRecorded(t *testing.T) {
-	store := session.NewMemoryStore()
+	store := &answerRecordingStore{Store: session.NewMemoryStore()}
 	owner, _, _ := replicaOf(t, store, "owner")
 	survivor, _, _ := replicaOf(t, store, "survivor")
 	state := pausedOnQuestion(t, store, owner, "task-ask")
 	owner.pausedTasks.Delete("task-ask")
 	loseOwner(t, store, state, 1)
 	swallowResumes(t)
-	answer := queuedNotifyAnswer(t, store, "task-ask")
+	answer := queuedNotifyAnswer(t, "task-ask", func() bool { return store.recorded.Load() == 1 })
 
 	survivor.routeMessageFrom(t.Context(), answer.msg, true)
 
@@ -70,7 +86,7 @@ func TestNotifyAnswerThatCannotBeRecordedIsRedeliveredOnlyFromTheRequestQueue(t 
 			owner.pausedTasks.Delete("task-ask")
 			loseOwner(t, store, state, 1)
 			store.recordFailures.Store(1 << 20)
-			answer := queuedNotifyAnswer(t, base, "task-ask")
+			answer := queuedNotifyAnswer(t, "task-ask", func() bool { return len(recordedAnswers(t, base, "task-ask")) == 1 })
 
 			survivor.routeMessageFrom(t.Context(), answer.msg, tc.onRequestQueue)
 
@@ -105,7 +121,7 @@ func TestNotifyAnswerForACheckpointThisReplicaCannotReadIsNackedSoAnotherReplica
 	}); err != nil {
 		t.Fatalf("overwrite the checkpoint: %v", err)
 	}
-	answer := queuedNotifyAnswer(t, store, "task-ask")
+	answer := queuedNotifyAnswer(t, "task-ask", func() bool { return len(recordedAnswers(t, store, "task-ask")) == 1 })
 
 	survivor.routeMessageFrom(t.Context(), answer.msg, true)
 

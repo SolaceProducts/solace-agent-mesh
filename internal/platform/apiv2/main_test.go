@@ -17,6 +17,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/budget"
@@ -87,6 +88,14 @@ func newTestServer(t *testing.T) *httptest.Server {
 	return srv
 }
 
+var featureCatalog = sync.OnceValues(func() ([]features.Definition, error) {
+	reg := features.NewRegistry()
+	if err := features.LoadFlags(reg); err != nil {
+		return nil, err
+	}
+	return reg.All(), nil
+})
+
 var wrapTestBroker func(broker.Broker) broker.Broker
 
 var testUsageReporter runtime.Component
@@ -119,10 +128,12 @@ func newTestCoreWithAuth(t *testing.T, machineTokens bool, gate *budget.Gate, ex
 	}
 	t.Setenv("SAM_DATA_DIR", t.TempDir())
 	t.Setenv("SAM_PLATFORM_ALLOW_PRIVATE_MCP", "true")
-	reg := features.NewRegistry()
-	if err := features.LoadFlags(reg); err != nil {
+	flags, err := featureCatalog()
+	if err != nil {
 		t.Fatalf("load feature flags: %v", err)
 	}
+	reg := features.NewRegistry()
+	reg.Register(flags...)
 	deps := &entplatform.RouteDeps{FeatureRegistry: reg, IsRBACAuthority: true}
 	for _, c := range configure {
 		c(deps)

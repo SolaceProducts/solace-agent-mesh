@@ -8,6 +8,7 @@ package sharing
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -50,7 +51,9 @@ func (r *recordingAuditLogger) LogTemplateDeleted(_ context.Context, e auth.Temp
 }
 
 func (r *recordingAuditLogger) LogActivationChange(_ context.Context, _ auth.ActivationChangeEvent) {}
-func (r *recordingAuditLogger) LogConsentChange(_ context.Context, _ auth.ConsentChangeEvent)       {}
+
+func (*recordingAuditLogger) LogVolumeChange(_ context.Context, _ auth.VolumeChangeEvent)     {}
+func (r *recordingAuditLogger) LogConsentChange(_ context.Context, _ auth.ConsentChangeEvent) {}
 
 func (r *recordingAuditLogger) snapshot() (
 	[]auth.ShareGrantEvent,
@@ -700,5 +703,29 @@ func TestPromptService_GetShares_IgnoresOtherResourceTypes(t *testing.T) {
 	}
 	if len(shares) != 0 {
 		t.Errorf("len(shares) = %d, want 0 (project-type share must not leak)", len(shares))
+	}
+}
+
+func TestPromptService_BatchShare_RefusesMoreThanTheGroupLimit(t *testing.T) {
+	db := store.TestDB(t)
+	svc := NewPromptService(func() *store.DB { return db }, nil)
+	group := promptShareTestFixture(t, db, "owner@example.com", nil)
+
+	fill := make([]entrypoint.ShareRequest, entrypoint.MaxPromptGroupShares)
+	for i := range fill {
+		fill[i] = entrypoint.ShareRequest{UserEmail: fmt.Sprintf("user%d@example.com", i), AccessLevel: "resource_viewer"}
+	}
+	if _, err := svc.BatchShare(t.Context(), group.ID, fill, "owner@example.com"); err != nil {
+		t.Fatal(err)
+	}
+
+	extra := []entrypoint.ShareRequest{{UserEmail: "one-more@example.com", AccessLevel: "resource_viewer"}}
+	if _, err := svc.BatchShare(t.Context(), group.ID, extra, "owner@example.com"); !errors.Is(err, entrypoint.ErrShareLimit) {
+		t.Fatalf("BatchShare past the limit = %v, want ErrShareLimit", err)
+	}
+
+	again := []entrypoint.ShareRequest{{UserEmail: "user0@example.com", AccessLevel: "resource_editor"}}
+	if _, err := svc.BatchShare(t.Context(), group.ID, again, "owner@example.com"); err != nil {
+		t.Fatalf("BatchShare of an existing share at the limit = %v, want nil", err)
 	}
 }

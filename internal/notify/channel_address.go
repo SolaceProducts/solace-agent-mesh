@@ -20,6 +20,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/auth"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/httputil"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/idgen"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/notify/store"
 )
@@ -36,15 +37,13 @@ const (
 	msgNoLoginEmail        = "your SAM login has no single email address to look you up with; ask an administrator"
 )
 
-var channelDisplayNames = map[string]string{"slack": "Slack", "teams": "Microsoft Teams", "google_chat": "Google Chat"}
-
 func writeNotSeenOnChannel(w http.ResponseWriter, channelType string, logger *slog.Logger) {
 	name := channelDisplayName(channelType)
 	writeError(w, http.StatusBadRequest, fmt.Sprintf(msgNotSeenOnChannel, name, name), logger)
 }
 
 func channelDisplayName(channelType string) string {
-	if name, ok := channelDisplayNames[channelType]; ok {
+	if name, ok := httputil.ChatPlatformName(channelType); ok {
 		return name
 	}
 	return channelType

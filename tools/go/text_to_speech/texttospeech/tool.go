@@ -7,10 +7,12 @@ package texttospeech
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -30,6 +32,8 @@ const (
 	defaultLanguage = "en-US"
 	defaultAPIBase  = "https://generativelanguage.googleapis.com"
 )
+
+const missingAPIKey = "GEMINI_API_KEY is required in tool configuration"
 
 const ffmpegNotFound = "FFmpeg is required for audio/video processing but was not found on this host. " +
 	"Install it — Windows: winget install Gyan.FFmpeg; macOS: brew install ffmpeg; Linux: apt-get install ffmpeg."
@@ -81,10 +85,7 @@ func executeTTS(ctx context.Context, p TTSParams, tc *sdk.ToolContext) (*sdk.Res
 		return sdk.Error(ffmpegNotFound), nil
 	}
 
-	cfg, err := resolveTTSConfig(tc)
-	if err != nil {
-		return sdk.Error(err.Error()), nil
-	}
+	cfg := resolveTTSConfig(tc)
 
 	finalVoice := derefString(p.VoiceName)
 	if finalVoice == "" {
@@ -96,14 +97,18 @@ func executeTTS(ctx context.Context, p TTSParams, tc *sdk.ToolContext) (*sdk.Res
 	finalLanguage := getLanguageCode(firstNonEmpty(derefString(p.Language), cfg.language))
 
 	_ = tc.SendStatus("Calling Gemini TTS...")
-	pcm, err := geminiTTSGenerate(ctx, cfg, cfg.model,
-		fmt.Sprintf("Say in a clear voice: %s", p.Text), finalVoice, finalLanguage)
+	prompt := fmt.Sprintf("Say in a clear voice: %s", p.Text)
+	wav, model, err := synthesizeSpeech(ctx, tc, cfg,
+		sdk.SpeechRequest{Text: prompt, Voice: finalVoice, LanguageCode: finalLanguage},
+		func() ([]byte, error) {
+			return geminiTTSGenerate(ctx, cfg, cfg.model, prompt, finalVoice, finalLanguage)
+		})
 	if err != nil {
 		return sdk.Error(err.Error()), nil
 	}
 
 	_ = tc.SendStatus("Encoding MP3...")
-	mp3, err := wavToMP3(ctx, pcmToWAV(pcm))
+	mp3, err := wavToMP3(ctx, wav)
 	if err != nil {
 		return sdk.Error(err.Error()), nil
 	}
@@ -116,7 +121,7 @@ func executeTTS(ctx context.Context, p TTSParams, tc *sdk.ToolContext) (*sdk.Res
 		"source_text":          truncateStr(p.Text, 500),
 		"voice_name":           finalVoice,
 		"language":             finalLanguage,
-		"model":                cfg.model,
+		"model":                model,
 		"generation_tool":      "text_to_speech",
 		"generation_timestamp": time.Now().UTC().Format("2006-01-02T15:04:05.000000-07:00"),
 	}
@@ -159,7 +164,7 @@ type ttsConfig struct {
 	genderMap    map[string][]string
 }
 
-func resolveTTSConfig(tc *sdk.ToolContext) (*ttsConfig, error) {
+func resolveTTSConfig(tc *sdk.ToolContext) *ttsConfig {
 	c := &ttsConfig{
 		apiKey:       tc.GetConfigString("gemini_api_key", ""),
 		apiBase:      tc.GetConfigString("gemini_api_base", defaultAPIBase),
@@ -167,12 +172,36 @@ func resolveTTSConfig(tc *sdk.ToolContext) (*ttsConfig, error) {
 		defaultVoice: tc.GetConfigString("voice_name", defaultVoice),
 		language:     tc.GetConfigString("language", defaultLanguage),
 	}
-	if c.apiKey == "" {
-		return nil, fmt.Errorf("GEMINI_API_KEY is required in tool configuration")
-	}
 	c.toneMapping = toneMappingFromConfig(tc)
 	c.genderMap = genderMappingFromConfig(tc)
-	return c, nil
+	return c
+}
+
+func synthesizeSpeech(ctx context.Context, tc *sdk.ToolContext, cfg *ttsConfig, req sdk.SpeechRequest, viaGeminiKey func() ([]byte, error)) (wav []byte, model string, err error) {
+	res, err := tc.Synthesize(ctx, req)
+	switch {
+	case err == nil:
+		return res.Audio, cmp.Or(res.Model, cfg.model), nil
+	case errors.Is(err, sdk.ErrNoSpeechModel):
+	case errors.Is(err, sdk.ErrSpeechModelUnavailable) && cfg.apiKey != "":
+	default:
+		return nil, "", speechFailure(err)
+	}
+	if cfg.apiKey == "" {
+		return nil, "", errors.New(missingAPIKey)
+	}
+	pcm, err := viaGeminiKey()
+	if err != nil {
+		return nil, "", err
+	}
+	return pcmToWAV(pcm), cfg.model, nil
+}
+
+func speechFailure(err error) error {
+	if llmErr, ok := errors.AsType[*sdk.LLMError](err); ok {
+		return errors.New(llmErr.Message)
+	}
+	return err
 }
 
 func toneMappingFromConfig(tc *sdk.ToolContext) map[string][]string {

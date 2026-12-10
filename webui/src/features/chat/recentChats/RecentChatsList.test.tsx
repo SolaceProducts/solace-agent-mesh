@@ -5,17 +5,23 @@
 
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { beforeEach, describe, expect, test, vi } from "vitest";
+
+import { EPHEMERAL_TEST_AGENT_NAME_PREFIX } from "@/utils/agentUtils";
+
+import { Button } from "@/ui";
 
 const handleSwitchSession = vi.fn();
 const updateSessionName = vi.fn(() => Promise.resolve());
 const markShareViewed = vi.fn();
+const markSessionViewed = vi.fn();
 
 let mockSessions: Array<{ id: string; name: string; updatedAt: string; agentId?: string }> = [];
-let mockShared: Array<{ id: string; title: string; ownerEmail: string; accessLevel: string; sharedAt: string; shareUrl: string; sessionId?: string | null; viewedAt?: string | null }> = [];
+let mockShared: Array<{ id: string; title: string; ownerEmail: string; accessLevel: string; sharedAt: string; shareUrl: string; viewedAt?: string | null }> = [];
 let chatSharing = true;
 let builderAccess = true;
+let pinnedAgent: string | null = null;
 
 function LocationProbe() {
     const loc = useLocation();
@@ -27,7 +33,7 @@ async function loadList() {
 
     vi.doMock("@/api/sessions", () => ({
         useRecentSessions: () => ({ data: mockSessions, isLoading: false }),
-        useMarkSessionViewed: () => ({ mutate: vi.fn() }),
+        useMarkSessionViewed: () => ({ mutate: markSessionViewed }),
         useRenameSessionWithAI: () => ({ mutate: vi.fn(), isPending: false }),
     }));
 
@@ -40,6 +46,7 @@ async function loadList() {
         useChatContext: () => ({
             sessionId: "current-session",
             handleSwitchSession,
+            agentSessionRoutes: { Builder: "/builder" },
             currentTaskId: null,
             updateSessionName,
             openSessionDeleteModal: vi.fn(),
@@ -57,7 +64,7 @@ async function loadList() {
         const actual = await vi.importActual<typeof import("@/providers/contexts/UIModeContext")>("@/providers/contexts/UIModeContext");
         return {
             ...actual,
-            useUIModeContext: () => ({ allowedSessionActions: ["rename", "renameWithAI", "move", "share", "delete"] }),
+            useUIModeContext: () => ({ ...(pinnedAgent ? actual.agentUIMode(pinnedAgent) : {}), allowedSessionActions: ["rename", "renameWithAI", "move", "share", "delete"] }),
         };
     });
 
@@ -67,6 +74,7 @@ async function loadList() {
             ...actual,
             useIsAutoTitleGenerationEnabled: () => false,
             useIsChatSharingEnabled: () => chatSharing,
+            useIsSchedulerEnabled: () => false,
             useBuilderEnabled: () => builderAccess,
             useTitleAnimation: (name: string) => ({ text: name, isAnimating: false, isGenerating: false }),
         };
@@ -76,7 +84,7 @@ async function loadList() {
     return mod.RecentChatsList;
 }
 
-async function renderList() {
+async function renderList(agentId?: string) {
     const RecentChatsList = await loadList();
     return render(
         <MemoryRouter initialEntries={["/start"]}>
@@ -85,13 +93,15 @@ async function renderList() {
                     path="/start"
                     element={
                         <>
-                            <RecentChatsList />
+                            <RecentChatsList agentId={agentId} />
                             <LocationProbe />
                         </>
                     }
                 />
-                <Route path="/chat" element={<LocationProbe />} />
+                <Route path="/chat/:sessionId?" element={<LocationProbe />} />
+                <Route path="/agent-mode/chat/:sessionId?" element={<LocationProbe />} />
                 <Route path="/shared-chat/:shareId" element={<LocationProbe />} />
+                <Route path="/builder/:sessionId?" element={<LocationProbe />} />
             </Routes>
         </MemoryRouter>
     );
@@ -101,7 +111,7 @@ function makeSession(id: string, name: string, iso: string) {
     return { id, name, updatedAt: iso };
 }
 
-function makeShared(shareId: string, title: string, sharedAt: string, extra: Partial<{ accessLevel: string; sessionId: string | null; viewedAt: string | null }> = {}) {
+function makeShared(shareId: string, title: string, sharedAt: string, extra: Partial<{ accessLevel: string; viewedAt: string | null }> = {}) {
     return {
         id: shareId,
         title,
@@ -109,7 +119,6 @@ function makeShared(shareId: string, title: string, sharedAt: string, extra: Par
         accessLevel: "resource_viewer",
         sharedAt,
         shareUrl: `https://example.com/shared/${shareId}`,
-        sessionId: null,
         ...extra,
     };
 }
@@ -119,14 +128,16 @@ describe("RecentChatsList — merged shared entries", () => {
         handleSwitchSession.mockReset();
         updateSessionName.mockReset();
         markShareViewed.mockReset();
+        markSessionViewed.mockReset();
         mockSessions = [];
         mockShared = [];
         chatSharing = true;
         builderAccess = true;
+        pinnedAgent = null;
     });
 
     const sharedRowBars = (title: string | RegExp) => {
-        const row = screen.getByRole("button", { name: title });
+        const row = screen.getByRole("link", { name: title });
         return row.querySelectorAll('[aria-label="Unseen updates"]');
     };
 
@@ -213,8 +224,8 @@ describe("RecentChatsList — merged shared entries", () => {
 
         await renderList();
 
-        const buttons = await screen.findAllByRole("button");
-        const labels = buttons.map(b => b.textContent?.trim()).filter(Boolean);
+        const rows = await screen.findAllByRole("link");
+        const labels = rows.map(b => b.textContent?.trim()).filter(Boolean);
         const newIdx = labels.findIndex(l => l === "New Session");
         const midIdx = labels.findIndex(l => l === "Mid Shared");
         const oldIdx = labels.findIndex(l => l === "Old Session");
@@ -249,25 +260,121 @@ describe("RecentChatsList — merged shared entries", () => {
         expect(screen.queryByText("Shared Alpha")).not.toBeInTheDocument();
     });
 
-    test("shared viewer entry navigates to /shared-chat/:shareId", async () => {
+    test("shared viewer entry is a link to /shared-chat/:shareId", async () => {
         mockShared = [makeShared("share-42", "Viewer Chat", new Date().toISOString())];
         const user = userEvent.setup();
         await renderList();
 
-        await user.click(await screen.findByRole("button", { name: /viewer chat/i }));
+        const link = await screen.findByRole("link", { name: /viewer chat/i });
+        expect(link).toHaveAttribute("href", "/shared-chat/share-42");
+        await user.click(link);
         expect(await screen.findByText("/shared-chat/share-42", { selector: "[data-testid='location-path']" })).toBeInTheDocument();
         expect(markShareViewed).toHaveBeenCalledWith("share-42");
     });
 
-    test("shared editor entry (with sessionId) switches to /chat and opens that session", async () => {
-        mockShared = [makeShared("share-7", "Editor Chat", new Date().toISOString(), { accessLevel: "resource_editor", sessionId: "sess-7" })];
+    test("shared editor entry links to the shared view like any other share", async () => {
+        mockShared = [makeShared("share-7", "Editor Chat", new Date().toISOString(), { accessLevel: "resource_editor" })];
         const user = userEvent.setup();
         await renderList();
 
-        await user.click(await screen.findByRole("button", { name: /editor chat/i }));
-        expect(await screen.findByText("/chat", { selector: "[data-testid='location-path']" })).toBeInTheDocument();
-        expect(handleSwitchSession).toHaveBeenCalledWith("sess-7");
-        expect(markShareViewed).toHaveBeenCalledWith("share-7");
+        await user.click(await screen.findByRole("link", { name: /editor chat/i }));
+        expect(await screen.findByText("/shared-chat/share-7", { selector: "[data-testid='location-path']" })).toBeInTheDocument();
+        expect(handleSwitchSession).not.toHaveBeenCalled();
+    });
+
+    test("own chat rows are links that open /chat/:id in the tab", async () => {
+        mockSessions = [makeSession("s1", "Session One", new Date().toISOString())];
+        const user = userEvent.setup();
+        await renderList();
+
+        const link = await screen.findByRole("link", { name: "Session One" });
+        expect(link).toHaveAttribute("href", "/chat/s1");
+        await user.click(link);
+        expect(await screen.findByText("/chat/s1", { selector: "[data-testid='location-path']" })).toBeInTheDocument();
+        expect(handleSwitchSession).not.toHaveBeenCalled();
+        expect(markSessionViewed).toHaveBeenCalledWith("s1");
+    });
+
+    test("in agent mode own chat rows link to the agent-mode chat URL that keeps the pinned agent", async () => {
+        pinnedAgent = "Sales Agent";
+        mockSessions = [{ ...makeSession("s1", "Session One", new Date().toISOString()), agentId: "Sales Agent" }];
+        const user = userEvent.setup();
+        await renderList("Sales Agent");
+
+        const link = await screen.findByRole("link", { name: "Session One" });
+        expect(link).toHaveAttribute("href", "/agent-mode/chat/s1?agent=Sales%20Agent");
+        await user.click(link);
+        expect(await screen.findByText("/agent-mode/chat/s1", { selector: "[data-testid='location-path']" })).toBeInTheDocument();
+        expect(handleSwitchSession).not.toHaveBeenCalled();
+        expect(markSessionViewed).toHaveBeenCalledWith("s1");
+    });
+
+    test("in agent mode a pinned agent's list leaves out shared chats", async () => {
+        pinnedAgent = "Sales Agent";
+        mockSessions = [{ ...makeSession("s1", "Session One", new Date().toISOString()), agentId: "Sales Agent" }];
+        mockShared = [makeShared("sh1", "Shared Chat", new Date().toISOString())];
+        await renderList("Sales Agent");
+
+        await screen.findByRole("link", { name: "Session One" });
+        expect(screen.queryByText("Shared Chat")).not.toBeInTheDocument();
+    });
+
+    test("opening a row's action menu does not navigate", async () => {
+        mockSessions = [makeSession("s1", "Session One", new Date().toISOString())];
+        const user = userEvent.setup();
+        await renderList();
+        await screen.findByText("Session One");
+
+        await user.click(screen.getAllByRole("button").find(b => b.getAttribute("aria-haspopup") === "menu")!);
+
+        expect(await screen.findByRole("menuitem", { name: /^Rename$/ })).toBeInTheDocument();
+        expect(screen.getByTestId("location-path")).toHaveTextContent("/start");
+    });
+
+    test("a row being renamed is not a link", async () => {
+        mockSessions = [makeSession("s1", "Session One", new Date().toISOString())];
+        const user = userEvent.setup();
+        await renderList();
+        await screen.findByText("Session One");
+
+        await user.click(screen.getAllByRole("button").find(b => b.getAttribute("aria-haspopup") === "menu")!);
+        await user.click(await screen.findByRole("menuitem", { name: /^Rename$/ }));
+
+        expect(await screen.findByRole("textbox")).toBeInTheDocument();
+        expect(screen.queryByRole("link")).not.toBeInTheDocument();
+    });
+
+    test("Builder session rows link to the Builder session's own URL", async () => {
+        mockSessions = [{ ...makeSession("b1", "Builder Chat", "2024-01-02T00:00:00Z"), agentId: "Builder" }];
+        const dispatched: CustomEvent[] = [];
+        const listener = (e: Event) => dispatched.push(e as CustomEvent);
+        window.addEventListener("agent-session-navigate", listener);
+        const user = userEvent.setup();
+        await renderList();
+
+        const row = await screen.findByRole("link", { name: "Builder Chat" });
+        expect(row).toHaveAttribute("href", "/builder/b1");
+        await user.click(row);
+        window.removeEventListener("agent-session-navigate", listener);
+
+        expect(dispatched).toHaveLength(0);
+        expect(screen.getByTestId("location-path")).toHaveTextContent("/builder/b1");
+    });
+
+    test("ephemeral test session rows stay buttons and hand off to the Builder", async () => {
+        mockSessions = [{ ...makeSession("t1", "Test Run", "2024-01-02T00:00:00Z"), agentId: `${EPHEMERAL_TEST_AGENT_NAME_PREFIX}tide` }];
+        const dispatched: CustomEvent[] = [];
+        const listener = (e: Event) => dispatched.push(e as CustomEvent);
+        window.addEventListener("agent-session-navigate", listener);
+        const user = userEvent.setup();
+        await renderList();
+
+        expect(screen.queryByRole("link", { name: "Test Run" })).not.toBeInTheDocument();
+        await user.click(await screen.findByRole("button", { name: "Test Run" }));
+        window.removeEventListener("agent-session-navigate", listener);
+
+        expect(dispatched).toHaveLength(1);
+        expect(dispatched[0].detail).toMatchObject({ sessionId: "t1", route: "/builder" });
     });
 
     test("respects maxItems cap across combined list", async () => {
@@ -280,8 +387,126 @@ describe("RecentChatsList — merged shared entries", () => {
             </MemoryRouter>
         );
 
-        const buttons = await screen.findAllByRole("button");
-        const rows = buttons.filter(b => b.getAttribute("aria-haspopup") !== "menu");
+        const rows = await screen.findAllByRole("link");
         expect(rows).toHaveLength(5);
+    });
+});
+
+function BackButton() {
+    const navigate = useNavigate();
+    return <Button onClick={() => navigate(-1)}>Back</Button>;
+}
+
+function GoTo({ to }: Readonly<{ to: string }>) {
+    const navigate = useNavigate();
+    return <Button onClick={() => navigate(to)}>Go to {to}</Button>;
+}
+
+async function renderListAt(path: string, nextPath?: string) {
+    vi.resetModules();
+    vi.doUnmock("@/providers/contexts/ChatContext");
+    vi.doUnmock("@/providers/contexts/ConfigContext");
+    vi.doUnmock("@/providers/contexts/UIModeContext");
+    vi.doUnmock("@/hooks");
+    vi.doMock("@/api/sessions", () => ({
+        useRecentSessions: () => ({ data: mockSessions, isLoading: false }),
+        useMarkSessionViewed: () => ({ mutate: markSessionViewed }),
+        useRenameSessionWithAI: () => ({ mutate: vi.fn(), isPending: false }),
+    }));
+    vi.doMock("@/api/share", () => ({
+        useSharedWithMe: () => ({ data: mockShared, isLoading: false }),
+        useMarkShareViewed: () => ({ mutate: markShareViewed }),
+    }));
+    const { RecentChatsList } = await import("@/features/chat/recentChats/RecentChatsList");
+    const { useTrackShownChat } = await import("@/features/chat/recentChats/activeChatEntry");
+    const { renderWithProviders } = await import("@/testing/helpers/renderWithProviders");
+    function Tracker() {
+        useTrackShownChat();
+        return null;
+    }
+    return renderWithProviders(
+        <>
+            <Tracker />
+            <RecentChatsList />
+            <LocationProbe />
+            <BackButton />
+            {nextPath && <GoTo to={nextPath} />}
+        </>,
+        {
+            initialPath: path,
+            featureFlags: { builder: builderAccess, chat_sharing: chatSharing },
+            configContextValues: { persistenceEnabled: true, identityServiceType: "local" },
+            chatContextValues: { sessionId: "current-session", handleSwitchSession, agentSessionRoutes: { Builder: "/builder" }, updateSessionName },
+        }
+    );
+}
+
+describe("RecentChatsList — the selected row follows the route", () => {
+    beforeEach(() => {
+        mockSessions = [makeSession("current-session", "Provider Chat", new Date(Date.now() - 1_000).toISOString()), makeSession("s1", "Other Chat", new Date(Date.now() - 2_000).toISOString())];
+        mockShared = [makeShared("share-1", "Shared Alpha", new Date(Date.now() - 3_000).toISOString(), { viewedAt: new Date().toISOString() })];
+        chatSharing = true;
+        builderAccess = true;
+        pinnedAgent = null;
+    });
+
+    const selectedRows = () => screen.getAllByRole("link").filter(link => link.getAttribute("aria-current") === "page");
+
+    test("on a shared chat URL only that shared row is selected, even with another chat open in the provider", async () => {
+        await renderListAt("/shared-chat/share-1");
+
+        await screen.findByText("Shared Alpha");
+        expect(selectedRows()).toEqual([screen.getByRole("link", { name: /shared alpha/i })]);
+    });
+
+    test("on an agent-mode chat URL only that chat is selected", async () => {
+        await renderListAt("/agent-mode/chat/s1");
+
+        await screen.findByText("Other Chat");
+        expect(selectedRows()).toEqual([screen.getByRole("link", { name: "Other Chat" })]);
+    });
+
+    test("on a chat URL only that chat is selected", async () => {
+        await renderListAt("/chat/s1");
+
+        await screen.findByText("Other Chat");
+        expect(selectedRows()).toEqual([screen.getByRole("link", { name: "Other Chat" })]);
+    });
+
+    test("on the new chat URL the provider's chat stays selected", async () => {
+        await renderListAt("/chat");
+
+        await screen.findByText("Provider Chat");
+        expect(selectedRows()).toEqual([screen.getByRole("link", { name: "Provider Chat" })]);
+    });
+
+    test("going Back from a shared chat to the Builder selects the Builder session again, as before", async () => {
+        mockSessions = [{ ...makeSession("current-session", "Builder Chat", new Date(Date.now() - 1_000).toISOString()), agentId: "Builder" }, makeSession("s1", "Other Chat", new Date(Date.now() - 2_000).toISOString())];
+        const user = userEvent.setup();
+        await renderListAt("/builder", "/shared-chat/share-1");
+        await screen.findByText("Builder Chat");
+        await user.click(screen.getByRole("button", { name: "Go to /shared-chat/share-1" }));
+        expect(screen.getByRole("link", { name: /shared alpha/i })).toHaveAttribute("aria-current", "page");
+
+        await user.click(screen.getByRole("button", { name: "Back" }));
+
+        expect(screen.getByTestId("location-path")).toHaveTextContent("/builder");
+        expect(screen.getByRole("link", { name: "Builder Chat" })).toHaveAttribute("aria-current", "page");
+        expect(screen.getByRole("link", { name: /shared alpha/i })).not.toHaveAttribute("aria-current");
+    });
+
+    test("opening a shared row moves the selection to it, and Back moves it back to the chat", async () => {
+        const user = userEvent.setup();
+        await renderListAt("/chat/current-session");
+        await screen.findByText("Shared Alpha");
+        expect(selectedRows()).toEqual([screen.getByRole("link", { name: "Provider Chat" })]);
+
+        await user.click(screen.getByRole("link", { name: /shared alpha/i }));
+        expect(screen.getByTestId("location-path")).toHaveTextContent("/shared-chat/share-1");
+        expect(selectedRows()).toEqual([screen.getByRole("link", { name: /shared alpha/i })]);
+
+        await user.click(screen.getByRole("button", { name: "Back" }));
+        expect(screen.getByTestId("location-path")).toHaveTextContent("/chat/current-session");
+        expect(selectedRows()).toEqual([screen.getByRole("link", { name: "Provider Chat" })]);
     });
 });

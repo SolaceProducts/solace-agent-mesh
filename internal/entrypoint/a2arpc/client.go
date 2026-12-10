@@ -61,7 +61,21 @@ func New(cfg Config) *Client {
 	}
 }
 
-func (c *Client) Call(ctx context.Context, agentName, userID, method, extensionURI string, params any) (json.RawMessage, error) {
+type CallOption func(*callOptions)
+
+type callOptions struct {
+	expireWithCaller bool
+}
+
+func ExpireWithCaller() CallOption {
+	return func(o *callOptions) { o.expireWithCaller = true }
+}
+
+func (c *Client) Call(ctx context.Context, agentName, userID, method, extensionURI string, params any, opts ...CallOption) (json.RawMessage, error) {
+	var options callOptions
+	for _, opt := range opts {
+		opt(&options)
+	}
 	if c.broker == nil {
 		return nil, fmt.Errorf("a2arpc: broker not configured")
 	}
@@ -114,6 +128,7 @@ func (c *Client) Call(ctx context.Context, agentName, userID, method, extensionU
 	if pubErr := c.broker.PublishGuaranteed(ctx, topic, &broker.Message{
 		Payload:        payload,
 		UserProperties: userProps,
+		TTL:            requestTTL(ctx, options),
 	}); pubErr != nil {
 		return nil, fmt.Errorf("a2arpc: publish: %w", pubErr)
 	}
@@ -135,6 +150,14 @@ func (c *Client) Call(ctx context.Context, agentName, userID, method, extensionU
 		}
 		return r.result, nil
 	}
+}
+
+func requestTTL(ctx context.Context, options callOptions) time.Duration {
+	if !options.expireWithCaller {
+		return 0
+	}
+	deadline, _ := ctx.Deadline()
+	return max(time.Until(deadline), time.Millisecond)
 }
 
 func parseResponse(payload []byte) *response {

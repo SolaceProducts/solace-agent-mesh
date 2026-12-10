@@ -21,6 +21,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/chatclient"
+
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -32,7 +34,6 @@ import (
 	platpkg "github.com/SolaceProducts/solace-agent-mesh/internal/platform"
 	entplatform "github.com/SolaceProducts/solace-agent-mesh/internal/platform/admin"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/openapispec"
-	"github.com/SolaceProducts/solace-agent-mesh/internal/rbac"
 )
 
 type docStub struct{}
@@ -666,6 +667,7 @@ func servedStatus() int {
 
 func TestOpenAPISpecIsServedWithoutCredentialsAtTheV2Root(t *testing.T) {
 	refuseAll := entplatform.NewAuthMiddleware(nil, nil, nil, slog.Default())
+	core, _ := newTestCoreWithAuth(t, true, nil, nil, refuseAll)
 	for _, c := range []struct {
 		name string
 		path string
@@ -680,7 +682,6 @@ func TestOpenAPISpecIsServedWithoutCredentialsAtTheV2Root(t *testing.T) {
 		{"viewer logo", "/redoc/solace-logo.png", http.StatusOK},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			core, _ := newTestCoreWithAuth(t, true, nil, nil, refuseAll)
 			rec := httptest.NewRecorder()
 			core.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, c.path, nil))
 			assert.Equal(t, c.want, rec.Code, rec.Body.String())
@@ -696,10 +697,14 @@ const openapiSpecPublicReason = "the published API reference describes the contr
 
 const chatLoginConfigPublicReason = "the login configuration holds the sign-in route and branding a client needs before it has a token, and nothing about any caller"
 
+const chatOAuthPublicReason = "the app calls them before it has a token; the code, PKCE and registered redirect protect them"
+
 func TestTheOnlyUnauthenticatedV2PathsOutsideThePlatformPrefixHaveARecordedReason(t *testing.T) {
 	reasons := map[string]string{
 		openapispec.Path:                openapiSpecPublicReason,
 		chatv2.Prefix + "/config/login": chatLoginConfigPublicReason,
+		chatclient.AuthorizePath:        chatOAuthPublicReason,
+		chatclient.TokenPath:            chatOAuthPublicReason,
 	}
 	var outside []string
 	for path := range auth.SkipPaths {
@@ -721,17 +726,5 @@ func TestEverySpecPathIsUnderTheV2Prefix(t *testing.T) {
 		for path := range doc.Paths.Map() {
 			assert.True(t, strings.HasPrefix(path, platpkg.APIV2Prefix+"/"), "the %s description lists %s, which is not under %s", name, path, platpkg.APIV2Prefix)
 		}
-	}
-}
-
-func TestDescriptionOf_NamesTheUnofferedScopeAndWhoHoldsIt(t *testing.T) {
-	unoffered := descriptionOf(Route{Scope: rbac.ScopeBudgetCreate, Doc: Doc{Text: "Creates a budget."}})
-	for _, want := range []string{"Creates a budget. ", "`" + rbac.ScopeBudgetCreate + "`", "`*:*:*`", "`sam_manager`"} {
-		if !strings.Contains(unoffered, want) {
-			t.Errorf("description = %q, want it to contain %q", unoffered, want)
-		}
-	}
-	if offered := descriptionOf(Route{Scope: rbac.ScopeBudgetRead, Doc: Doc{Text: "Lists budgets."}}); offered != "Lists budgets." {
-		t.Errorf("description = %q, want the text alone for a scope the role editor offers", offered)
 	}
 }

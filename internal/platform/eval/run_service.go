@@ -870,6 +870,8 @@ type RunGroupDetail struct {
 	RunGroupFold
 	Runs           []*store.EvalRun
 	ConfigOutdated bool
+	Cost           *RunCost
+	RunCosts       map[string]RunCost
 }
 
 func (s *RunService) GetRunGroupDetail(ctx context.Context, groupID string) (*RunGroupDetail, error) {
@@ -880,6 +882,17 @@ func (s *RunService) GetRunGroupDetail(ctx context.Context, groupID string) (*Ru
 	detail := &RunGroupDetail{RunGroupFold: FoldRunGroup(rows), Runs: rows}
 	exp, err := s.experiments.GetByID(ctx, rows[0].ExperimentID)
 	detail.ConfigOutdated = err == nil && exp.UpdatedTime > detail.StartedTime
+	runIDs := make([]string, len(rows))
+	for i, r := range rows {
+		runIDs[i] = r.ID
+	}
+	if byRun, ok := s.RunCosts(ctx, runIDs); ok {
+		total := RunCost{}
+		for _, c := range byRun {
+			total.add(c)
+		}
+		detail.Cost, detail.RunCosts = &total, byRun
+	}
 	return detail, nil
 }
 
@@ -1099,6 +1112,7 @@ func runResultResponseFromRow(r *store.EvalRunResultWithScores, logger *slog.Log
 		TargetType:        cmp.Or(derefString(r.TargetType), store.EvalTargetTypeAgent),
 		TokenUsage:        tokenUsageFromRow(r.EvalRunResult),
 		TokenBreakdown:    decodeTokenBreakdown(r.TokenBreakdown),
+		traceID:           derefString(r.TraceID),
 		CreatedTime:       Timestamp(r.CreatedTime),
 		Scores:            make([]ScoreResponse, 0, len(r.Scores)),
 		Artifacts:         artifactsFromMetadata(r.ArtifactsMetadata, r.ID, logger),
@@ -1434,8 +1448,8 @@ func (s *RunService) trialLedgerCosts(ctx context.Context, groups [][]RunResultR
 	var traceIDs []string
 	for _, results := range groups {
 		for _, r := range results {
-			if r.TokenBreakdown != nil && r.TokenBreakdown.TraceID != "" {
-				traceIDs = append(traceIDs, r.TokenBreakdown.TraceID)
+			if trace := r.trialTrace(); trace != "" {
+				traceIDs = append(traceIDs, trace)
 			}
 		}
 	}

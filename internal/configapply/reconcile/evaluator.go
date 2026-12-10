@@ -98,7 +98,7 @@ type evaluatorOutcome struct {
 	Failures []evaluatorOpResult
 }
 
-func planEvaluators(desired []resolve.ResolvedResource, actual []wire.EvaluatorResponse) (*evaluatorKindPlan, error) {
+func planEvaluators(desired []resolve.ResolvedResource, actual []wire.EvaluatorResponse, modelRefs *ModelRefNamer) (*evaluatorKindPlan, error) {
 	k, ok := generic.Lookup("evaluator")
 	if !ok {
 		return nil, fmt.Errorf("evaluator kind not registered")
@@ -131,17 +131,21 @@ func planEvaluators(desired []resolve.ResolvedResource, actual []wire.EvaluatorR
 			return nil, err
 		}
 		live[r.Name] = create
+		desiredView := evaluatorHashViewFromCreate(create)
+		desiredView.Model = modelRefs.Name(desiredView.Model)
 		entries = append(entries, generic.DesiredEntry{
 			Name:       r.Name,
 			Source:     r.SourceFile,
 			Provenance: r.Provenance.String(),
-			Create:     evaluatorHashViewFromCreate(create),
+			Create:     desiredView,
 		})
 	}
 
 	actualVals := make([]reflect.Value, 0, len(actualByName))
 	for _, a := range actualByName {
-		actualVals = append(actualVals, reflect.ValueOf(evaluatorHashViewFromResponse(a, nameByID)))
+		actualView := evaluatorHashViewFromResponse(a, nameByID)
+		actualView.Model = modelRefs.Name(actualView.Model)
+		actualVals = append(actualVals, reflect.ValueOf(actualView))
 	}
 	gp, err := generic.Plan(entries, actualVals, k)
 	if err != nil {
@@ -153,6 +157,13 @@ func planEvaluators(desired []resolve.ResolvedResource, actual []wire.EvaluatorR
 	}
 	for i := range plan.Deletes {
 		plan.Deletes[i].Type = actualByName[plan.Deletes[i].Name].EvaluatorType
+	}
+	for i := range plan.Updates {
+		op := &plan.Updates[i]
+		stored := ptrString(actualByName[op.Name].Model)
+		if modelRefs.Name(ptrString(op.Create.Model)) == modelRefs.Name(stored) {
+			op.Patch.Model = wire.Patch[string]{}
+		}
 	}
 	return plan, nil
 }

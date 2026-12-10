@@ -12,6 +12,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { useFilteredChatArtifacts } from "@/api/artifacts";
 import { useModelConfigStatus } from "@/api/models";
 
+import { useOpenChat } from "@/providers/chat/useChatSessionNavigation";
 import { useAudioSettings, useBuilderContext, useChatContext, useConfigContext, useUIModeContext } from "@/providers/contexts";
 
 import { AudioRecorder } from "@/common/audio";
@@ -111,6 +112,7 @@ export const ChatInputArea: React.FC<{
     autoFocus?: boolean;
 }> = ({ agents = [], scrollToBottom, allowAgentSelection = true, formHeader, autoFocus = false }) => {
     const navigate = useNavigate();
+    const openChat = useOpenChat();
     const location = useLocation();
     const {
         isResponding,
@@ -127,7 +129,6 @@ export const ChatInputArea: React.FC<{
         startNewChatWithPrompt,
         pendingPrompt,
         clearPendingPrompt,
-        handleSwitchSession,
         agentSessionRoutes,
     } = useChatContext();
     const { allArtifacts, isSessionScoped } = useFilteredChatArtifacts();
@@ -179,7 +180,7 @@ export const ChatInputArea: React.FC<{
         isResponding,
         addNotification,
         displayError,
-        handleSwitchSession,
+        openChat,
         navigate,
         agentSessionRoutes,
     });
@@ -206,6 +207,8 @@ export const ChatInputArea: React.FC<{
     const [showPromptsCommand, setShowPromptsCommand] = useState(false);
     const [showMentionsCommand, setShowMentionsCommand] = useState(false);
     const [mentionSearchQuery, setMentionSearchQuery] = useState("");
+    const [mentionListboxId] = useState(() => `mention-listbox-${uuid()}`);
+    const [activeMentionOptionId, setActiveMentionOptionId] = useState<string | undefined>(undefined);
     const [mentionMap, setMentionMap] = useState<Map<string, Person>>(new Map());
     const [disambiguatedIds, setDisambiguatedIds] = useState<Set<string>>(new Set());
 
@@ -978,6 +981,8 @@ export const ChatInputArea: React.FC<{
                     textAreaRef={chatInputRef}
                     onPersonSelect={handlePersonSelect}
                     searchQuery={mentionSearchQuery}
+                    listboxId={mentionListboxId}
+                    onActiveOptionChange={setActiveMentionOptionId}
                 />
             )}
 
@@ -999,6 +1004,7 @@ export const ChatInputArea: React.FC<{
                 cursorPosition={desiredCursorPosition}
                 mentionMap={mentionMap}
                 disambiguatedIds={disambiguatedIds}
+                activeMention={showMentionsCommand && activeMentionOptionId ? { listboxId: mentionListboxId, optionId: activeMentionOptionId } : undefined}
                 placeholder={inputPlaceholder}
                 className="max-h-50 min-h-12 resize-none overflow-y-auto rounded-2xl border-none p-3 text-base/normal shadow-none focus-visible:outline-none"
                 onPaste={handlePaste}

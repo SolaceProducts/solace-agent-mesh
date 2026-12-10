@@ -51,7 +51,7 @@ func (g *GatewayCore) StartToolAuthRegisterConsumer(ctx context.Context, logger 
 	q, err := brk.CreateQueue(queueName, broker.QueueOptions{
 		Named:         true,
 		Exclusive:     false,
-		MaxRedelivery: 3,
+		MaxRedelivery: broker.DefaultMaxRedelivery,
 		QuotaMB:       toolAuthRegisterQueueQuotaMB,
 		RespectTTL:    true,
 	})

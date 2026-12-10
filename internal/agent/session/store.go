@@ -29,6 +29,8 @@ type Store interface {
 
 	Delete(ctx context.Context, appName, userID, sessionID string) error
 
+	DeleteEndedTaskSessions(ctx context.Context, after SessionCursor, idleBefore time.Time, pageSize int) (SessionCursor, int, error)
+
 	ListSessions(ctx context.Context, appName, userID string) ([]*Session, error)
 
 	SaveCheckpoint(ctx context.Context, cp *TaskCheckpoint) error
@@ -64,6 +66,20 @@ type Store interface {
 	CheckpointedTasks(ctx context.Context, sessionID string, taskIDs []string) ([]string, error)
 
 	ListRunningTasks(ctx context.Context, appName, userID, sessionID string, liveAfter time.Time) ([]string, error)
+
+	RecordTaskCancel(ctx context.Context, cancel TaskCancel) error
+
+	ListTaskCancels(ctx context.Context, since time.Time) ([]TaskCancel, error)
+
+	TaskCancelled(ctx context.Context, taskID string) (bool, error)
+
+	PurgeTaskCancels(ctx context.Context, before time.Time) (int, error)
+
+	RecordTaskRestart(ctx context.Context, taskID, appName string, at time.Time) (int, error)
+
+	ClearTaskRestarts(ctx context.Context, taskID string) error
+
+	PurgeTaskRestarts(ctx context.Context, before time.Time) (int, error)
 
 	DeleteCheckpoint(ctx context.Context, taskID string) error
 
@@ -170,6 +186,12 @@ type RunningTask struct {
 	SessionID string
 }
 
+type TaskCancel struct {
+	TaskID      string
+	AppName     string
+	RequestedAt time.Time
+}
+
 type ToolCall struct {
 	ID        string
 	Name      string
@@ -223,5 +245,13 @@ type ToolCallResult struct {
 	IsError    bool
 	Payload    json.RawMessage `json:",omitempty"`
 
+	ResultArtifact *ResultArtifactRef `json:",omitempty"`
+
 	Uncounted bool `json:"-"`
+}
+
+type ResultArtifactRef struct {
+	Filename string
+	Version  int
+	Bytes    int64
 }

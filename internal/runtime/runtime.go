@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent/session"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/agentmemory"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/auth"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
@@ -58,6 +59,7 @@ type ModelBindings interface {
 	ModelClient(alias string) (llm.Client, error)
 	ResolveOrFetch(ctx context.Context, alias string) (llm.Client, error)
 	ResolveRawOrFetch(ctx context.Context, alias string) (map[string]any, error)
+	ResolveWithRawOrFetch(ctx context.Context, alias string) (llm.Client, map[string]any, error)
 	GrantTokens() llm.GrantTokens
 }
 
@@ -85,6 +87,8 @@ type Services interface {
 	ConnectorSpecStore() ConnectorSpecStore
 
 	Sessions() session.Store
+
+	AgentMemory() *agentmemory.Service
 
 	Authenticator() auth.Authenticator
 

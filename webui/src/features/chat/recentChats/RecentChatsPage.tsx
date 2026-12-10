@@ -12,29 +12,32 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { sessionKeys, useInfiniteSessions, useMarkSessionViewed } from "@/api/sessions";
 import { useMarkShareViewed, useSharedWithMe } from "@/api/share";
 
+import { useChatRoute } from "@/providers/chat/useChatPaths";
+import { useChatSessionHref, useOpenChat } from "@/providers/chat/useChatSessionNavigation";
 import { UI_MODE, useChatContext, useConfigContext, useProjectContext, useUIModeContext } from "@/providers/contexts";
-
-import { clickableNodeProps } from "@/utils/nodeInteraction";
 
 import type { SharedWithMeItem } from "@/types/share";
 
 import { useSessionActions, useTitleAnimation } from "@/features/chat/hooks";
 import { NO_PROJECT_LABEL } from "@/features/chat/projectFilter";
 
-import { EmptyState, Header, PageLayout, SessionIcon } from "@/common";
-import { useBuilderEnabled, useChatRoute, useIsAutoTitleGenerationEnabled, useIsChatSharingEnabled, useIsSchedulerEnabled } from "@/hooks";
+import { ChatRowLink, EmptyState, Header, PageLayout, SessionIcon } from "@/common";
+import { useBuilderEnabled, useIsAutoTitleGenerationEnabled, useIsChatSharingEnabled, useIsSchedulerEnabled } from "@/hooks";
 import type { Session } from "@/types";
 import { Button, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Spinner, Tabs, TabsList, TabsTrigger, Tooltip, TooltipContent, TooltipTrigger } from "@/ui";
-import { formatRelativeTime, formatTimestamp, hasUnseenShare, hasUnseenUpdates, resolveAgentSessionRoute } from "@/utils";
+import { formatRelativeTime, formatTimestamp, hasUnseenShare, hasUnseenUpdates, resolveAgentSessionRoute, sharedChatPath } from "@/utils";
 
 import { ProjectBadge } from "../file/ProjectBadge";
+import { ScheduleBadge } from "../sessionHeader/ScheduleBadge";
 
-import { filterSessions, resolveProjectFilterId, sortSharedChats, type Tab } from "./recentChatsPageUtils";
+import { isActiveSession, isActiveShare, useActiveChatEntry } from "./activeChatEntry";
+import { filterSessions, resolveProjectFilterId, sortSharedChats, type Tab, tabFromSearchParam, withTabSearchParam } from "./recentChatsPageUtils";
 import { RecentChatsSidePanel } from "./RecentChatsSidePanel";
 import { RecentChatsToggleButton } from "./RecentChatsToggleButton";
 import { SessionActionMenu } from "./SessionActionMenu";
 import { sessionCardStyles, sessionTitleStyles } from "./sessionCardStyles";
 import { SessionSearch } from "./SessionSearch";
+import { ShareScopeIcon } from "./ShareScopeIcon";
 
 const PAGE_SIZE = 20;
 const BACKGROUND_TASK_POLL_MS = 10_000;
@@ -111,13 +114,11 @@ const SessionName: React.FC<SessionNameProps> = ({ session, respondingSessionId,
 interface SharedChatsListProps {
     sharedChats: SharedWithMeItem[];
     isLoading: boolean;
-    chatRoute: string;
-    onSwitchSession: (sessionId: string) => Promise<void | boolean> | void;
     onMarkViewed: (shareId: string) => void;
-    navigate: (to: string) => void;
 }
 
-export const SharedChatsList = ({ sharedChats, isLoading, chatRoute, onSwitchSession, onMarkViewed, navigate }: Readonly<SharedChatsListProps>) => {
+export const SharedChatsList = ({ sharedChats, isLoading, onMarkViewed }: Readonly<SharedChatsListProps>) => {
+    const activeEntry = useActiveChatEntry();
     if (isLoading) {
         return (
             <div className="flex justify-center py-8">
@@ -129,38 +130,31 @@ export const SharedChatsList = ({ sharedChats, isLoading, chatRoute, onSwitchSes
         return <EmptyState variant="noImage" title="No shared chats" subtitle="Chats that others share with you will appear here" />;
     }
 
-    const openSharedItem = async (item: SharedWithMeItem) => {
-        onMarkViewed(item.id);
-        if (item.accessLevel === "resource_editor" && item.sessionId) {
-            await onSwitchSession(item.sessionId);
-            navigate(chatRoute);
-        } else {
-            navigate(`/shared-chat/${item.id}`);
-        }
-    };
-
     return (
         <div className="flex flex-col gap-2">
-            {sharedChats.map(item => (
-                <div key={item.id} className={sessionCardStyles({ active: false })}>
-                    {hasUnseenShare(item) && <span aria-label="Unseen updates" className="absolute top-1/2 left-1 h-[calc(100%-1rem)] w-1 -translate-y-1/2 rounded-sm bg-(--info-wMain)" />}
-                    <div className="flex cursor-pointer items-center gap-4" {...clickableNodeProps(() => openSharedItem(item))}>
-                        <div className="flex min-w-0 flex-1 flex-col gap-1">
-                            <Tooltip>
-                                <TooltipTrigger asChild>
-                                    <span className={sessionTitleStyles({ active: false, animation: "none" })} data-testid="session-title">
-                                        {item.title}
-                                    </span>
-                                </TooltipTrigger>
-                                <TooltipContent className="max-w-[480px]">{item.title}</TooltipContent>
-                            </Tooltip>
-                            <div className="text-xs font-normal text-(--secondary-text-wMain)">
-                                Shared by {item.ownerEmail} · {formatRelativeTime(item.sharedAt)}
+            {sharedChats.map(item => {
+                const isSelected = isActiveShare(activeEntry, item.id);
+                return (
+                    <div key={item.id} className={sessionCardStyles({ active: isSelected })}>
+                        {hasUnseenShare(item) && <span aria-label="Unseen updates" className="absolute top-1/2 left-1 h-[calc(100%-1rem)] w-1 -translate-y-1/2 rounded-sm bg-(--info-wMain)" />}
+                        <ChatRowLink to={sharedChatPath(item.id)} onFollow={() => onMarkViewed(item.id)} aria-current={isSelected ? "page" : undefined} className="flex cursor-pointer items-center gap-4">
+                            <div className="flex min-w-0 flex-1 flex-col gap-1">
+                                <Tooltip>
+                                    <TooltipTrigger asChild>
+                                        <span className={sessionTitleStyles({ active: isSelected, animation: "none" })} data-testid="session-title">
+                                            {item.title}
+                                        </span>
+                                    </TooltipTrigger>
+                                    <TooltipContent className="max-w-[480px]">{item.title}</TooltipContent>
+                                </Tooltip>
+                                <div className="text-xs font-normal text-(--secondary-text-wMain)">
+                                    Shared by {item.ownerEmail} · {formatRelativeTime(item.sharedAt)}
+                                </div>
                             </div>
-                        </div>
+                        </ChatRowLink>
                     </div>
-                </div>
-            ))}
+                );
+            })}
         </div>
     );
 };
@@ -168,7 +162,7 @@ export const SharedChatsList = ({ sharedChats, isLoading, chatRoute, onSwitchSes
 export const RecentChatsPage: React.FC = () => {
     const navigate = useNavigate();
     const queryClient = useQueryClient();
-    const { sessionId, handleSwitchSession, handleNewSession, currentTaskId, agentSessionRoutes } = useChatContext();
+    const { sessionId, handleNewSession, currentTaskId, agentSessionRoutes } = useChatContext();
     const { persistenceEnabled } = useConfigContext();
     const { projects } = useProjectContext();
     const { mode, pinnedAgentName, showRecentChatsPanel } = useUIModeContext();
@@ -178,7 +172,10 @@ export const RecentChatsPage: React.FC = () => {
     const chatSharingEnabled = useIsChatSharingEnabled();
     const schedulerEnabled = useIsSchedulerEnabled();
     const builderEnabled = useBuilderEnabled();
-    const { editingSessionId, editingSessionName, setEditingSessionName, inputRef, beginRename, commitRename, cancelRename, renameWithAI, regeneratingTitleForSession, move, remove, goToProject, share } = useSessionActions();
+    const sessionHref = useChatSessionHref();
+    const activeEntry = useActiveChatEntry();
+    const openChat = useOpenChat();
+    const { editingSessionId, editingSessionName, setEditingSessionName, inputRef, beginRename, commitRename, cancelRename, renameWithAI, regeneratingTitleForSession, move, remove, goToProject, goToSchedule, share } = useSessionActions();
     const [isRecentChatsOpen, setIsRecentChatsOpen] = useState(false);
     const recentChatsDrawerOpen = showRecentChatsPanel && isRecentChatsOpen;
 
@@ -199,20 +196,11 @@ export const RecentChatsPage: React.FC = () => {
     }, [currentTaskId, taskMapVersion]);
 
     const [searchParams, setSearchParams] = useSearchParams();
-    const initialTab: Tab = !isAgentMode && searchParams.get("tab") === "shared" && chatSharingEnabled ? "shared" : "chat";
-    const [activeTab, setActiveTab] = useState<Tab>(initialTab);
+    const activeTab = tabFromSearchParam(searchParams.get("tab"), { agentMode: isAgentMode, chatSharingEnabled, schedulerEnabled });
 
     const handleTabChange = useCallback(
         (value: string) => {
-            const next = value as Tab;
-            setActiveTab(next);
-            const nextParams = new URLSearchParams(searchParams);
-            if (next === "shared") {
-                nextParams.set("tab", "shared");
-            } else {
-                nextParams.delete("tab");
-            }
-            setSearchParams(nextParams, { replace: true });
+            setSearchParams(withTabSearchParam(searchParams, value as Tab), { replace: true });
         },
         [searchParams, setSearchParams]
     );
@@ -256,8 +244,7 @@ export const RecentChatsPage: React.FC = () => {
                 })
             );
         } else {
-            await handleSwitchSession(session.id);
-            navigate(chatRoute);
+            await openChat(session.id);
             markViewedMutation.mutate(session.id);
         }
     };
@@ -369,14 +356,12 @@ export const RecentChatsPage: React.FC = () => {
                         )}
                     </div>
 
-                    {activeTab === "shared" && (
-                        <SharedChatsList sharedChats={sortSharedChats(sharedChats)} isLoading={isLoadingShared} chatRoute={chatRoute} onSwitchSession={handleSwitchSession} onMarkViewed={markShareViewedMutation.mutate} navigate={navigate} />
-                    )}
+                    {activeTab === "shared" && <SharedChatsList sharedChats={sortSharedChats(sharedChats)} isLoading={isLoadingShared} onMarkViewed={markShareViewedMutation.mutate} />}
 
                     {activeTab !== "shared" && filteredSessions.length > 0 && (
                         <div className="flex flex-col gap-2">
                             {filteredSessions.map(session => (
-                                <div key={session.id} className={sessionCardStyles({ active: session.id === sessionId })}>
+                                <div key={session.id} className={sessionCardStyles({ active: isActiveSession(activeEntry, session.id) })}>
                                     {hasUnseenUpdates(session) && <span aria-label="Unseen updates" className="absolute top-1/2 left-1 h-[calc(100%-1rem)] w-1 -translate-y-1/2 rounded-sm bg-(--info-wMain)" />}
                                     {editingSessionId === session.id ? (
                                         <div className="flex items-center gap-2">
@@ -406,11 +391,17 @@ export const RecentChatsPage: React.FC = () => {
                                             </div>
                                         </div>
                                     ) : (
-                                        <div className="flex cursor-pointer items-center gap-4" {...clickableNodeProps(() => handleSessionClick(session))}>
-                                            <div className="flex min-w-0 flex-1 flex-col gap-1">
+                                        <ChatRowLink
+                                            to={sessionHref(session)}
+                                            onActivate={() => handleSessionClick(session)}
+                                            onFollow={() => markViewedMutation.mutate(session.id)}
+                                            aria-current={isActiveSession(activeEntry, session.id) ? "page" : undefined}
+                                            className="flex cursor-pointer items-center gap-2"
+                                        >
+                                            <div className="mr-2 flex min-w-0 flex-auto flex-col gap-1">
                                                 <div className="flex items-center gap-2">
                                                     <SessionIcon session={session} className="text-(--secondary-text-wMain)" />
-                                                    <SessionName session={session} respondingSessionId={respondingSessionId} isSelected={session.id === sessionId} />
+                                                    <SessionName session={session} respondingSessionId={respondingSessionId} isSelected={isActiveSession(activeEntry, session.id)} />
                                                     {session.hasRunningBackgroundTask && (
                                                         <Tooltip>
                                                             <TooltipTrigger asChild>
@@ -427,28 +418,10 @@ export const RecentChatsPage: React.FC = () => {
                                                     <TooltipContent side="bottom">{formatTimestamp(session.updatedAt)}</TooltipContent>
                                                 </Tooltip>
                                             </div>
-                                            <div className="flex flex-shrink-0 items-center gap-2">
-                                                {session.scheduledTaskId && (
-                                                    <Tooltip>
-                                                        <TooltipTrigger asChild>
-                                                            <button
-                                                                type="button"
-                                                                onPointerDown={e => e.stopPropagation()}
-                                                                onClick={e => {
-                                                                    e.preventDefault();
-                                                                    e.stopPropagation();
-                                                                    navigate(`/scheduled-tasks?taskId=${session.scheduledTaskId}`);
-                                                                }}
-                                                                className="flex cursor-pointer items-center gap-1 rounded-full bg-(--info-w10) px-2 py-0.5 text-xs text-(--info-wMain) hover:bg-(--info-w20)"
-                                                            >
-                                                                <CalendarDays size={12} />
-                                                                <span className="max-w-[160px] truncate">{session.scheduledTaskName ?? "Schedule"}</span>
-                                                            </button>
-                                                        </TooltipTrigger>
-                                                        <TooltipContent>View originating schedule</TooltipContent>
-                                                    </Tooltip>
-                                                )}
+                                            <div className="contents">
+                                                {session.scheduledTaskId && <ScheduleBadge text={session.scheduledTaskName} scheduledTaskId={session.scheduledTaskId} />}
                                                 {session.project?.name && <ProjectBadge text={session.project.name} />}
+                                                {chatSharingEnabled && <ShareScopeIcon shareScope={session.shareScope} />}
                                                 <SessionActionMenu
                                                     session={session}
                                                     onRename={beginRename}
@@ -456,11 +429,12 @@ export const RecentChatsPage: React.FC = () => {
                                                     onMove={move}
                                                     onDelete={remove}
                                                     onGoToProject={goToProject}
+                                                    onGoToSchedule={goToSchedule}
                                                     onShare={chatSharingEnabled ? share : undefined}
                                                     isRegeneratingTitle={regeneratingTitleForSession === session.id}
                                                 />
                                             </div>
-                                        </div>
+                                        </ChatRowLink>
                                     )}
                                 </div>
                             ))}

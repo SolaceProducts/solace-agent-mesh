@@ -15,7 +15,7 @@ The agent keeps no conversation unless it is given a session, and `run()` takes 
 so one agent serves every task. `run_agent` passes this task's step reporter; you pass the tools and middleware that
 depend on the task:
 
-This is the whole agent, `examples/minimal_agent_framework.py`. Set `OPENAI_API_KEY` (and `OPENAI_BASE_URL` for an OpenAI-compatible endpoint) and the SAM variables from the [quick start](../../README.md#quick-start), then run it with `python minimal_agent_framework.py`:
+This is the whole agent, `examples/minimal_agent_framework.py`. Set `OPENAI_API_KEY` (and `OPENAI_BASE_URL` for an OpenAI-compatible endpoint) and the Solace Agent Mesh variables from the [quick start](../../README.md#quick-start), then run it with `python minimal_agent_framework.py`:
 
 ```python
 import asyncio
@@ -73,7 +73,7 @@ function middleware each tool call. Pass it first in a run's middleware (`run_ag
 - **Token usage** from the chat response's `usage_details` (input, output, cache read and reasoning; cache writes only where the client puts them in the usage). The core
   does not say whether a client's input count holds the cache tokens; where the reported total shows it does not,
   they are added ([handlers.md](../handlers.md#steps) has `Usage`'s convention).
-- **Order:** SAM's middleware come before yours, so SAM sees a tool call before an approval middleware asks about it.
+- **Order:** Agent Mesh's middleware come before yours, so Agent Mesh sees a tool call before an approval middleware asks about it.
 - **Failures:** a tool that raises is reported as a failed step with the tool's own error. The framework tells the model
   only `Error: Function failed.` unless the framework's function invocation setting `include_detailed_errors` is on, so without it the model
   does not see why the tool failed. A failed model call is recorded with its category for the task's error reply.
@@ -135,7 +135,7 @@ async def handle(ctx):
     )
 ```
 
-SAM's approval asks the user and waits inside the run. A refused call is reported as a failed step; the model is told
+Agent Mesh's approval asks the user and waits inside the run. A refused call is reported as a failed step; the model is told
 why.
 
 The framework's own flag needs no `with_approval`: `@tool(approval_mode="always_require")` makes the run end with a
@@ -163,7 +163,7 @@ run ends.
 
 ## Stop
 
-Mesh tasks stop on their own: a cancel, a limit or SAM's stop cancels the asyncio task, including an async tool in
+Mesh tasks stop on their own: a cancel, a limit or Agent Mesh's stop cancels the asyncio task, including an async tool in
 flight. For agents run outside the mesh, `stop_guard(agent)` returns middleware that raises `AgentStopped` when an
 agent runs and before every model and tool call: `Agent(client, instructions, middleware=stop_guard(mesh_agent))`. In
 function middleware the stop is an `AgentStopped` that is also a `MiddlewareFailure`, because

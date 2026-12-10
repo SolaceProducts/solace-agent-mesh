@@ -25,6 +25,8 @@ type MemoryStore struct {
 	checkpoints  map[string]*TaskCheckpoint
 	pendingCalls map[string]PendingCall
 	runningTasks map[string]memRunningTask
+	taskCancels  map[string]TaskCancel
+	taskRestarts map[string]memTaskRestarts
 }
 
 func NewMemoryStore() *MemoryStore {
@@ -33,6 +35,8 @@ func NewMemoryStore() *MemoryStore {
 		checkpoints:  make(map[string]*TaskCheckpoint),
 		pendingCalls: make(map[string]PendingCall),
 		runningTasks: make(map[string]memRunningTask),
+		taskCancels:  make(map[string]TaskCancel),
+		taskRestarts: make(map[string]memTaskRestarts),
 	}
 }
 

@@ -255,3 +255,49 @@ func TestProductAnalyticsSinkFallsBackWhenTheDebugToggleIsUnreadable(t *testing.
 		t.Errorf("sink is %T, want the batch-counting sink", sink)
 	}
 }
+
+func TestProductAnalyticsSinkNeverSendsToTheVendorWhenTheRequestedDebugSinkFails(t *testing.T) {
+	tests := []struct {
+		name      string
+		key       string
+		value     string
+		inTempDir bool
+	}{
+		{name: "debug file cannot be opened", key: productanalytics.EnvDebugSinkFile, value: filepath.Join("no-such-dir", "events.ndjson"), inTempDir: true},
+		{name: "debug toggle is unreadable", key: productanalytics.EnvDebugSink, value: "not-a-boolean"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			value := tt.value
+			if tt.inTempDir {
+				value = filepath.Join(t.TempDir(), value)
+			}
+			t.Setenv(tt.key, value)
+			vendorBuilt := false
+			original := newVendorSink
+			newVendorSink = func(*slog.Logger) (productanalytics.Sink, bool) {
+				vendorBuilt = true
+				return productanalytics.NoopSink{}, true
+			}
+			defer func() { newVendorSink = original }()
+
+			var buf bytes.Buffer
+			sink, release := NewProductAnalyticsSink(slog.New(slog.NewJSONHandler(&buf, nil)))
+			defer release()
+
+			if vendorBuilt {
+				t.Error("the vendor sink was built although a debug sink was requested")
+			}
+			if _, ok := sink.(productanalytics.LoggingSink); !ok {
+				t.Errorf("sink is %T, want the batch-counting sink that sends nothing", sink)
+			}
+			var line logLine
+			if err := json.Unmarshal(buf.Bytes(), &line); err != nil {
+				t.Fatalf("decode the warning %q: %v", buf.String(), err)
+			}
+			if line.Level != "WARN" || !strings.Contains(line.Msg, "events are dropped") {
+				t.Errorf("logged %+v, want a WARN saying events are dropped", line)
+			}
+		})
+	}
+}

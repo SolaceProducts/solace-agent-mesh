@@ -10,6 +10,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/runas"
 )
 
 func emailGatewayBaseValues() map[string]any {
@@ -39,7 +41,7 @@ func TestCreate_EmailType_BlocksOnInboundFailure(t *testing.T) {
 		Description: "test gateway with bad imap creds",
 		Type:        "email",
 		Values:      emailGatewayBaseValues(),
-	}, "test-user")
+	}, runas.PlatformCaller("test-user"))
 
 	var vErr *ValidationError
 	if !errors.As(err, &vErr) {
@@ -72,7 +74,7 @@ func TestCreate_EmailType_SucceedsOnInboundOK(t *testing.T) {
 		Description: "test gateway with good imap creds",
 		Type:        "email",
 		Values:      emailGatewayBaseValues(),
-	}, "test-user")
+	}, runas.PlatformCaller("test-user"))
 	if err != nil {
 		t.Fatalf("Create returned error on Success=true probe: %v", err)
 	}
@@ -93,7 +95,7 @@ func TestCreate_EmailType_SaveTestInfraErrorBlocks(t *testing.T) {
 		Description: "test gateway probe infra error",
 		Type:        "email",
 		Values:      emailGatewayBaseValues(),
-	}, "test-user")
+	}, runas.PlatformCaller("test-user"))
 	if !errors.Is(err, bang) {
 		t.Fatalf("expected the probe's infra error to surface, got %v", err)
 	}
@@ -131,7 +133,7 @@ func TestCreate_EmailType_RejectsNonObjectValues(t *testing.T) {
 				Description: "non-object values must be rejected up front",
 				Type:        "email",
 				Values:      tc.values,
-			}, "test-user")
+			}, runas.PlatformCaller("test-user"))
 
 			var vErr *ValidationError
 			if !errors.As(err, &vErr) {
@@ -191,7 +193,7 @@ func TestCreate_NonEmailType_SkipsSaveTest(t *testing.T) {
 				Description: "non-email gateway that must skip the email save-test gate",
 				Type:        tc.typ,
 				Values:      tc.values,
-			}, "test-user")
+			}, runas.PlatformCaller("test-user"))
 			if err != nil {
 				t.Fatalf("Create(%s) failed unexpectedly: %v", tc.typ, err)
 			}
@@ -230,7 +232,7 @@ func TestUpdate_EmailType_BlocksOnInboundFailure(t *testing.T) {
 		Description: "test gateway update gate",
 		Type:        "email",
 		Values:      emailGatewayBaseValues(),
-	}, "test-user")
+	}, runas.PlatformCaller("test-user"))
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -245,7 +247,7 @@ func TestUpdate_EmailType_BlocksOnInboundFailure(t *testing.T) {
 	})
 	newVals := emailGatewayBaseValues()
 	newVals["imap_password"] = "wrong-password"
-	_, err = svc.Update(t.Context(), created.ID, UpdateGatewayRequest{Values: newVals}, "test-user")
+	_, err = svc.Update(t.Context(), created.ID, UpdateGatewayRequest{Values: newVals}, runas.PlatformCaller("test-user"))
 
 	var vErr *ValidationError
 	if !errors.As(err, &vErr) {
@@ -282,7 +284,7 @@ func TestUpdate_NonEmailType_SkipsSaveTest(t *testing.T) {
 			"bot_token": "xoxb-test",
 			"app_token": "xapp-test",
 		},
-	}, "test-user")
+	}, runas.PlatformCaller("test-user"))
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -302,7 +304,7 @@ func TestUpdate_NonEmailType_SkipsSaveTest(t *testing.T) {
 			"bot_token": "xoxb-rotated",
 			"app_token": "xapp-rotated",
 		},
-	}, "test-user")
+	}, runas.PlatformCaller("test-user"))
 	if err != nil {
 		t.Fatalf("Update(slack): %v", err)
 	}
@@ -348,7 +350,7 @@ func TestRunEmailSaveTest_OutboundFailureBlocksSave(t *testing.T) {
 		Description: "outbound probe returns expired-secret failure",
 		Type:        "email",
 		Values:      emailGatewayOAuth2Values(),
-	}, "test-user")
+	}, runas.PlatformCaller("test-user"))
 
 	var vErr *ValidationError
 	if !errors.As(err, &vErr) {
@@ -381,7 +383,7 @@ func TestRunEmailSaveTest_OutboundFailureBlocksSaveOnUpdate(t *testing.T) {
 		Description: "outbound update path test",
 		Type:        "email",
 		Values:      emailGatewayOAuth2Values(),
-	}, "test-user")
+	}, runas.PlatformCaller("test-user"))
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -396,7 +398,7 @@ func TestRunEmailSaveTest_OutboundFailureBlocksSaveOnUpdate(t *testing.T) {
 	})
 	newVals := emailGatewayOAuth2Values()
 	newVals["oauth2_client_secret"] = "rotated-but-broken"
-	_, err = svc.Update(t.Context(), created.ID, UpdateGatewayRequest{Values: newVals}, "test-user")
+	_, err = svc.Update(t.Context(), created.ID, UpdateGatewayRequest{Values: newVals}, runas.PlatformCaller("test-user"))
 
 	var vErr *ValidationError
 	if !errors.As(err, &vErr) {

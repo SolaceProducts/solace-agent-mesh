@@ -55,6 +55,10 @@ type ToolsetService struct {
 	logger           *slog.Logger
 	featureRegistry  *features.Registry
 	maxZipCompressed int64
+
+	tools               *store.ToolRepo
+	publishRuntimeState func(ctx context.Context)
+	zips                *runtimeZipCopier
 }
 
 func NewToolsetService(db *store.DB, repo *store.ToolPackageRepo, storage *toolsetStorage, outboxRepo *store.OutboxRepo, namespace string, logger *slog.Logger) *ToolsetService {
@@ -67,6 +71,30 @@ func NewToolsetService(db *store.DB, repo *store.ToolPackageRepo, storage *tools
 		logger:           logger,
 		maxZipCompressed: platpkg.DefaultMaxUploadBytes,
 	}
+}
+
+func (s *ToolsetService) ownAgentFilter(ctx context.Context) (ownAgentFilter, error) {
+	filter, err := agentDisplayFilterFor(ctx, s.db, agentViewerOf(ctx))
+	if err != nil {
+		return ownAgentFilter{}, fmt.Errorf("toolset: find the agents that belong to Live Agents: %w", err)
+	}
+	return filter, nil
+}
+
+func hiddenToolsetAgentCount(filter ownAgentFilter, agents []store.AgentToolsetRef) int {
+	return hiddenAgentCount(filter, agents, func(a store.AgentToolsetRef) string { return a.ID })
+}
+
+func shownAgents(filter ownAgentFilter, agents []store.AgentToolsetRef) []store.AgentToolsetRef {
+	return dropHiddenAgents(filter, agents, func(a store.AgentToolsetRef) string { return a.ID })
+}
+
+func (s *ToolsetService) SetToolRepo(tools *store.ToolRepo) {
+	s.tools = tools
+}
+
+func (s *ToolsetService) SetRuntimeStatePublisher(publish func(ctx context.Context)) {
+	s.publishRuntimeState = publish
 }
 
 func (s *ToolsetService) SetOutboxNotifier(n platpkg.OutboxNotifier) {
@@ -152,8 +180,16 @@ func (s *ToolsetService) GetByID(ctx context.Context, id string) (*ToolsetRespon
 	}
 
 	files, _ := s.repo.GetFilesForPackage(ctx, id)
-	agents, _ := s.repo.GetAgentsUsingPackage(ctx, pkg.Name)
-	resp := buildToolsetResponse(pkg, files, agents)
+	agents, err := s.repo.GetAgentsUsingPackage(ctx, pkg.Name)
+	if err != nil {
+		return nil, fmt.Errorf("list the agents using toolset %s: %w", id, err)
+	}
+	filter, err := s.ownAgentFilter(ctx)
+	if err != nil {
+		return nil, err
+	}
+	resp := buildToolsetResponse(pkg, files, shownAgents(filter, agents))
+	resp.LiveAgentCount = hiddenToolsetAgentCount(filter, agents)
 	resp.ConfigSummary, _ = s.BuildConfigSummary(ctx, pkg.ID, pkg.DiscoveryStatus)
 	return resp, nil
 }
@@ -248,6 +284,10 @@ func (s *ToolsetService) ListPaginated(ctx context.Context, pageNumber, pageSize
 
 	includeBuiltins := typeFilter != "custom" && discoveryStatus == nil
 	includeCustom := typeFilter != "builtin"
+	filter, err := s.ownAgentFilter(ctx)
+	if err != nil {
+		return nil, err
+	}
 
 	var builtins []ToolsetResponse
 	if includeBuiltins {
@@ -265,7 +305,7 @@ func (s *ToolsetService) ListPaginated(ctx context.Context, pageNumber, pageSize
 		pagedBuiltins = builtins[bStart:bEnd]
 
 		if len(pagedBuiltins) > 0 {
-			s.attachBuiltinToolsetAgents(ctx, pagedBuiltins)
+			s.attachBuiltinToolsetAgents(ctx, filter, pagedBuiltins)
 		}
 	}
 
@@ -307,8 +347,9 @@ func (s *ToolsetService) ListPaginated(ctx context.Context, pageNumber, pageSize
 
 		for i := range packages {
 			files := filesMap[packages[i].ID]
-			agents := agentsMap[packages[i].Name]
+			agents := shownAgents(filter, agentsMap[packages[i].Name])
 			r := buildToolsetResponse(&packages[i], files, agents)
+			r.LiveAgentCount = hiddenToolsetAgentCount(filter, agentsMap[packages[i].Name])
 			r.ConfigSummary = buildConfigSummaryFromLoaded(files, tsCfgMap[packages[i].ID], packages[i].DiscoveryStatus)
 			responses = append(responses, *r)
 		}
@@ -331,7 +372,7 @@ var alwaysOnBuiltinToolsets = map[string]string{
 	"data_analysis":          "autoInjectDataAnalysisTools",
 }
 
-func (s *ToolsetService) attachBuiltinToolsetAgents(ctx context.Context, pagedBuiltins []ToolsetResponse) {
+func (s *ToolsetService) attachBuiltinToolsetAgents(ctx context.Context, filter ownAgentFilter, pagedBuiltins []ToolsetResponse) {
 	builtinNames := make([]string, len(pagedBuiltins))
 	anyAlwaysOn := false
 	for i, b := range pagedBuiltins {
@@ -346,8 +387,13 @@ func (s *ToolsetService) attachBuiltinToolsetAgents(ctx context.Context, pagedBu
 		s.logger.Warn("toolset: list agents for builtin toolsets failed", "error", baErr)
 		explicitByToolset = nil
 	}
+	rawExplicitByToolset := make(map[string][]store.AgentToolsetRef, len(explicitByToolset))
+	for name, agents := range explicitByToolset {
+		rawExplicitByToolset[name] = agents
+		explicitByToolset[name] = shownAgents(filter, agents)
+	}
 
-	var autoInjectRefs []store.AgentAutoInjectRef
+	var autoInjectRefs, allAutoInjectRefs []store.AgentAutoInjectRef
 	if anyAlwaysOn {
 		var aiErr error
 		autoInjectRefs, aiErr = s.repo.ListAgentAutoInjectRefs(ctx)
@@ -355,15 +401,19 @@ func (s *ToolsetService) attachBuiltinToolsetAgents(ctx context.Context, pagedBu
 			s.logger.Warn("toolset: list agents for auto-injected builtin usage failed", "error", aiErr)
 			autoInjectRefs = nil
 		}
+		allAutoInjectRefs = autoInjectRefs
+		autoInjectRefs = dropHiddenAgents(filter, autoInjectRefs, func(a store.AgentAutoInjectRef) string { return a.ID })
 	}
 
 	for i := range pagedBuiltins {
 		explicit := explicitByToolset[pagedBuiltins[i].ID]
 		if optOutKey, ok := alwaysOnBuiltinToolsets[pagedBuiltins[i].ID]; ok && autoInjectRefs != nil {
 			pagedBuiltins[i].Agents = agentsReceivingAutoInjected(autoInjectRefs, optOutKey, explicit)
+			pagedBuiltins[i].LiveAgentCount = len(agentsReceivingAutoInjected(allAutoInjectRefs, optOutKey, rawExplicitByToolset[pagedBuiltins[i].ID])) - len(pagedBuiltins[i].Agents)
 			continue
 		}
 		pagedBuiltins[i].Agents = toToolsetAgentRefs(explicit)
+		pagedBuiltins[i].LiveAgentCount = hiddenToolsetAgentCount(filter, rawExplicitByToolset[pagedBuiltins[i].ID])
 	}
 }
 
@@ -416,21 +466,17 @@ func (s *ToolsetService) Delete(ctx context.Context, id string) error {
 	agentIDs := s.agentIDsUsingPackage(ctx, pkg.Name)
 	workflowIDs := s.workflowIDsUsingPackage(ctx, pkg.Name)
 
-	if s.storage != nil {
-		key := packageKey(s.namespace, pkg.Name)
-		if delErr := s.storage.delete(ctx, key); delErr != nil {
-			s.logger.Warn("failed to delete tool package", "key", key, "error", delErr)
-		}
-	}
-
 	if err := s.db.WithTx(ctx, func(tx *dbutil.Tx) error {
 		if err := s.repo.RemoveFromAllAgentsInTx(ctx, tx, pkg.Name); err != nil {
 			return fmt.Errorf("detach toolset from agents: %w", err)
 		}
+		if err := s.repo.RemoveFromAllWorkflowsInTx(ctx, tx, pkg.Name); err != nil {
+			return fmt.Errorf("detach toolset from workflows: %w", err)
+		}
 		if err := s.repo.DeleteInTx(ctx, tx, id); err != nil {
 			return fmt.Errorf("delete tool package: %w", err)
 		}
-		return s.writeToolOutboxEventInTx(ctx, tx, toolOutboxEvent{eventType: "tool.deleted", pkgID: pkg.ID, pkgName: pkg.Name, agentIDs: agentIDs, workflowIDs: workflowIDs})
+		return s.writeToolOutboxEventInTx(ctx, tx, toolOutboxEvent{eventType: eventToolDeleted, pkgID: pkg.ID, pkgName: pkg.Name, agentIDs: agentIDs, workflowIDs: workflowIDs})
 	}); err != nil {
 		return err
 	}
@@ -456,25 +502,20 @@ func (s *ToolsetService) Upload(ctx context.Context, id string, filename string,
 		return zipRejection(err)
 	}
 
+	sum := sha256.Sum256(data)
+	contentHash := hex.EncodeToString(sum[:])
 	key := packageKey(s.namespace, pkg.Name)
-	if err := s.storage.put(ctx, key, bytes.NewReader(data)); err != nil {
+	staged := s.zips != nil && usesStaging(s.storage.store)
+	writeKey := key
+	if staged {
+		writeKey = s.zips.stagingKey(&s.zips.toolsets, pkg.Name, contentHash)
+	}
+	if err := s.storage.put(ctx, writeKey, bytes.NewReader(data)); err != nil {
 		return fmt.Errorf("store tool package: %w", err)
 	}
 
-	committed := false
-	defer func() {
-		if !committed {
-			if delErr := s.storage.delete(context.Background(), key); delErr != nil {
-				s.logger.Warn("toolset: orphan package cleanup failed", "key", key, "error", delErr)
-			}
-		}
-	}()
-
 	agentIDs := s.agentIDsUsingPackage(ctx, pkg.Name)
 	workflowIDs := s.workflowIDsUsingPackage(ctx, pkg.Name)
-
-	sum := sha256.Sum256(data)
-	contentHash := hex.EncodeToString(sum[:])
 
 	if err := s.db.WithTx(ctx, func(tx *dbutil.Tx) error {
 		if err := s.repo.UpdateZipInfoInTx(ctx, tx, id, runtime, key, filename, int64(len(data)), userID); err != nil {
@@ -483,14 +524,28 @@ func (s *ToolsetService) Upload(ctx context.Context, id string, filename string,
 		if err := s.repo.SetContentHashInTx(ctx, tx, id, contentHash); err != nil {
 			return fmt.Errorf("set content hash: %w", err)
 		}
-		return s.writeToolOutboxEventInTx(ctx, tx, toolOutboxEvent{eventType: "tool.uploaded", pkgID: pkg.ID, pkgName: pkg.Name, agentIDs: agentIDs, workflowIDs: workflowIDs, userID: userID})
+		if staged {
+			if err := s.repo.ForgetBucketHashInTx(ctx, tx, pkg.Name); err != nil {
+				return err
+			}
+		} else if _, err := s.repo.RecordBucketHashInTx(ctx, tx, pkg.Name, contentHash); err != nil {
+			return err
+		}
+		uploadNumber, numErr := s.repo.UploadNumberInTx(ctx, tx, pkg.ID)
+		if numErr != nil {
+			return numErr
+		}
+		return s.writeToolOutboxEventInTx(ctx, tx, toolOutboxEvent{eventType: "tool.uploaded", pkgID: pkg.ID, pkgName: pkg.Name, agentIDs: agentIDs, workflowIDs: workflowIDs, userID: userID, uploadNumber: uploadNumber})
 	}); err != nil {
 		return err
 	}
-	committed = true
 	s.notifyOutbox()
 
 	return nil
+}
+
+func (s *ToolsetService) SetRuntimeZipCopier(zips *runtimeZipCopier) {
+	s.zips = zips
 }
 
 func (s *ToolsetService) agentIDsUsingPackage(ctx context.Context, pkgName string) []string {
@@ -516,19 +571,20 @@ func (s *ToolsetService) workflowIDsUsingPackage(ctx context.Context, pkgName st
 }
 
 type toolOutboxEvent struct {
-	eventType   string
-	pkgID       string
-	pkgName     string
-	agentIDs    []string
-	workflowIDs []string
-	userID      string
+	eventType    string
+	pkgID        string
+	pkgName      string
+	agentIDs     []string
+	workflowIDs  []string
+	userID       string
+	uploadNumber int
 }
 
 func (s *ToolsetService) writeToolOutboxEventInTx(ctx context.Context, tx *dbutil.Tx, ev toolOutboxEvent) error {
 	if s.outboxRepo == nil {
 		return nil
 	}
-	payload, err := json.Marshal(redeployPayload{AgentIDs: ev.agentIDs, WorkflowIDs: ev.workflowIDs, Name: ev.pkgName, UserID: ev.userID})
+	payload, err := json.Marshal(redeployPayload{AgentIDs: ev.agentIDs, WorkflowIDs: ev.workflowIDs, Name: ev.pkgName, UserID: ev.userID, UploadNumber: ev.uploadNumber})
 	if err != nil {
 		s.logger.Error("toolset: marshal outbox payload", "eventType", ev.eventType, "package", ev.pkgName, "error", err)
 		return nil
@@ -556,35 +612,47 @@ type configSchemaField struct {
 	Required    bool   `json:"required,omitempty"`
 	Secret      bool   `json:"secret,omitempty"`
 	Default     any    `json:"default,omitempty"`
+	Optional    bool   `json:"-"`
 }
 
 func (f configSchemaField) isRequired() bool {
 	if f.Required {
 		return true
 	}
-	return f.Secret && f.Default == nil
+	return f.Secret && f.Default == nil && !f.Optional
 }
 
 func loadConfigSchemaByTool(files []store.ToolPackageFile) map[string]map[string]configSchemaField {
+	out := loadToolsWithSchemas(files)
+	maps.DeleteFunc(out, func(_ string, schema map[string]configSchemaField) bool { return len(schema) == 0 })
+	return out
+}
+
+func anyToolDeclaresSchema(schemaByTool map[string]map[string]configSchemaField) bool {
+	for _, schema := range schemaByTool {
+		if len(schema) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func loadToolsWithSchemas(files []store.ToolPackageFile) map[string]map[string]configSchemaField {
 	out := make(map[string]map[string]configSchemaField)
 	for _, f := range files {
-		if f.ConfigSchema == nil || *f.ConfigSchema == "" {
+		if f.ToolName == "" {
 			continue
 		}
+		toolSchema := map[string]configSchemaField{}
 		var entries []configSchemaField
-		if err := json.Unmarshal([]byte(*f.ConfigSchema), &entries); err != nil {
-			continue
-		}
-		toolSchema := make(map[string]configSchemaField, len(entries))
-		for _, entry := range entries {
-			if entry.Key == "" {
-				continue
+		if f.ConfigSchema != nil && *f.ConfigSchema != "" && json.Unmarshal([]byte(*f.ConfigSchema), &entries) == nil {
+			for _, entry := range entries {
+				if entry.Key != "" {
+					toolSchema[entry.Key] = entry
+				}
 			}
-			toolSchema[entry.Key] = entry
 		}
-		if len(toolSchema) > 0 {
-			out[f.ToolName] = toolSchema
-		}
+		out[f.ToolName] = toolSchema
 	}
 	return out
 }
@@ -819,10 +887,16 @@ func (s *ToolsetService) PatchConfig(ctx context.Context, packageID string, req 
 	if err != nil {
 		return nil, fmt.Errorf(errLoadPackageFiles, err)
 	}
-	schemaByTool := loadConfigSchemaByTool(files)
+	schemaByTool := loadToolsWithSchemas(files)
 
-	if verr := validatePatchConfigValues(req.Values, files, schemaByTool); verr != nil {
-		return nil, verr
+	aliasDetails, err := toolModelAliasDetails(ctx, store.NewModelConfigRepo(s.db), toolValuesByTool(req.Values))
+	if err != nil {
+		return nil, err
+	}
+	details := validatePatchConfigValues(req.Values, files, schemaByTool)
+	mergeFieldDetails(details, "", aliasDetails)
+	if len(details) > 0 {
+		return nil, &ValidationError{Message: "invalid toolset configuration values", Details: details}
 	}
 
 	existingNested, err := s.loadExistingNestedConfig(ctx, packageID)
@@ -878,7 +952,7 @@ func IsReservedToolsetConfigKey(key string) bool {
 	return ok
 }
 
-func validatePatchConfigValues(reqValues map[string]any, files []store.ToolPackageFile, schemaByTool map[string]map[string]configSchemaField) error {
+func validatePatchConfigValues(reqValues map[string]any, files []store.ToolPackageFile, schemaByTool map[string]map[string]configSchemaField) map[string][]string {
 	details := map[string][]string{}
 	for toolName, toolValsRaw := range reqValues {
 		if validateBlock, reserved := reservedToolsetConfigBlocks[toolName]; reserved {
@@ -897,22 +971,11 @@ func validatePatchConfigValues(reqValues map[string]any, files []store.ToolPacka
 			details[toolName] = append(details[toolName], "config values must be an object")
 			continue
 		}
-		for key, val := range toolVals {
-			qualifiedKey := toolName + "." + key
-			entry, knownKey := toolSchema[key]
-			if !knownKey {
-				details[qualifiedKey] = append(details[qualifiedKey], "unknown configuration field for this tool")
-				continue
-			}
-			if msg := validateConfigValueType(entry, val); msg != "" {
-				details[qualifiedKey] = append(details[qualifiedKey], msg)
-			}
+		for key, msg := range toolFieldProblems(toolSchema, toolVals, unknownToolFieldMsg) {
+			details[toolName+"."+key] = append(details[toolName+"."+key], msg)
 		}
 	}
-	if len(details) > 0 {
-		return &ValidationError{Message: "invalid toolset configuration values", Details: details}
-	}
-	return nil
+	return details
 }
 
 func (s *ToolsetService) loadExistingNestedConfig(ctx context.Context, packageID string) (map[string]map[string]any, error) {
@@ -974,7 +1037,7 @@ func (s *ToolsetService) composeMergedConfig(reqValues map[string]any, schemaByT
 		}
 
 		for k := range toolMerged {
-			if _, ok := toolSchema[k]; !ok {
+			if isOrphanToolField(toolSchema, k) {
 				s.logger.Debug("toolset config: dropping orphan key", "packageID", packageID, "tool", toolName, "key", k)
 				delete(toolMerged, k)
 			}
@@ -1096,7 +1159,13 @@ func (s *ToolsetService) Download(ctx context.Context, id string) (io.ReadCloser
 		return nil, "", 0, &ValidationError{Message: "no ZIP file uploaded for this package"}
 	}
 
-	rc, err := s.storage.get(ctx, *pkg.ZipResourceKey)
+	key := *pkg.ZipResourceKey
+	if s.zips != nil {
+		if key, err = s.zips.currentKey(ctx, &s.zips.toolsets, pkg.Name); err != nil {
+			return nil, "", 0, fmt.Errorf("find the current tool package: %w", err)
+		}
+	}
+	rc, err := s.storage.get(ctx, key)
 	if err != nil {
 		return nil, "", 0, fmt.Errorf("get tool package: %w", err)
 	}
@@ -1120,10 +1189,16 @@ type ToolInitMeta struct {
 	Auth             *string
 	PackageToolNames []string
 	TimeoutSeconds   int
+	ContentHash      string
+	Bundle           string
+	PackageComplete  bool
 }
 
 func (s *ToolsetService) HandleToolInit(ctx context.Context, prefixedToolName, description string, meta ToolInitMeta) {
-	pkgName, toolName, ok := splitToolName(prefixedToolName)
+	if meta.ContentHash == "" {
+		return
+	}
+	pkgName, toolName, ok := splitBundleToolName(prefixedToolName, meta.Bundle)
 	if !ok {
 		return
 	}
@@ -1137,36 +1212,21 @@ func (s *ToolsetService) HandleToolInit(ctx context.Context, prefixedToolName, d
 		s.logger.Debug("toolset: ignoring tool init for unknown package", "package", pkgName, "tool", toolName)
 		return
 	}
+	if meta.ContentHash != derefStr(pkg.ContentHash) {
+		s.logger.Debug("toolset: ignoring tool init from an STR that still runs another upload",
+			"package", pkgName, "tool", toolName, "currentUpload", pkg.UploadNumber)
+		return
+	}
 
-	if !packageNameRe.MatchString(toolName) {
-		errMsg := fmt.Sprintf("tool name %q rejected: must match %s", toolName, packageNameRe.String())
-		s.logger.Warn("toolset: invalid tool name from STR", "package", pkgName, "tool", toolName)
+	if errMsg := announcedToolRejection(toolName, description, meta); errMsg != "" {
+		s.logger.Warn("toolset: rejecting an announced tool", "package", pkgName, "tool", toolName, "errorLen", len(errMsg))
 		if appendErr := s.repo.AppendDiscoveryError(ctx, pkg.ID, errMsg); appendErr != nil {
-			s.logger.Warn("toolset: append invalid-name discovery error", "package", pkgName, "toolName", toolName, "error", appendErr)
-		}
-		return
-	}
-
-	if errMsg := rejectReservedConfigKey(meta.ConfigSchema); errMsg != "" {
-		msg := fmt.Sprintf("tool %q: %s", toolName, errMsg)
-		s.logger.Warn("toolset: rejecting tool with reserved config field", "package", pkgName, "tool", toolName, "error", msg)
-		if appendErr := s.repo.AppendDiscoveryError(ctx, pkg.ID, msg); appendErr != nil {
-			s.logger.Warn("toolset: append reserved-key discovery error", "package", pkgName, "toolName", toolName, "error", appendErr)
-		}
-		return
-	}
-
-	if strings.TrimSpace(description) == "" {
-		msg := fmt.Sprintf("tool %q rejected: empty description; every tool must describe what it does", toolName)
-		s.logger.Warn("toolset: rejecting tool with empty description", "package", pkgName, "tool", toolName)
-		if appendErr := s.repo.AppendDiscoveryError(ctx, pkg.ID, msg); appendErr != nil {
-			s.logger.Warn("toolset: append empty-description discovery error", "package", pkgName, "toolName", toolName, "error", appendErr)
+			s.logger.Warn("toolset: append discovery error", "package", pkgName, "toolName", toolName, "error", appendErr)
 		}
 		return
 	}
 
 	f := &store.ToolPackageFile{
-		PackageID:       pkg.ID,
 		ToolName:        toolName,
 		ToolDescription: strPtr(description),
 		TimeoutSeconds:  meta.TimeoutSeconds,
@@ -1175,48 +1235,69 @@ func (s *ToolsetService) HandleToolInit(ctx context.Context, prefixedToolName, d
 		ConfigSchema:    meta.ConfigSchema,
 		Auth:            meta.Auth,
 	}
-
-	writeFile := true
-	if existingFiles, filesErr := s.repo.GetFilesForPackage(ctx, pkg.ID); filesErr == nil {
-		writeFile = !toolFileUnchanged(existingFiles, f)
+	existingFiles, filesErr := s.repo.GetFilesForPackage(ctx, pkg.ID)
+	if filesErr == nil && toolFileUnchanged(existingFiles, f) {
+		f = nil
 	}
 
-	if writeFile {
-		if upsertErr := s.repo.UpsertToolFile(ctx, f); upsertErr != nil {
-			s.logger.Warn("failed to upsert tool file", "package", pkgName, "tool", toolName, "error", upsertErr)
-			return
-		}
+	expected := meta.PackageToolNames
+	if len(expected) == 0 {
+		expected = []string{toolName}
 	}
+	mayBecomeReady := pkg.DiscoveryStatus != "ready" && filesErr == nil &&
+		registeredWith(existingFiles, toolName, expected) &&
+		!s.orphanScopeGateBlocksReady(ctx, pkg.ID, pkgName, meta.PackageToolNames)
+	outcome, err := s.repo.ApplyCurrentAnnouncement(ctx, store.ToolAnnouncement{
+		PackageName:    pkgName,
+		ContentHash:    meta.ContentHash,
+		File:           f,
+		Capabilities:   meta.Capabilities,
+		PackageTools:   expected,
+		Complete:       meta.PackageComplete,
+		MayBecomeReady: mayBecomeReady,
+	})
+	if err != nil {
+		s.logger.Error("toolset: apply tool init", "package", pkgName, "error", err)
+		return
+	}
+	s.publishStateAfterAnnouncement(ctx, pkgName, outcome)
+}
 
-	if meta.Capabilities != nil {
-		if capsErr := s.repo.UpdateCapabilities(ctx, pkg.ID, *meta.Capabilities); capsErr != nil {
-			s.logger.Warn("toolset: update capabilities", "package", pkgName, "error", capsErr)
+func registeredWith(files []store.ToolPackageFile, announced string, expected []string) bool {
+	have := map[string]struct{}{announced: {}}
+	for _, f := range files {
+		have[f.ToolName] = struct{}{}
+	}
+	for _, name := range expected {
+		if _, ok := have[name]; !ok {
+			return false
 		}
 	}
+	return true
+}
 
-	if pkg.DiscoveryStatus != "ready" {
-		ready := true
-		if len(meta.PackageToolNames) > 0 {
-			ready, err = s.allPackageToolsRegistered(ctx, pkg.ID, meta.PackageToolNames)
-			if err != nil {
-				s.logger.Warn("toolset: skip ready transition; failed to read package files",
-					"package", pkgName, "error", err)
-				return
-			}
-		}
-		if ready {
-			if s.orphanScopeGateBlocksReady(ctx, pkg.ID, pkgName, meta.PackageToolNames) {
-				return
-			}
-			expected := meta.PackageToolNames
-			if len(expected) == 0 {
-				expected = []string{toolName}
-			}
-			if err := s.repo.MarkReadyIfToolsRegistered(ctx, pkg.ID, expected); err != nil {
-				s.logger.Error("toolset: flip status to ready on tool init", "package", pkgName, "error", err)
-			}
-		}
+func announcedToolRejection(toolName, description string, meta ToolInitMeta) string {
+	if !packageNameRe.MatchString(toolName) {
+		return fmt.Sprintf("tool name %q rejected: must match %s", toolName, packageNameRe.String())
 	}
+	if errMsg := rejectReservedConfigKey(meta.ConfigSchema); errMsg != "" {
+		return fmt.Sprintf("tool %q: %s", toolName, errMsg)
+	}
+	if strings.TrimSpace(description) == "" {
+		return fmt.Sprintf("tool %q rejected: empty description; every tool must describe what it does", toolName)
+	}
+	return ""
+}
+
+func splitBundleToolName(prefixed, bundle string) (bundleName, toolName string, ok bool) {
+	if bundle != "" {
+		rest, found := strings.CutPrefix(prefixed, bundle+"__")
+		if !found || rest == "" {
+			return "", "", false
+		}
+		return bundle, rest, true
+	}
+	return splitToolName(prefixed)
 }
 
 const orphanScopeErrMarker = "no longer registers"
@@ -1304,50 +1385,7 @@ func toolFileUnchanged(files []store.ToolPackageFile, incoming *store.ToolPackag
 	return false
 }
 
-func (s *ToolsetService) allPackageToolsRegistered(ctx context.Context, packageID string, expected []string) (bool, error) {
-	files, err := s.repo.GetFilesForPackage(ctx, packageID)
-	if err != nil {
-		return false, fmt.Errorf("get files for package %s: %w", packageID, err)
-	}
-	registered := make(map[string]struct{}, len(files))
-	for _, f := range files {
-		registered[f.ToolName] = struct{}{}
-	}
-	for _, name := range expected {
-		if _, ok := registered[name]; !ok {
-			return false, nil
-		}
-	}
-	return true, nil
-}
-
-func (s *ToolsetService) HandleToolRemoved(ctx context.Context, prefixedToolName string) {
-	pkgName, toolName, ok := splitToolName(prefixedToolName)
-	if !ok {
-		return
-	}
-
-	pkg, err := s.repo.GetByName(ctx, pkgName)
-	if err != nil {
-		s.logger.Error("toolset: get package by name for tool removal", "package", pkgName, "tool", toolName, "error", err)
-		return
-	}
-	if pkg == nil {
-		s.logger.Debug("toolset: ignoring tool removal for unknown package", "package", pkgName, "tool", toolName)
-		return
-	}
-
-	if err := s.repo.RemoveToolFile(ctx, pkg.ID, toolName); err != nil {
-		s.logger.Error("failed to remove tool file", "package", pkgName, "tool", toolName, "error", err)
-	}
-}
-
-func (s *ToolsetService) HandleToolFailed(ctx context.Context, prefixedToolName, errMsg string) {
-	pkgName, _, ok := splitToolName(prefixedToolName)
-	if !ok {
-		return
-	}
-
+func (s *ToolsetService) HandleToolFailed(ctx context.Context, pkgName, _, errMsg string) {
 	pkg, err := s.repo.GetByName(ctx, pkgName)
 	if err != nil {
 		s.logger.Error("toolset: get package by name for failed discovery", "package", pkgName, "error", err)
@@ -1363,6 +1401,57 @@ func (s *ToolsetService) HandleToolFailed(ctx context.Context, prefixedToolName,
 	}
 }
 
+func (s *ToolsetService) publishStateAfterAnnouncement(ctx context.Context, pkgName string, outcome store.AnnouncementOutcome) {
+	if !outcome.BecameReady && !outcome.ListBecameKnown {
+		return
+	}
+	s.logger.Debug("toolset: the current upload became ready or its tool list became known; telling the STRs",
+		"package", pkgName, "becameReady", outcome.BecameReady, "listKnown", outcome.ListBecameKnown)
+	if s.publishRuntimeState != nil {
+		s.publishRuntimeState(ctx)
+	}
+}
+
+func (s *ToolsetService) HandleLoadFailed(ctx context.Context, pkgName string, version store.BundleVersion, reason string) bool {
+	pkg, err := s.repo.GetByName(ctx, pkgName)
+	if err != nil {
+		s.logger.Error("toolset: get package by name for failed load", "package", pkgName, "error", err)
+		return false
+	}
+	if pkg == nil {
+		return false
+	}
+	failed, err := s.repo.FailLoad(ctx, pkg.ID, version, failedUploadReason(reason))
+	if err != nil {
+		s.logger.Error("toolset: record failed load", "package", pkgName, "uploadNumber", version.UploadNumber, "error", err)
+		return false
+	}
+	if failed {
+		s.logger.Warn("toolset: an STR could not load this upload; failed for every STR until the next upload",
+			"package", pkgName, "uploadNumber", version.UploadNumber)
+		return true
+	}
+	current, err := s.repo.GetByID(ctx, pkg.ID)
+	if err != nil || current == nil {
+		return false
+	}
+	return failedForVersion(current.UploadNumber, store.FailedLoad{Upload: current.LoadFailedUpload, Hash: current.LoadFailedHash}, current.DiscoveryStatus, current.ContentHash, version)
+}
+
+func failedForVersion(uploadNumber int, failed store.FailedLoad, discoveryStatus string, contentHash *string, version store.BundleVersion) bool {
+	return store.LoadFailedForEveryone(failed, uploadNumber, contentHash, discoveryStatus) &&
+		uploadNumber == version.UploadNumber && derefStr(contentHash) == version.ContentHash
+}
+
+func (s *ToolsetService) IsCurrentUpload(ctx context.Context, pkgName, contentHash string) bool {
+	pkg, err := s.repo.GetByName(ctx, pkgName)
+	if err != nil {
+		s.logger.Warn("toolset: get package by name to check an announcement", "package", pkgName, "error", err)
+		return false
+	}
+	return pkg != nil && derefStr(pkg.ContentHash) == contentHash
+}
+
 func (s *ToolsetService) FailStalePending(ctx context.Context, cutoffMs int64) error {
 	stale, err := s.repo.ListPendingOlderThan(ctx, cutoffMs)
 	if err != nil {
@@ -1371,6 +1460,9 @@ func (s *ToolsetService) FailStalePending(ctx context.Context, cutoffMs int64) e
 
 	for _, pkg := range stale {
 		errMsg := "discovery timed out — no tool init events received within the timeout period"
+		if copyErr := s.zips.LastToolsetCopyError(ctx, pkg.Name, derefStr(pkg.ContentHash)); copyErr != "" {
+			errMsg = copyFailureReason(copyErr)
+		}
 		errs, _ := json.Marshal([]string{errMsg})
 		errsStr := string(errs)
 		failed, updateErr := s.repo.FailStalePending(ctx, pkg.ID, cutoffMs, &errsStr)
@@ -1470,4 +1562,8 @@ func looksLikeNativeBinary(f *zip.File) bool {
 	}
 
 	return false
+}
+
+func failedUploadReason(reason string) string {
+	return "this upload could not be loaded: " + strings.TrimSuffix(reason, ".") + ". Upload a fixed version."
 }

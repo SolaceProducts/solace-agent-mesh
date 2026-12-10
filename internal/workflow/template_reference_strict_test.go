@@ -25,6 +25,7 @@ func upstreamOutputs() map[string]map[string]any {
 }
 
 func TestResolveValue_MixedString_MissingFieldOnExistingNode_Errors(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		input      any
@@ -91,6 +92,7 @@ func TestResolveValue_MixedString_MissingFieldOnExistingNode_Errors(t *testing.T
 }
 
 func TestResolveValue_MissingFieldInsideNestedInput_Errors(t *testing.T) {
+	t.Parallel()
 	input := map[string]any{
 		"classes": []any{"car", "person"},
 		"image":   "«artifact_content:{{fetch_image.output.output_filename}} >>> format:datauri»",
@@ -106,6 +108,7 @@ func TestResolveValue_MissingFieldInsideNestedInput_Errors(t *testing.T) {
 }
 
 func TestMissingFieldError_NamesTheAvailableFields(t *testing.T) {
+	t.Parallel()
 	const ref = "«artifact_content:{{fetch_image.output.output_artifact_filename}} >>> format:datauri»"
 
 	_, err := resolveValue(ref, upstreamOutputs(), schemaDerived{"fetch_image": true})
@@ -129,6 +132,7 @@ func TestMissingFieldError_NamesTheAvailableFields(t *testing.T) {
 }
 
 func TestAvailableFieldsHint(t *testing.T) {
+	t.Parallel()
 	if got := availableFieldsHint(map[string]any{}); !strings.Contains(got, "no fields") {
 		t.Errorf("empty map hint = %q", got)
 	}
@@ -152,6 +156,7 @@ func TestAvailableFieldsHint(t *testing.T) {
 }
 
 func TestResolveStringWithTemplates_StaysLenient(t *testing.T) {
+	t.Parallel()
 	const s = "Describe {{fetch_image.output.output_filename}} please"
 	if got := ResolveStringWithTemplates(s, upstreamOutputs()); got != s {
 		t.Errorf("lenient resolve = %q, want the input left verbatim", got)
@@ -162,6 +167,7 @@ func TestResolveStringWithTemplates_StaysLenient(t *testing.T) {
 }
 
 func TestFieldsHint_EnumeratesSchemaFieldsButNotReturnedData(t *testing.T) {
+	t.Parallel()
 	payload := map[string]any{
 		"alice@example.com": 1,
 		"bob@example.com":   2,
@@ -196,6 +202,7 @@ func TestFieldsHint_EnumeratesSchemaFieldsButNotReturnedData(t *testing.T) {
 }
 
 func TestNavigatePath_DeepMissForbidsKeyEnumeration(t *testing.T) {
+	t.Parallel()
 	nodeWrapper := map[string]any{
 		"output": map[string]any{
 			"records": map[string]any{

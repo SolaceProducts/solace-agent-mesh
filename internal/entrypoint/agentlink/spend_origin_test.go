@@ -15,6 +15,7 @@ import (
 )
 
 func TestTheAgentsSpendIsFiledUnderTheWorkflowOrScheduleTheTaskCameFrom(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		metadata    map[string]any
 		props       map[string]string

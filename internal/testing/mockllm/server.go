@@ -36,6 +36,18 @@ type MockLLMServer struct {
 	captureMu      sync.Mutex
 	capturedBodies [][]byte
 	captureLimit   int
+
+	resolver atomic.Pointer[Resolver]
+}
+
+type Resolver func(req *ChatCompletionRequest) (raw json.RawMessage, handled bool, err error)
+
+func (s *MockLLMServer) SetResolver(r Resolver) {
+	if r == nil {
+		s.resolver.Store(nil)
+		return
+	}
+	s.resolver.Store(&r)
 }
 
 const requestCaptureDefaultLimit = 50
@@ -307,6 +319,19 @@ func (s *MockLLMServer) writeHTTPError(w http.ResponseWriter, httpErr *HTTPError
 }
 
 func (s *MockLLMServer) resolveResponse(req *ChatCompletionRequest) (*PrecomputedResponse, error) {
+	if r := s.resolver.Load(); r != nil {
+		raw, handled, err := (*r)(req)
+		if err != nil {
+			return nil, fmt.Errorf("resolver: %w", err)
+		}
+		if handled {
+			pc, err := PrecomputeResponse(raw, 0)
+			if err != nil {
+				return nil, fmt.Errorf("precompute resolver response: %w", err)
+			}
+			return &pc, nil
+		}
+	}
 	scenarioID, inlineResponses, turnIndex := ExtractScenarioFromMessages(req.Messages)
 
 	if len(inlineResponses) > 0 {

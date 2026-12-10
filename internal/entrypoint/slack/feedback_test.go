@@ -211,7 +211,7 @@ func TestRecordFeedback_PersistsAndFires(t *testing.T) {
 		t.Fatalf("recordFeedback: %v", err)
 	}
 
-	fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), "*", 0, 0, taskID, "", "", 10, 0)
+	fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), store.FeedbackFilter{UserID: "*", TaskID: taskID}, 10, 0)
 	if err != nil {
 		t.Fatalf("search feedback: %v", err)
 	}
@@ -256,7 +256,7 @@ func TestRecordFeedback_MissingIDsNotRecorded(t *testing.T) {
 		t.Errorf("missing session id should report the drop, got %v", err)
 	}
 
-	fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), "*", 0, 0, taskID, "", "", 10, 0)
+	fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), store.FeedbackFilter{UserID: "*", TaskID: taskID}, 10, 0)
 	if err != nil {
 		t.Fatalf("search: %v", err)
 	}
@@ -317,7 +317,7 @@ func TestRecordFeedback_DropPaths(t *testing.T) {
 		if _, err := a.recordFeedback(goslack.InteractionCallback{}, tc.payload, ""); !errors.Is(err, errFeedbackNotRecorded) {
 			t.Errorf("%s: want the drop reported, got %v", tc.desc, err)
 		}
-		fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), "*", 0, 0, tc.payload.TaskID, "", "", 10, 0)
+		fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), store.FeedbackFilter{UserID: "*", TaskID: tc.payload.TaskID}, 10, 0)
 		if err != nil {
 			t.Fatalf("%s: search: %v", tc.desc, err)
 		}
@@ -342,7 +342,7 @@ func TestRecordFeedback_SubjectStamped(t *testing.T) {
 		t.Fatalf("recordFeedback: %v", err)
 	}
 
-	fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), "*", 0, 0, wfTask, "", "", 10, 0)
+	fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), store.FeedbackFilter{UserID: "*", TaskID: wfTask}, 10, 0)
 	if err != nil || len(fbs) != 1 {
 		t.Fatalf("search: %v n=%d", err, len(fbs))
 	}
@@ -405,7 +405,7 @@ func TestHandleNativeFeedbackSubmit_CommentNeverLogged(t *testing.T) {
 		t.Fatalf("comment text leaked into logs:\n%s", out)
 	}
 
-	fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), "*", 0, 0, taskID, "", "", 10, 0)
+	fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), store.FeedbackFilter{UserID: "*", TaskID: taskID}, 10, 0)
 	if err != nil || len(fbs) != 1 {
 		t.Fatalf("search: %v n=%d", err, len(fbs))
 	}
@@ -435,7 +435,7 @@ func clickCallback(t *testing.T, taskID, rating string) (goslack.InteractionCall
 
 func onlyFeedbackRow(t *testing.T, a *SlackGatewayAdapter, taskID string) *store.Feedback {
 	t.Helper()
-	fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), "*", 0, 0, taskID, "", "", 10, 0)
+	fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), store.FeedbackFilter{UserID: "*", TaskID: taskID}, 10, 0)
 	if err != nil {
 		t.Fatalf("search: %v", err)
 	}
@@ -664,7 +664,7 @@ func TestHandleInteractive_ViewClosedDoesNothing(t *testing.T) {
 	if got := calls.count("chat.update"); got != 0 {
 		t.Errorf("chat.update called %d times, want 0", got)
 	}
-	fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), "*", 0, 0, taskID, "", "", 10, 0)
+	fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), store.FeedbackFilter{UserID: "*", TaskID: taskID}, 10, 0)
 	if err != nil {
 		t.Fatalf("search: %v", err)
 	}
@@ -897,7 +897,7 @@ func TestHandleNativeFeedbackClick_PersistsNothing(t *testing.T) {
 			a.handleNativeFeedbackClick(cb, action, func() { acked++ })
 			a.wg.Wait()
 
-			fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), "*", 0, 0, taskID, "", "", 10, 0)
+			fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), store.FeedbackFilter{UserID: "*", TaskID: taskID}, 10, 0)
 			if err != nil {
 				t.Fatalf("search: %v", err)
 			}
@@ -927,7 +927,7 @@ func TestHandleNativeFeedbackClick_ModalFailureNotifiesAndStoresNothing(t *testi
 	a.handleNativeFeedbackClick(cb, action, func() { acked++ })
 	a.wg.Wait()
 
-	fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), "*", 0, 0, taskID, "", "", 10, 0)
+	fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), store.FeedbackFilter{UserID: "*", TaskID: taskID}, 10, 0)
 	if err != nil {
 		t.Fatalf("search: %v", err)
 	}
@@ -1021,7 +1021,7 @@ func TestNativeFeedbackSubmit_AckedAfterTheWrite(t *testing.T) {
 
 	var atSubmitAck []*store.Feedback
 	a.handleNativeFeedbackSubmit(submitCallback(t, taskID, "kept"), func() {
-		atSubmitAck, _ = repo.Search(t.Context(), "*", 0, 0, taskID, "", "", 10, 0)
+		atSubmitAck, _ = repo.Search(t.Context(), store.FeedbackFilter{UserID: "*", TaskID: taskID}, 10, 0)
 	})
 	a.wg.Wait()
 
@@ -1112,7 +1112,7 @@ func TestHandleNativeFeedbackSubmit_InvalidRatingIsRefused(t *testing.T) {
 			a.handleNativeFeedbackSubmit(submitCallbackRated(t, taskID, "detail", rating), func() {})
 			a.wg.Wait()
 
-			fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), "*", 0, 0, taskID, "", "", 10, 0)
+			fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), store.FeedbackFilter{UserID: "*", TaskID: taskID}, 10, 0)
 			if err != nil {
 				t.Fatalf("search: %v", err)
 			}

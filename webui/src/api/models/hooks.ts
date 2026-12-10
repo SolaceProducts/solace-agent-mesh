@@ -86,6 +86,25 @@ export function useSupportedModels(params: SupportedModelsQueryParams | null) {
     });
 }
 
+export interface ModelCatalogQueryParams {
+    provider: string;
+    modelName: string;
+    modelType: ModelType;
+}
+
+const CATALOG_ENTRY_STALE_MS = 5 * 60 * 1000;
+
+export function useModelCatalogEntry(params: ModelCatalogQueryParams | null) {
+    return useQuery({
+        queryKey: modelKeys.catalogEntry(params),
+        queryFn: () => modelsApi.getCatalogEntry(params!.provider, params!.modelName, params!.modelType),
+        enabled: !!params,
+        retry: 0,
+        staleTime: CATALOG_ENTRY_STALE_MS,
+        refetchOnWindowFocus: false,
+    });
+}
+
 export function useModelConfigStatus() {
     return useQuery({
         queryKey: modelKeys.status(),

@@ -3,13 +3,14 @@
 // Use of this software is governed by the Business Source License (BUSL-1.1)
 // included in the LICENSE file.
 
-import { Eye, Pencil } from "lucide-react";
+import { useCallback, useMemo } from "react";
 
-import { useCreatePromptShares, usePromptShares, useReplacePromptShares } from "@/api/prompt-sharing";
+import { useCreatePromptShares, useDeletePromptShare, usePromptShares, useUpdatePromptShare } from "@/api/prompt-sharing";
 
 import { useChatContext, useConfigContext } from "@/providers/contexts";
 
-import { type AccessLevelOption, ShareResourceDialog, type ShareSaveSummary } from "@/common/dialogs/ShareResourceDialog";
+import { ShareDialog } from "@/common/share/ShareDialog";
+import type { ShareRoleOption } from "@/common/share/types";
 
 import type { PromptGroup } from "@/types/prompts";
 import type { PromptShareAccessLevel } from "@/types/promptSharing";
@@ -20,53 +21,99 @@ interface SharePromptDialogProps {
     promptGroup: PromptGroup;
 }
 
-const PROMPT_ACCESS_LEVELS: AccessLevelOption<PromptShareAccessLevel>[] = [
-    { value: "resource_viewer", label: "Viewer", icon: <Eye className="h-4 w-4" />, description: "Can use the most active version" },
-    { value: "resource_editor", label: "Editor", icon: <Pencil className="h-4 w-4" />, description: "Can update and create new versions" },
+const PROMPT_ROLES: ShareRoleOption[] = [
+    { value: "resource_viewer", label: "Viewer", description: "Can use the most active version" },
+    { value: "resource_editor", label: "Editor", description: "Can update and create new versions" },
 ];
+
+const isPromptRole = (role: string | undefined): role is PromptShareAccessLevel => PROMPT_ROLES.some(r => r.value === role);
+const roleLabel = (role: PromptShareAccessLevel) => PROMPT_ROLES.find(r => r.value === role)?.label ?? role;
+const errorText = (error: unknown) => (error instanceof Error && error.message ? error.message : "unknown error");
+const peopleCount = (count: number) => (count === 1 ? "1 person" : `${count} people`);
 
 export function SharePromptDialog({ isOpen, onClose, promptGroup }: Readonly<SharePromptDialogProps>) {
     const { identityServiceType } = useConfigContext();
     const { addNotification } = useChatContext();
-    const { data, isLoading } = usePromptShares(promptGroup.id);
+
+    const sharesQuery = usePromptShares(promptGroup.id);
     const createShares = useCreatePromptShares();
-    const replaceShares = useReplacePromptShares();
+    const updateShare = useUpdatePromptShare();
+    const deleteShare = useDeletePromptShare();
 
-    const shares = (data?.data ?? []).map(s => ({
-        id: s.id,
-        userEmail: s.userEmail,
-        accessLevel: s.accessLevel,
-    }));
+    const people = useMemo(() => (sharesQuery.data?.data ?? []).map(s => ({ email: s.userEmail, role: s.accessLevel })), [sharesQuery.data?.data]);
 
-    const handleSuccess = ({ added, removed }: ShareSaveSummary) => {
-        if (added.length > 0) {
-            addNotification(`${promptGroup.name} shared with ${added.length} ${added.length === 1 ? "user" : "users"}`, "success");
-        }
-        if (removed.length === 1) {
-            addNotification(`${promptGroup.name} removed for ${removed[0]}`, "success");
-        } else if (removed.length > 1) {
-            addNotification(`${promptGroup.name} removed for ${removed.length} users`, "success");
-        }
-    };
+    const addPeople = useCallback(
+        async (emails: string[], role?: string): Promise<boolean> => {
+            const accessLevel = isPromptRole(role) ? role : "resource_viewer";
+            try {
+                await createShares.mutateAsync({ promptGroupId: promptGroup.id, body: { shares: emails.map(userEmail => ({ userEmail, accessLevel })) } });
+                addNotification(`${peopleCount(emails.length)} added as ${roleLabel(accessLevel)}`, "success");
+                return true;
+            } catch (error) {
+                addNotification(`Couldn't add people: ${errorText(error)}`, "warning");
+                return false;
+            }
+        },
+        [createShares, promptGroup.id, addNotification]
+    );
+
+    const changeRole = useCallback(
+        async (email: string, role: string) => {
+            if (!isPromptRole(role)) return;
+            try {
+                await updateShare.mutateAsync({ promptGroupId: promptGroup.id, userEmail: email, accessLevel: role });
+                addNotification(`${email} is now ${roleLabel(role)}`, "success");
+            } catch (error) {
+                addNotification(`Couldn't change access for ${email}: ${errorText(error)}`, "warning");
+            }
+        },
+        [updateShare, promptGroup.id, addNotification]
+    );
+
+    const removePerson = useCallback(
+        async (email: string) => {
+            try {
+                await deleteShare.mutateAsync({ promptGroupId: promptGroup.id, userEmail: email });
+                addNotification(`${email} removed`, "success");
+            } catch (error) {
+                addNotification(`Couldn't remove ${email}: ${errorText(error)}`, "warning");
+            }
+        },
+        [deleteShare, promptGroup.id, addNotification]
+    );
+
+    const removeEveryone = useCallback(
+        async (emails: string[]) => {
+            const results = await Promise.allSettled(emails.map(userEmail => deleteShare.mutateAsync({ promptGroupId: promptGroup.id, userEmail })));
+            const failed = results.filter(r => r.status === "rejected").length;
+            if (failed === 0) {
+                addNotification(`${peopleCount(emails.length)} removed`, "success");
+                return;
+            }
+            addNotification(`Couldn't remove ${peopleCount(failed)}. Try again.`, "warning");
+        },
+        [deleteShare, promptGroup.id, addNotification]
+    );
 
     return (
-        <ShareResourceDialog<PromptShareAccessLevel>
-            isOpen={isOpen}
-            onClose={onClose}
-            resourceLabel="Prompt"
+        <ShareDialog
+            open={isOpen}
+            onOpenChange={open => !open && onClose()}
             resourceName={promptGroup.name}
-            ownerEmail={promptGroup.userId}
-            shares={shares}
-            isLoading={isLoading}
-            identityServiceType={identityServiceType}
-            accessLevels={PROMPT_ACCESS_LEVELS}
-            onCreate={async entries => {
-                await createShares.mutateAsync({ promptGroupId: promptGroup.id, body: { shares: entries } });
+            owner={{ email: promptGroup.userId }}
+            people={people}
+            isLoadingPeople={sharesQuery.isLoading}
+            peopleError={sharesQuery.error ? "Couldn't load who has access to this prompt." : undefined}
+            manage={{
+                searchPeople: identityServiceType !== null,
+                roles: PROMPT_ROLES,
+                isRemoving: deleteShare.isPending,
+                isChangingRole: updateShare.isPending,
+                onAdd: addPeople,
+                onRemove: removePerson,
+                onRemoveAll: removeEveryone,
+                onChangeRole: changeRole,
             }}
-            onReplace={async entries => {
-                await replaceShares.mutateAsync({ promptGroupId: promptGroup.id, body: { shares: entries } });
-            }}
-            onSuccess={handleSuccess}
         />
     );
 }

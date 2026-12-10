@@ -182,9 +182,11 @@ func (f *configFlags) bind(cmd *cobra.Command) {
 		"Never prompt: fail instead of offering OAuth login, and require --force for --prune. "+
 			"Implied when CI is set or stdin/stderr is not a terminal.")
 	cmd.Flags().BoolVar(&f.skipVersionCheck, "skip-version-check", false,
-		"Skip the CLI<->platform version compatibility preflight. Also settable via "+
-			"SAM_SKIP_VERSION_CHECK=1. Break-glass escape hatch; the check is best-effort "+
-			"and never fatal except when the platform advertises a minimum CLI version.")
+		"Skip the CLI-to-platform version compatibility preflight. Also settable via "+
+			"SAM_SKIP_VERSION_CHECK=1. Use only when the check blocks a known-safe command. "+
+			"The check is best-effort and stops the command only when the CLI version is earlier "+
+			"than the minimum version that the platform requires, or when the CLI is from an "+
+			"earlier major version or release line than the platform.")
 	cmd.Flags().BoolVar(&f.detailedExitCode, "detailed-exit-code", false,
 		"Exit 2 when the plan succeeds with changes pending, 0 when nothing is pending, 1 on error. "+
 			"For pipelines that gate on drift. On apply, only with --dry-run.")

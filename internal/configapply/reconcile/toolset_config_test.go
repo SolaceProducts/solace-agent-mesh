@@ -419,12 +419,12 @@ func TestCheckToolsetConfigKeys(t *testing.T) {
 		config  map[string]any
 		wantErr bool
 	}{
-		"declared key":       {config: map[string]any{"api_base": "https://x"}},
-		"reserved blocks":    {config: map[string]any{"auth": map[string]any{}, "hil": map[string]any{}, "required_scopes": map[string]any{}}},
-		"per-tool map":       {config: map[string]any{"post_entry": map[string]any{"api_base": "https://x"}}},
-		"undeclared key":     {config: map[string]any{"api_base": "https://x", "ledger_api_key": "sk"}, wantErr: true},
-		"unconfigurable map": {config: map[string]any{"list_files": map[string]any{}}, wantErr: true},
-		"keyless schema map": {config: map[string]any{"blank_schema": map[string]any{}}, wantErr: true},
+		"declared key":                         {config: map[string]any{"api_base": "https://x"}},
+		"reserved blocks":                      {config: map[string]any{"auth": map[string]any{}, "hil": map[string]any{}, "required_scopes": map[string]any{}}},
+		"per-tool map":                         {config: map[string]any{"post_entry": map[string]any{"api_base": "https://x"}}},
+		"undeclared key":                       {config: map[string]any{"api_base": "https://x", "ledger_api_key": "sk"}, wantErr: true},
+		"map for a tool with no settings":      {config: map[string]any{"list_files": map[string]any{}}},
+		"map for a tool whose schema is empty": {config: map[string]any{"blank_schema": map[string]any{}}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

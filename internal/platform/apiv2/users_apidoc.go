@@ -22,6 +22,10 @@ currently apply to them.`,
 			"OIDCProvider": {Doc: "OIDCProvider names the configured OIDC provider the user signs in through. Null when none is on record."},
 			"ProvisionedVia": {Doc: `ProvisionedVia says how the user came to exist: jit (created at first sign-in), scim (provisioned by
 SCIM), or system (a service account).`},
+			"Origin": {Doc: `Origin says who maintains a service account, as custom or builtin. A custom service account was
+created through the API or sam config apply. A builtin service account is shipped by Solace. Changing
+a builtin service account's roles or display name, or deleting it, fails with 409. Null for a person,
+whom their identity provider maintains.`},
 			"Active": {Doc: "Active is false for a user whose identity provider account has been deprovisioned."},
 			"Groups": {Doc: "Groups are the identity provider groups the user belongs to. Empty when there are none."},
 			"Roles": {Doc: `Roles are the roles that apply to the user, each with where it comes from. Empty when none apply
@@ -113,7 +117,7 @@ func (listUsersRequest) APIDoc() apidoc.Doc {
 			"Sort": {Doc: `Sort orders the users by displayName, email, lastLoginTime, createdTime or updatedTime, as
 field:asc or field:desc; leave it out to list the most recently updated first.`},
 			"Search": {Doc: `Search limits the list to users whose display name or email contains it, ignoring case and
-surrounding spaces.`},
+surrounding spaces. It also matches a service account whose sub contains it after the system: prefix.`},
 			"RoleID": {Doc: `RoleID limits the list to users who hold this role from any source. A value that is not a UUID
 fails with 400. An unknown role lists no users.`},
 			"Group":        {Doc: "Group limits the list to members of this identity provider group."},
@@ -121,6 +125,10 @@ fails with 400. An unknown role lists no users.`},
 			"BudgetID": {Doc: `BudgetID limits the list to users this budget applies to. An empty value is the same as leaving
 it out. A value that is not a UUID fails with 400. Without the budget:*:read scope, the request
 fails with 403.`},
+			"ProvisionedVia": {Doc: `ProvisionedVia limits the list to users who came to exist in one of these ways, as a
+comma-separated list of jit, scim, and system. Use system to list only service accounts. Use jit,scim
+to list only people. An empty value is the same as leaving it out. Any other value, or only commas,
+fails with 422.`},
 			"Expand": {Doc: `Expand names related data to include. The only value is budget, which fills each user's budget.
 An empty value is the same as leaving it out. Any other value, or only commas, fails with 422.
 Without the budget:*:read scope, the request fails with 403.`},

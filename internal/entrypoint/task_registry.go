@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/store"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/usagefacts"
 )
 
@@ -20,6 +21,8 @@ type TaskInfo struct {
 	Metadata  any
 
 	WaitingRequestID string
+
+	WaitUntil *int64
 
 	StartedAt int64
 
@@ -72,6 +75,8 @@ type TaskRegistry interface {
 
 	SetWaiting(taskID, requestID string)
 	ClearWaiting(taskID, requestID string)
+
+	SetWaitUntil(taskID string, until *int64)
 
 	ClaimRunReport(taskID string) *TaskInfo
 
@@ -171,16 +176,36 @@ func (r *memoryTaskRegistry) SetWaiting(taskID, requestID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if info, ok := r.tasks[taskID]; ok {
-		info.WaitingRequestID = requestID
+		info.WaitingRequestID = store.AddOpenQuestion(info.WaitingRequestID, requestID)
 	}
 }
 
 func (r *memoryTaskRegistry) ClearWaiting(taskID, requestID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if info, ok := r.tasks[taskID]; ok && info.WaitingRequestID == requestID {
-		info.WaitingRequestID = ""
+	if info, ok := r.tasks[taskID]; ok {
+		info.WaitingRequestID = store.RemoveOpenQuestion(info.WaitingRequestID, requestID)
 	}
+}
+
+func (r *memoryTaskRegistry) SetWaitUntil(taskID string, until *int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if info, ok := r.tasks[taskID]; ok {
+		info.WaitUntil = copyWaitUntil(until)
+	}
+}
+
+func copyWaitUntil(until *int64) *int64 {
+	if until == nil {
+		return nil
+	}
+	v := *until
+	return &v
+}
+
+func (t *TaskInfo) inLongWait() bool {
+	return t != nil && (t.WaitingRequestID != "" || t.WaitUntil != nil)
 }
 
 func (r *memoryTaskRegistry) AgentName(taskID string) string {

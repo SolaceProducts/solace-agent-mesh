@@ -257,6 +257,7 @@ var toolEntryKeyRoles = map[string]toolKeyRole{
 	"hil":                       toolKeyDeclaration,
 	"effect":                    toolKeyDeclaration,
 	"trust_annotations":         toolKeyDeclaration,
+	"fixed_arguments":           toolKeyDeclaration,
 	"required_scopes":           toolKeyDeclaration,
 	"source_connector_id":       toolKeyDeclaration,
 	"specification_url":         toolKeyEndpoint,

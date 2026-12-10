@@ -64,6 +64,7 @@ func (h *feedbackRollupHandler) handleRollup(w http.ResponseWriter, r *http.Requ
 	page, err := h.svc.FeedbackRollup(r.Context(), q)
 	if err != nil {
 		if clientGone(err) {
+			writeError(w, statusClientClosed, msgRequestCanceled)
 			return
 		}
 		errID := idgen.New()

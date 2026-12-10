@@ -166,7 +166,7 @@ function WelcomeStep({ freeModelAvailable, showAgreement, agreement, agreed, rea
                 </h1>
                 <p className="text-sm text-(--secondary-text-wMain)">
                     {freeModelAvailable
-                        ? "You're set up with free model credits, so you can start building agents, connecting them to your tools and data, and putting them to work."
+                        ? "You're set up with free model credits for your trial, so you can start building agents, connecting them to your tools and data, and putting them to work."
                         : "Add your model, then start building agents, connecting them to your tools and data, and putting them to work."}
                 </p>
             </div>
@@ -174,7 +174,7 @@ function WelcomeStep({ freeModelAvailable, showAgreement, agreement, agreed, rea
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg bg-(--secondary-w10) p-4 text-sm text-(--primary-text-wMain)">
                     <p className="flex items-center gap-2 font-medium">
                         <Sparkles className="size-4 shrink-0" aria-hidden />
-                        Your free model credits are ready.
+                        Your free credits for the Agent Mesh trial are ready.
                     </p>
                     <PoweredByClaude className="ml-auto" />
                 </div>

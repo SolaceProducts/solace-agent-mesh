@@ -560,7 +560,7 @@ func TestTaskRecordRepo_TakeAllTakesEveryRowOfThisAppOnly(t *testing.T) {
 	}
 }
 
-func TestTaskRecordRepo_WaitingIsClearedOnlyForTheAnsweredRequest(t *testing.T) {
+func TestTaskRecordRepo_WaitingKeepsEveryOpenQuestionUntilEachIsAnswered(t *testing.T) {
 	db := newTestDB(t)
 	repo := NewTaskRecordRepo(db, "gw-test")
 	ctx := t.Context()
@@ -568,34 +568,50 @@ func TestTaskRecordRepo_WaitingIsClearedOnlyForTheAnsweredRequest(t *testing.T) 
 	if _, err := repo.Upsert(ctx, &TaskRecord{TaskID: id, AgentName: "a", UserID: "u1"}); err != nil {
 		t.Fatal(err)
 	}
+	waitingOn := func() string {
+		t.Helper()
+		rec, err := repo.Get(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rec.WaitingOn()
+	}
 
 	if err := repo.SetWaiting(ctx, id, "req-1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := waitingOn(); got != "req-1" {
+		t.Fatalf("one open question is stored as its id alone, so a previous release reads it, got %q", got)
+	}
+	if err := repo.SetWaiting(ctx, id, "req-2"); err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.SetWaiting(ctx, id, "req-2"); err != nil {
 		t.Fatal(err)
 	}
-	rec, err := repo.Get(ctx, id)
-	if err != nil {
-		t.Fatal(err)
+	if got := waitingOn(); got != "req-1 req-2" {
+		t.Fatalf("a second question joins the first, once, got %q", got)
 	}
-	if rec.WaitingOn() != "req-2" {
-		t.Fatalf("a later request replaces the earlier one, got %q", rec.WaitingOn())
+	if rec, err := repo.Get(ctx, id); err != nil || rec.WaitingRequestID == nil || *rec.WaitingRequestID != "req-2" {
+		t.Fatalf("the column a previous release reads holds the latest question alone, as that release writes it, got %v, %v", rec.WaitingRequestID, err)
 	}
 
-	if cleared, clearErr := repo.ClearWaiting(ctx, id, "req-1"); clearErr != nil || cleared {
-		t.Fatalf("an answer to the earlier request must not end the later wait: cleared %v, err %v", cleared, clearErr)
+	if cleared, clearErr := repo.ClearWaiting(ctx, id, "req-1"); clearErr != nil || !cleared {
+		t.Fatalf("the answer to the earlier question closes it: cleared %v, err %v", cleared, clearErr)
+	}
+	if got := waitingOn(); got != "req-2" {
+		t.Fatalf("the later question stays open, got %q", got)
 	}
 	if cleared, clearErr := repo.ClearWaiting(ctx, id, ""); clearErr != nil || cleared {
 		t.Fatalf("an empty request id clears nothing: cleared %v, err %v", cleared, clearErr)
 	}
 	if cleared, clearErr := repo.ClearWaiting(ctx, id, "req-2"); clearErr != nil || !cleared {
-		t.Fatalf("the answer to the named request ends the wait: cleared %v, err %v", cleared, clearErr)
+		t.Fatalf("the answer to the last open question ends the wait: cleared %v, err %v", cleared, clearErr)
 	}
 	if cleared, clearErr := repo.ClearWaiting(ctx, id, "req-2"); clearErr != nil || cleared {
 		t.Fatalf("a second answer finds nothing to clear: cleared %v, err %v", cleared, clearErr)
 	}
-	rec, err = repo.Get(ctx, id)
+	rec, err := repo.Get(ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -604,6 +620,168 @@ func TestTaskRecordRepo_WaitingIsClearedOnlyForTheAnsweredRequest(t *testing.T) 
 	}
 	if err := repo.SetWaiting(ctx, idgen.New(), "req-3"); err != nil {
 		t.Fatalf("setting the flag on an absent row must not fail: %v", err)
+	}
+	if cleared, clearErr := repo.ClearWaiting(ctx, idgen.New(), "req-3"); clearErr != nil || cleared {
+		t.Fatalf("clearing on an absent row finds nothing: cleared %v, err %v", cleared, clearErr)
+	}
+}
+
+func TestTaskRecordRepo_ClearWaitingRecordsTheEndOfAWaitAPreviousReleaseLeftUnset(t *testing.T) {
+	db := newTestDB(t)
+	repo := NewTaskRecordRepo(db, "gw-test")
+	ctx := t.Context()
+	id := idgen.New()
+	if _, err := repo.Upsert(ctx, &TaskRecord{TaskID: id, AgentName: "a", UserID: "u1"}); err != nil {
+		t.Fatal(err)
+	}
+	if cleared, err := repo.ClearWaiting(ctx, id, "req-old"); err != nil || !cleared {
+		t.Fatalf("a NULL flag is recorded as no open question: cleared %v, err %v", cleared, err)
+	}
+	rec, err := repo.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.WaitingRequestID == nil || *rec.WaitingRequestID != "" {
+		t.Fatalf("got %v, want an empty recorded flag", rec.WaitingRequestID)
+	}
+}
+
+type previousReleaseGateway struct {
+	t  *testing.T
+	db *DB
+	id string
+}
+
+func (g previousReleaseGateway) asks(requestID string) {
+	g.t.Helper()
+	if _, err := g.db.ExecContext(g.t.Context(), `UPDATE task_records SET waiting_request_id = ? WHERE task_id = ?`, requestID, g.id); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+func (g previousReleaseGateway) forwardsAnAnswer(requestID string) {
+	g.t.Helper()
+	if _, err := g.db.ExecContext(g.t.Context(), `UPDATE task_records SET waiting_request_id = '' WHERE task_id = ? AND (waiting_request_id IS NULL OR waiting_request_id = ?)`, g.id, requestID); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+func taskRecordForPreviousRelease(t *testing.T) (*TaskRecordRepo, previousReleaseGateway, func() *TaskRecord) {
+	t.Helper()
+	db := newTestDB(t)
+	repo := NewTaskRecordRepo(db, "gw-test")
+	id := idgen.New()
+	if _, err := repo.Upsert(t.Context(), &TaskRecord{TaskID: id, AgentName: "a", UserID: "u1"}); err != nil {
+		t.Fatal(err)
+	}
+	read := func() *TaskRecord {
+		t.Helper()
+		rec, err := repo.Get(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rec
+	}
+	return repo, previousReleaseGateway{t: t, db: db, id: id}, read
+}
+
+func TestTaskRecordRepo_APreviousReleaseReadsAndWritesTheColumnItKnows(t *testing.T) {
+	repo, previous, read := taskRecordForPreviousRelease(t)
+	ctx := t.Context()
+	id := previous.id
+
+	previous.asks("req-old")
+	if rec := read(); rec.WaitingOn() != "req-old" || !rec.WaitingRecorded() {
+		t.Fatalf("a question only a previous release recorded is open: %q, recorded %v", rec.WaitingOn(), rec.WaitingRecorded())
+	}
+	if err := repo.SetWaiting(ctx, id, "req-new"); err != nil {
+		t.Fatal(err)
+	}
+	if rec := read(); rec.WaitingOn() != "req-old req-new" || *rec.WaitingRequestID != "req-new" {
+		t.Fatalf("the list keeps the earlier question and the old column holds the latest: %q, old column %q", rec.WaitingOn(), *rec.WaitingRequestID)
+	}
+
+	previous.forwardsAnAnswer("req-new")
+	if got := read().WaitingOn(); got != "req-old" {
+		t.Fatalf("an answer a previous release forwards for the latest question closes it in the list too, got %q", got)
+	}
+	if err := repo.SetWaiting(ctx, id, "req-next"); err != nil {
+		t.Fatal(err)
+	}
+	if rec := read(); rec.WaitingOn() != "req-old req-next" || *rec.WaitingRequestID != "req-next" {
+		t.Fatalf("the next question joins the earlier one, without the closed one: %q, old column %q", rec.WaitingOn(), *rec.WaitingRequestID)
+	}
+
+	if _, err := repo.ClearWaiting(ctx, id, "req-next"); err != nil {
+		t.Fatal(err)
+	}
+	if rec := read(); rec.WaitingOn() != "req-old" || *rec.WaitingRequestID != "req-old" {
+		t.Fatalf("after the latest question closes the old column holds the earlier one, so a previous release still sees the task waiting: %q, old column %q", rec.WaitingOn(), *rec.WaitingRequestID)
+	}
+	if _, err := repo.ClearWaiting(ctx, id, "req-old"); err != nil {
+		t.Fatal(err)
+	}
+	if rec := read(); rec.WaitingOn() != "" || !rec.WaitingRecorded() || *rec.WaitingRequestID != "" {
+		t.Fatalf("the wait is over and recorded as such: %q, recorded %v", rec.WaitingOn(), rec.WaitingRecorded())
+	}
+}
+
+func TestTaskRecordRepo_AnAnswerAPreviousReleaseForwardsClosesTheOnlyOpenQuestion(t *testing.T) {
+	repo, previous, read := taskRecordForPreviousRelease(t)
+	if err := repo.SetWaiting(t.Context(), previous.id, "req-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	previous.forwardsAnAnswer("req-1")
+
+	if rec := read(); rec.WaitingOn() != "" || !rec.WaitingRecorded() {
+		t.Fatalf("the task waits on nothing once a previous release forwarded the answer to its only question: %q, recorded %v", rec.WaitingOn(), rec.WaitingRecorded())
+	}
+}
+
+func TestTaskRecordRepo_AQuestionAPreviousReleaseAsksAndClosesItselfTakesTheLatestListedQuestionWithIt(t *testing.T) {
+	repo, previous, read := taskRecordForPreviousRelease(t)
+	for _, requestID := range []string{"req-a", "req-b"} {
+		if err := repo.SetWaiting(t.Context(), previous.id, requestID); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	previous.asks("req-own")
+	previous.forwardsAnAnswer("req-own")
+
+	if got := read().WaitingOn(); got != "req-a" {
+		t.Fatalf("an emptied old column reads as the latest listed question closing, which is all a previous release can say; got %q", got)
+	}
+}
+
+func TestOpenQuestionList(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, waiting, add, remove, want string
+	}{
+		{name: "first question", add: "a", want: "a"},
+		{name: "second question", waiting: "a", add: "b", want: "a b"},
+		{name: "same question twice", waiting: "a b", add: "a", want: "a b"},
+		{name: "empty id adds nothing", waiting: "a", add: "", want: "a"},
+		{name: "close the earlier", waiting: "a b", remove: "a", want: "b"},
+		{name: "close the only one", waiting: "a", remove: "a", want: ""},
+		{name: "close an unknown one", waiting: "a b", remove: "c", want: "a b"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := tt.waiting
+			if tt.add != "" || tt.remove == "" {
+				got = AddOpenQuestion(got, tt.add)
+			}
+			if tt.remove != "" {
+				got = RemoveOpenQuestion(got, tt.remove)
+			}
+			if got != tt.want {
+				t.Fatalf("got %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 

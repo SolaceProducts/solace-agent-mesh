@@ -47,6 +47,7 @@ func (a *authEvents) failures(reason string) int {
 }
 
 func TestConfigRefusesTheDigestOfAnEmptyToken(t *testing.T) {
+	t.Parallel()
 	empty := sha256.Sum256(nil)
 	_, err := ParseConfig(configWith(map[string]any{"token_sha256": hex.EncodeToString(empty[:])}))
 	if err == nil || !strings.Contains(err.Error(), "digest of an empty token") {
@@ -78,6 +79,7 @@ func TestAConnectWithNoTokenIsRefusedEvenWhenTheAgentsDigestIsThatOfAnEmptyToken
 }
 
 func TestATaskWithNoUserTokenIsRefusedByAnAuthenticatorThatRequiresOne(t *testing.T) {
+	t.Parallel()
 	audit := &authEvents{}
 	r := newRigWith(t, nil, runtime.WithAuditLogger(audit))
 	c := r.connect()
@@ -95,6 +97,7 @@ func TestATaskWithNoUserTokenIsRefusedByAnAuthenticatorThatRequiresOne(t *testin
 }
 
 func TestAnotherAgentsConnectionCannotTouchAnAgentsTaskPromptOrPeerCall(t *testing.T) {
+	t.Parallel()
 	const otherToken = "s3cret-other-token"
 	r := newRigAgents(t, []any{
 		map[string]any{"name": agentName, "token_sha256": digest(token), "peers": []any{peerName, otherAgentName}},
@@ -137,6 +140,7 @@ func TestAnotherAgentsConnectionCannotTouchAnAgentsTaskPromptOrPeerCall(t *testi
 }
 
 func TestAnAnsweredTaskKeepsNeitherTheUsersTokenNorTheRequest(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	answers := r.listen(responseTopic("T1"))
 	r.taskOn(c, "T1", map[string]string{a2a.PropA2AUserConfig: `{"k":"v"}`})
@@ -166,6 +170,7 @@ func TestAnAnsweredTaskKeepsNeitherTheUsersTokenNorTheRequest(t *testing.T) {
 }
 
 func TestTaskTokenAuthenticationIsAuditedOnSuccessAndFailure(t *testing.T) {
+	t.Parallel()
 	audit := &authEvents{}
 	r := newRigWith(t, nil, runtime.WithAuditLogger(audit))
 	c := r.connect()
@@ -200,6 +205,7 @@ func TestTaskTokenAuthenticationIsAuditedOnSuccessAndFailure(t *testing.T) {
 }
 
 func TestARequestWithAnUnknownMethodOrACancelNamingNoTaskNeverReachesTheAgent(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	c := r.connect()
 	r.consume(c)

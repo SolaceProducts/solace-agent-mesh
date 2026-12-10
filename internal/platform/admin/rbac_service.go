@@ -43,6 +43,23 @@ var errBuiltinSystemUserImmutable = &ConflictError{
 	Message: "Built-in service account shipped and maintained by Solace; it cannot be modified, deleted, or granted roles through the API",
 }
 
+var errLiveAgentManaged = &ConflictError{
+	Message: "Managed by a Live Agent; it changes only through the Live Agent that owns it",
+}
+
+func liveAgentNamespaceRefusal(field string) error {
+	return &ValidationError{
+		Message: "Names beginning system:live-agent- are reserved",
+		Field:   field,
+		Details: map[string][]string{field: {"names beginning system:live-agent- are reserved for the identities of Live Agents"}},
+	}
+}
+
+func liveAgentRoleRefusal(field string, roleIDs []string) error {
+	msg := fmt.Sprintf("role(s) %v belong to a Live Agent's identity and cannot be assigned", roleIDs)
+	return &ValidationError{Message: msg, Field: field, Details: map[string][]string{field: {msg}}}
+}
+
 var errRoleIsDefault = &ConflictError{
 	Message: "Assigned as a default role; remove it from the default roles before deleting it",
 }
@@ -55,6 +72,7 @@ type RBACService struct {
 	repo               *store.RBACRepo
 	usersRepo          *store.UsersRepo
 	apiKeysRepo        *store.APIKeysRepo
+	dependents         systemUserDependents
 	budgetsChanged     *BudgetsChangedSignal
 	composer           *rbac.Composer
 	authzLookupHandler *AuthzLookupHandler
@@ -103,13 +121,19 @@ func (s *RBACService) dbRoleByID(ctx context.Context, roleID string) (*store.RBA
 			Details: map[string][]string{"roleId": {fmt.Sprintf("%q is not a known role id; system roles are defined in your configuration and cannot be targeted through the API", roleID)}},
 		}
 	}
+	if rbac.IsLiveAgentPrincipal(role.Name) {
+		return nil, liveAgentRoleRefusal("roleId", []string{roleID})
+	}
 	return role, nil
 }
 
 func (s *RBACService) validateInherits(ctx context.Context, inherits []string) error {
-	unknown, err := s.unknownRoleIDs(ctx, inherits)
+	unknown, liveAgentRoles, err := s.unknownRoleIDs(ctx, inherits)
 	if err != nil {
 		return err
+	}
+	if len(liveAgentRoles) > 0 {
+		return liveAgentRoleRefusal("inherits", liveAgentRoles)
 	}
 	if len(unknown) == 0 {
 		return nil
@@ -121,9 +145,12 @@ func (s *RBACService) validateInherits(ctx context.Context, inherits []string) e
 }
 
 func (s *RBACService) validateDefaultRoleIDs(ctx context.Context, roleIDs []string) error {
-	unknown, err := s.unknownRoleIDs(ctx, roleIDs)
+	unknown, liveAgentRoles, err := s.unknownRoleIDs(ctx, roleIDs)
 	if err != nil {
 		return err
+	}
+	if len(liveAgentRoles) > 0 {
+		return liveAgentRoleRefusal("roleIds", liveAgentRoles)
 	}
 	if len(unknown) == 0 {
 		return nil
@@ -134,18 +161,20 @@ func (s *RBACService) validateDefaultRoleIDs(ctx context.Context, roleIDs []stri
 	}
 }
 
-func (s *RBACService) unknownRoleIDs(ctx context.Context, roleIDs []string) ([]string, error) {
-	var unknown []string
+func (s *RBACService) unknownRoleIDs(ctx context.Context, roleIDs []string) (unknown, liveAgentRoles []string, err error) {
 	for _, id := range roleIDs {
-		role, _, _, err := s.repo.GetRoleByID(ctx, id)
-		if err != nil {
-			return nil, mapRepoError(err, auditResourceRole, id)
+		role, _, _, getErr := s.repo.GetRoleByID(ctx, id)
+		if getErr != nil {
+			return nil, nil, mapRepoError(getErr, auditResourceRole, id)
 		}
-		if role == nil {
+		switch {
+		case role == nil:
 			unknown = append(unknown, id)
+		case rbac.IsLiveAgentPrincipal(role.Name):
+			liveAgentRoles = append(liveAgentRoles, id)
 		}
 	}
-	return unknown, nil
+	return unknown, liveAgentRoles, nil
 }
 
 const (
@@ -220,6 +249,10 @@ func refreshRBACState(ctx context.Context, composer *rbac.Composer, handler *Aut
 }
 
 func (s *RBACService) CreateRole(ctx context.Context, req CreateRBACRoleRequest, userID string, actorScopes []string) (*RBACRoleResponse, error) {
+	if rbac.ClaimsLiveAgentNamespace(req.Name) {
+		s.audit(ctx, auditActionRejected, auditResourceRole, "", userID)
+		return nil, liveAgentNamespaceRefusal("name")
+	}
 	if err := validateScopes(req.Scopes); err != nil {
 		return nil, err
 	}
@@ -281,6 +314,14 @@ func (s *RBACService) UpdateRole(ctx context.Context, id string, req UpdateRBACR
 	if existing.Builtin {
 		s.audit(ctx, auditActionRejected, auditResourceRole, id, userID)
 		return nil, errBuiltinImmutable
+	}
+	if rbac.IsLiveAgentPrincipal(existing.Name) {
+		s.audit(ctx, auditActionRejected, auditResourceRole, id, userID)
+		return nil, errLiveAgentManaged
+	}
+	if rbac.ClaimsLiveAgentNamespace(req.Name) {
+		s.audit(ctx, auditActionRejected, auditResourceRole, id, userID)
+		return nil, liveAgentNamespaceRefusal("name")
 	}
 	if yamlHasRoleName(yaml, req.Name) && existing.Name != req.Name {
 		return nil, sayableConflict{&ConflictError{
@@ -354,6 +395,10 @@ func (s *RBACService) DeleteRole(ctx context.Context, id, userID string, actorSc
 		s.audit(ctx, auditActionRejected, auditResourceRole, id, userID)
 		return errBuiltinImmutable
 	}
+	if rbac.IsLiveAgentPrincipal(existing.Name) {
+		s.audit(ctx, auditActionRejected, auditResourceRole, id, userID)
+		return errLiveAgentManaged
+	}
 	defaults, defaultsErr := s.repo.ListDefaultRoles(ctx)
 	if defaultsErr != nil {
 		return mapRepoError(defaultsErr, auditResourceDefaultRoles, "")
@@ -405,6 +450,7 @@ func (s *RBACService) ListRoles(ctx context.Context) ([]RBACRoleResponse, error)
 	if err != nil {
 		return nil, mapRepoError(err, "role", "")
 	}
+	roles = slices.DeleteFunc(roles, func(r *store.RBACRole) bool { return rbac.IsLiveAgentPrincipal(r.Name) })
 	snap, err := s.repo.Snapshot(ctx)
 	if err != nil {
 		return nil, mapRepoError(err, "role", "")
@@ -572,6 +618,10 @@ func (s *RBACService) createGrant(ctx context.Context, req CreateGrantRequest, a
 		s.audit(ctx, auditActionRejected, auditResourceGrant, subject.Value, actor)
 		return nil, errBuiltinSystemUserImmutable
 	}
+	if rbac.ClaimsLiveAgentNamespace(subject.Value) {
+		s.audit(ctx, auditActionRejected, auditResourceGrant, subject.Value, actor)
+		return nil, errLiveAgentManaged
+	}
 	if yamlHasGrant(s.yamlState(), subject.Type, subject.Value, role.Name) {
 		return nil, sayableConflict{&ConflictError{
 			Message:    fmt.Sprintf("Grant (identity=%q, role=%q) is defined in your configuration", subject.Value, role.Name),
@@ -638,6 +688,10 @@ func (s *RBACService) createSystemUser(ctx context.Context, req CreateSystemUser
 	if rbac.IsReservedSystemUserSub(sub) {
 		s.audit(ctx, auditActionRejected, auditResourceSystemUser, sub, actor)
 		return nil, errBuiltinSystemUserImmutable
+	}
+	if rbac.ClaimsLiveAgentNamespace(sub) {
+		s.audit(ctx, auditActionRejected, auditResourceSystemUser, sub, actor)
+		return nil, liveAgentNamespaceRefusal("name")
 	}
 
 	roleIDs := make([]string, 0, len(req.RoleIDs))
@@ -712,6 +766,10 @@ func (s *RBACService) UpdateSystemUser(ctx context.Context, id string, req Updat
 		s.audit(ctx, auditActionRejected, auditResourceSystemUser, id, actor)
 		return nil, errBuiltinSystemUserImmutable
 	}
+	if rbac.IsLiveAgentPrincipal(u.Sub) {
+		s.audit(ctx, auditActionRejected, auditResourceSystemUser, id, actor)
+		return nil, errLiveAgentManaged
+	}
 
 	roleIDs := make([]string, 0, len(req.RoleIDs))
 	seen := make(map[string]struct{}, len(req.RoleIDs))
@@ -781,6 +839,16 @@ func (s *RBACService) DeleteSystemUser(ctx context.Context, id, actor string, ac
 	if rbac.IsReservedSystemUserSub(u.Sub) {
 		s.audit(ctx, auditActionRejected, auditResourceSystemUser, id, actor)
 		return errBuiltinSystemUserImmutable
+	}
+	if rbac.IsLiveAgentPrincipal(u.Sub) {
+		s.audit(ctx, auditActionRejected, auditResourceSystemUser, id, actor)
+		return errLiveAgentManaged
+	}
+	if err = s.dependents.refuseInUse(ctx, u.Sub); err != nil {
+		if _, conflict := errors.AsType[sayableConflict](err); conflict {
+			s.audit(ctx, auditActionRejected, auditResourceSystemUser, id, actor)
+		}
+		return err
 	}
 
 	prior, err := s.repo.ListRolesForUser(ctx, u.ID)
@@ -862,6 +930,9 @@ func (s *RBACService) ListSystemUsers(ctx context.Context) ([]SystemUserResponse
 		if reserved, isReserved := rbac.LookupReservedSystemUser(u.Sub); isReserved && reserved.HiddenFromRunAsPicker {
 			continue
 		}
+		if rbac.IsLiveAgentPrincipal(u.Sub) {
+			continue
+		}
 		resp, err := s.systemUserResponse(ctx, &u, builtinRoles)
 		if err != nil {
 			return nil, err
@@ -888,6 +959,16 @@ func (s *RBACService) builtinSystemUserRoles() func(sub string) []string {
 	}
 }
 
+func UserOrigin(provisionedVia, sub string) string {
+	if provisionedVia != rbac.ProvisionedViaSystem {
+		return ""
+	}
+	if _, reserved := rbac.LookupReservedSystemUser(sub); reserved {
+		return RBACOriginBuiltin
+	}
+	return RBACOriginCustom
+}
+
 func (s *RBACService) systemUserResponse(ctx context.Context, u *store.User, builtinRoles func(sub string) []string) (*SystemUserResponse, error) {
 	roles, err := s.repo.ListRolesForUser(ctx, u.ID)
 	if err != nil {
@@ -898,13 +979,15 @@ func (s *RBACService) systemUserResponse(ctx context.Context, u *store.User, bui
 		Sub:     u.Sub,
 		Name:    strings.TrimPrefix(u.Sub, rbac.SystemSubPrefix),
 		RoleIDs: make([]string, 0, len(roles)),
-		Origin:  RBACOriginCustom,
+		Origin:  UserOrigin(rbac.ProvisionedViaSystem, u.Sub),
 	}
 	if u.DisplayName != nil {
 		resp.DisplayName = *u.DisplayName
 	}
+	if rbac.IsLiveAgentPrincipal(u.Sub) {
+		resp.Origin = RBACOriginLiveAgent
+	}
 	if reserved, isReserved := rbac.LookupReservedSystemUser(u.Sub); isReserved {
-		resp.Origin = RBACOriginBuiltin
 		resp.RoleIDs = append(resp.RoleIDs, builtinRoles(u.Sub)...)
 		if resp.DisplayName == "" {
 			resp.DisplayName = reserved.DisplayName
@@ -989,6 +1072,10 @@ func (s *RBACService) UpdateGrantSubject(ctx context.Context, id string, req Upd
 	if rbac.IsReservedSystemUserSub(subject.Value) {
 		s.audit(ctx, auditActionRejected, auditResourceGrant, subject.Value, actor)
 		return nil, errBuiltinSystemUserImmutable
+	}
+	if rbac.ClaimsLiveAgentNamespace(subject.Value) {
+		s.audit(ctx, auditActionRejected, auditResourceGrant, subject.Value, actor)
+		return nil, errLiveAgentManaged
 	}
 	grant, err := s.repo.GetUserRole(ctx, id)
 	if err != nil {
@@ -1112,6 +1199,9 @@ func (s *RBACService) enforceGrantRemoval(ctx context.Context, id, actor string,
 	if roleID == "" {
 		return nil
 	}
+	if refusal := s.refuseLiveAgentRoleGrant(ctx, id, roleID, actor); refusal != nil {
+		return refusal
+	}
 	check := regrantCheck{
 		composer: s.composer, logger: withAuditCredential(ctx, s.logger),
 		actor: actor, actorScopes: actorScopes,
@@ -1133,6 +1223,18 @@ func (s *RBACService) enforceGrantRemoval(ctx context.Context, id, actor string,
 		}
 	}
 	return check.enforceRoleSetChange(before, remaining)
+}
+
+func (s *RBACService) refuseLiveAgentRoleGrant(ctx context.Context, grantID, roleID, actor string) error {
+	role, _, _, err := s.repo.GetRoleByID(ctx, roleID)
+	if err != nil {
+		return mapRepoError(err, auditResourceGrant, grantID)
+	}
+	if role != nil && rbac.IsLiveAgentPrincipal(role.Name) {
+		s.audit(ctx, auditActionRejected, auditResourceGrant, grantID, actor)
+		return errLiveAgentManaged
+	}
+	return nil
 }
 
 func (s *RBACService) DeleteGrant(ctx context.Context, id, actor string, actorScopes []string) error {
@@ -1506,8 +1608,11 @@ func uniqueConflictMessage(resource string) string {
 
 func roleToResponse(role *store.RBACRole, scopes, inherits []string) *RBACRoleResponse {
 	origin := RBACOriginCustom
-	if role.Builtin {
+	switch {
+	case role.Builtin:
 		origin = RBACOriginBuiltin
+	case rbac.IsLiveAgentPrincipal(role.Name):
+		origin = RBACOriginLiveAgent
 	}
 	return &RBACRoleResponse{
 		ID:          role.ID,

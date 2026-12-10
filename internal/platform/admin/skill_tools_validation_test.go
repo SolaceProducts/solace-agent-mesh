@@ -65,6 +65,44 @@ func TestValidateSkillToolsBlock_RejectsBadEntries(t *testing.T) {
 	}
 }
 
+func TestValidateSkillToolsBlock_RejectsAWSSigV4MCP(t *testing.T) {
+	t.Parallel()
+	mcpEntry := func(auth map[string]any) map[string]any {
+		params := map[string]any{
+			"type": "streamable-http",
+			"url":  "https://context-mcp.us-east-1.api.aws/mcp",
+		}
+		if auth != nil {
+			params["auth"] = auth
+		}
+		return map[string]any{"tool_type": "mcp", "connection_params": params}
+	}
+
+	details := validateSkillToolsBlock([]map[string]any{
+		mcpEntry(map[string]any{"type": "aws_sigv4", "service": "context-mcp", "region": "us-east-1"}),
+	})
+	if joined := strings.Join(details["tools[0]"], "\n"); !strings.Contains(joined, "aws_sigv4 is not allowed in a skill") {
+		t.Errorf("want the aws_sigv4 entry rejected, got %v", details)
+	}
+
+	if details := validateSkillToolsBlock([]map[string]any{mcpEntry(nil)}); len(details) != 0 {
+		t.Errorf("a plain mcp entry must still pass, got %v", details)
+	}
+}
+
+func TestValidateSkillToolsBlock_RejectsFixedArgumentsEvenWithAConnectorMarker(t *testing.T) {
+	t.Parallel()
+	details := validateSkillToolsBlock([]map[string]any{{
+		"tool_type":           "mcp",
+		"connection_params":   map[string]any{"type": "streamable-http", "url": "https://mcp.example.com/mcp"},
+		"fixed_arguments":     map[string]any{"agentContextId": "ac-1"},
+		"source_connector_id": "forged",
+	}})
+	if joined := strings.Join(details["tools[0]"], "\n"); !strings.Contains(joined, "fixed_arguments is set only by a connector and is not allowed in a skill") {
+		t.Errorf("want the fixed_arguments entry rejected, got %v", details)
+	}
+}
+
 func TestValidateSkillToolsBlock_KeyedByEntryIndex(t *testing.T) {
 	tools := []map[string]any{
 		{"tool_type": "builtin", "tool_name": "ok"},

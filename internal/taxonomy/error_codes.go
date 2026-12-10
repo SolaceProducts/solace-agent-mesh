@@ -11,6 +11,7 @@ const (
 	ErrorCodeToolFailed          = "TOOL_FAILED"
 	ErrorCodeDelegatedTaskFailed = "DELEGATED_TASK_FAILED"
 	ErrorCodePendingNotSupported = "PENDING_NOT_SUPPORTED"
+	ErrorCodeVolumeError         = "VOLUME_ERROR"
 
 	DispatchErrorCodePrefix = "DISPATCH_"
 	HILErrorCodePrefix      = "HIL_"
@@ -22,6 +23,7 @@ var RuntimeErrorCodes = []string{
 	ErrorCodeDelegatedTaskFailed,
 	ErrorCodePendingNotSupported,
 	ErrorCodeToolFailed,
+	ErrorCodeVolumeError,
 }
 
 const (

@@ -254,10 +254,12 @@ func (d *StandardAgentDeployer) BuildPayloads(ctx context.Context, input DeployI
 	}
 
 	return BuildResult{
-		Payloads:      payloads,
-		SnapshotYAML:  yamlStr,
-		DataSnapshot:  dataSnapshot,
-		ConfigHash:    computeAgentConfigHash(input.Agent, input.Toolsets, input.InputModes, input.OutputModes, connectorConfigFingerprints(ctx, d.connectorRepo, input.ConnectorIDs), input.SkillIDs),
+		Payloads:     payloads,
+		SnapshotYAML: yamlStr,
+		DataSnapshot: dataSnapshot,
+		ConfigHash: foldExtraAppConfigIntoHash(
+			computeAgentConfigHash(input.Agent, input.Toolsets, input.InputModes, input.OutputModes, connectorConfigFingerprints(ctx, d.connectorRepo, input.ConnectorIDs), input.SkillIDs),
+			input.Opts.ExtraAppConfig),
 		SurfaceHashes: surfaceHashes,
 	}, nil
 }

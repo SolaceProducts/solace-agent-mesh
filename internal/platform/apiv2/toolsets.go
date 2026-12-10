@@ -35,6 +35,7 @@ type Toolset struct {
 	Bundle          *ToolsetBundle `json:"bundle"`
 	Tools           []ToolsetTool  `json:"tools"`
 	Agents          []ToolsetAgent `json:"agents"`
+	LiveAgentCount  int            `json:"liveAgentCount" example:"1"`
 	ConfigSummary   *ConfigSummary `json:"configSummary"`
 	Capabilities    map[string]any `json:"capabilities" example:"{\"profileProvider\":true}"`
 	Default         bool           `json:"default" example:"false"`
@@ -384,6 +385,7 @@ func toToolset(resp *entplatform.ToolsetResponse) Toolset {
 		DiscoveryErrors: nonNilList(resp.DiscoveryErrors),
 		Tools:           make([]ToolsetTool, len(resp.Tools)),
 		Agents:          make([]ToolsetAgent, len(resp.Agents)),
+		LiveAgentCount:  resp.LiveAgentCount,
 		ConfigSummary:   toConfigSummary(resp.ConfigSummary),
 		Capabilities:    resp.Capabilities,
 		Default:         resp.Default,

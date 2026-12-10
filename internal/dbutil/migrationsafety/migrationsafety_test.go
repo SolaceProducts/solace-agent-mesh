@@ -269,3 +269,21 @@ func formatFindings(findings []Finding) string {
 	}
 	return b.String()
 }
+
+func TestGrowingTables_PinsTheLiveAgentTables(t *testing.T) {
+	t.Parallel()
+	for _, table := range []string{
+		"live_agent_threads",
+		"live_agent_run_tool_calls",
+		"live_agent_run_files",
+		"live_agent_practice_runs",
+		"live_agent_run_judgments",
+		"live_agent_run_feedback",
+		"live_agent_follow_ups",
+		"scheduled_task_approval_waits",
+	} {
+		if !GrowingTables[table] {
+			t.Errorf("GrowingTables is missing %q", table)
+		}
+	}
+}

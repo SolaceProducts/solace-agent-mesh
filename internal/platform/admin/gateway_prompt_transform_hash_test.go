@@ -12,6 +12,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/runas"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 )
 
@@ -401,7 +402,7 @@ func TestB04_GatewayDeployAndUpdatePersistPromptTransformHash(t *testing.T) {
 		{action: DeployActionUpdate, values: map[string]any{"systemPurpose": "Updated purpose."}},
 	} {
 		if step.values != nil {
-			if _, err := h.gatewaySvc.Update(h.ctx, gatewayID, UpdateGatewayRequest{Values: step.values}, "e2e-user"); err != nil {
+			if _, err := h.gatewaySvc.Update(h.ctx, gatewayID, UpdateGatewayRequest{Values: step.values}, runas.PlatformCaller("e2e-user")); err != nil {
 				t.Fatalf("update gateway: %v", err)
 			}
 		}

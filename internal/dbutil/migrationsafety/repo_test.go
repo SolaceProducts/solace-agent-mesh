@@ -17,6 +17,7 @@ import (
 
 var baselines = map[string]int64{
 	"internal/agent/session/migrations/postgres":          14,
+	"internal/agentmemory/migrations/postgres":            0,
 	"internal/entrypoint/store/migrations/postgres":       51,
 	"internal/notify/store/migrations/postgres":           7,
 	"internal/platform/store/migrations/postgres":         90,

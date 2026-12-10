@@ -14,6 +14,7 @@ import (
 )
 
 func TestPeerRequestMetadata_AgentNode(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "validate", Type: "agent", AgentName: "DataDoubler"},
 	}
@@ -50,6 +51,7 @@ func TestPeerRequestMetadata_AgentNode(t *testing.T) {
 }
 
 func TestPeerRequestMetadata_MapBranch(t *testing.T) {
+	t.Parallel()
 	template := &NodeConfig{ID: "double_each", Type: "agent", AgentName: "NumberDoubler"}
 	mapNode := &NodeConfig{
 		ID:           "fan_out",
@@ -98,6 +100,7 @@ func TestPeerRequestMetadata_MapBranch(t *testing.T) {
 }
 
 func TestPeerRequestMetadata_LoopIteration(t *testing.T) {
+	t.Parallel()
 	body := &NodeConfig{ID: "worker", Type: "agent", AgentName: "RetryWorker"}
 	loopNode := &NodeConfig{
 		ID:            "retry_loop",

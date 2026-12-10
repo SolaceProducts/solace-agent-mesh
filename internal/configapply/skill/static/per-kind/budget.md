@@ -45,6 +45,11 @@ name plans as a delete of the old budget plus a create, with the delete gated
 behind `--prune`. An Agent Mesh budget that no file declares is left alone and
 is never pruned.
 
+**Budgets managed elsewhere.** A budget whose `managedBy` is set in the API is
+owned by another part of Agent Mesh, which names itself there. sam config
+never pulls, plans or prunes such a budget, and a file that declares a budget
+by the same name fails the plan; rename the budget in the file.
+
 **The default user budget.** `isDefault: true` makes a user budget the default.
 Omitting `isDefault` leaves the default to whoever manages it in the UI,
 because a default can only be moved to another budget, never cleared:
@@ -112,6 +117,8 @@ budget, assigns, moves, removes or re-records users, or deletes a budget; and
 `rbac:*:read`
 when a file declares `users`. A pull without `rbac:*:read` writes budgets without their
 users and says so, and a full pull without `budget:*:read` skips budgets and
-says so. The budget write scopes are for super administrators only, so apply
-budget changes with a super administrator's token; do not put the write scopes
-on a role, because nothing stops their holder from raising their own limit.
+says so. Super administrators and the built-in `sam_manager` role hold the
+budget write scopes, so apply budget changes with a token that holds them. A
+custom role can hold them too, but a holder of `budget:*:update` or
+`budget:*:assign` can raise their own spend limit, so grant them only to users
+you trust to set spend limits.

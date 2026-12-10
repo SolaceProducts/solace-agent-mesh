@@ -112,6 +112,7 @@ func (a *App) startEmbedded(ctx context.Context) {
 		Logger:            a.logger,
 		LogWriter:         a.logFile,
 		SystemEnv:         true,
+		SingleUserVolumes: true,
 		GatewayPort:       findFreePort("127.0.0.1", 8800),
 		PlatformPort:      findFreePort("127.0.0.1", 8001),
 		Extensions:        a.enterprise,

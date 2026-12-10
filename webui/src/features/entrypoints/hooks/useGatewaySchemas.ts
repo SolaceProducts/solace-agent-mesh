@@ -3,51 +3,43 @@
 // Use of this software is governed by the Business Source License (BUSL-1.1)
 // included in the LICENSE file.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 
 import { gatewaysApi } from "@/api/gateways";
+
+import { useIsRunAsSelectorEnabled } from "@/hooks/useIsRunAsSelectorEnabled";
 
 import { matchesConditionalDisplay } from "@/utils/conditionalDisplay";
 
 import type { GatewayFieldSchema, GatewaySchema } from "@/types/models";
 
 import { supportsCustomEndpoint } from "../customEndpoint";
-import { acknowledgmentPolicySchema, structuredInvocationSchema } from "../eventRuleSchemas";
+import { looseAcknowledgmentPolicySchema, looseOutputSchema, looseStructuredInvocationSchema, looseSubscriptionSchema } from "../eventRuleSchemas";
 import { GATEWAY_TYPE_INFO } from "../GatewayTypeChip";
+import { isRunAsField, runAsFieldIsAlwaysShown } from "../runAs";
 
 const eventRulesArraySchema = z
     .array(
-        z.object({
+        z.looseObject({
             name: z.string().min(1),
-            subscriptions: z.array(
-                z.object({
-                    topic: z.string(),
-                })
-            ),
-            messageFormat: z.enum(["json", "text", "binary"]),
+            subscriptions: z.array(looseSubscriptionSchema),
+            existingQueueName: z.string().optional(),
+            messageFormat: z.string().optional(),
             targetAgent: z.string().optional(),
             promptTemplate: z.string().optional(),
-            targetWorkflowName: z.string().optional(),
-            runAs: z.string().optional(),
+            targetWorkflowName: z.string().nullish(),
+            runAs: z.string().nullish(),
             inputExpression: z.string().optional(),
             payloadEncoding: z.string().optional(),
             artifactProcessing: z.unknown().optional(),
             eventFilter: z.unknown().optional(),
-            structuredInvocation: structuredInvocationSchema,
-            acknowledgmentPolicy: acknowledgmentPolicySchema,
-            successOutput: z.object({
-                enabled: z.boolean(),
-                topic: z.string(),
-                topicType: z.enum(["static", "dynamic"]).optional(),
-            }),
-            errorOutput: z.object({
-                enabled: z.boolean(),
-                topic: z.string(),
-                topicType: z.enum(["static", "dynamic"]).optional(),
-            }),
-            defaultUserIdentity: z.string().optional(),
-            userIdentityExpression: z.string().optional(),
+            structuredInvocation: looseStructuredInvocationSchema,
+            acknowledgmentPolicy: looseAcknowledgmentPolicySchema,
+            successOutput: looseOutputSchema.optional(),
+            errorOutput: looseOutputSchema.optional(),
+            defaultUserIdentity: z.string().nullish(),
+            userIdentityExpression: z.string().nullish(),
             forwardContext: z.record(z.string(), z.string()).optional(),
         })
     )
@@ -212,8 +204,14 @@ export const createFullGatewaySchemaValidator = (gatewaySchema: GatewaySchema, i
     return z.object(topLevelShape);
 };
 
+export const withoutRunAsFields = (schema: GatewaySchema): GatewaySchema => {
+    if (runAsFieldIsAlwaysShown(schema.type)) return schema;
+    return { ...schema, schema: Object.fromEntries(Object.entries(schema.schema).filter(([, field]) => !isRunAsField(field))) };
+};
+
 export const useGatewaySchemas = ({ enabled }: { enabled: boolean }) => {
-    const [gatewaySchemas, setGatewaySchemas] = useState<GatewaySchema[]>([]);
+    const runAsSelectorEnabled = useIsRunAsSelectorEnabled();
+    const [fetchedSchemas, setFetchedSchemas] = useState<GatewaySchema[]>([]);
     const [isLoading, setIsLoading] = useState(false);
 
     const mounted = useRef(true);
@@ -231,14 +229,7 @@ export const useGatewaySchemas = ({ enabled }: { enabled: boolean }) => {
 
         try {
             const schemas = await gatewaysApi.getSchemas();
-
-            const enhancedSchemas = schemas.map(schema => ({
-                ...schema,
-                schemaValidator: createFullGatewaySchemaValidator(schema),
-                icon: GATEWAY_TYPE_INFO[schema.type]?.icon ?? null,
-            }));
-
-            if (mounted.current) setGatewaySchemas(enhancedSchemas);
+            if (mounted.current) setFetchedSchemas(schemas);
         } catch (err) {
             console.error("Failed to load gateway schemas:", err);
         } finally {
@@ -249,6 +240,18 @@ export const useGatewaySchemas = ({ enabled }: { enabled: boolean }) => {
     useEffect(() => {
         refetch();
     }, [refetch]);
+
+    const gatewaySchemas = useMemo<GatewaySchema[]>(
+        () =>
+            fetchedSchemas
+                .map(fetched => (runAsSelectorEnabled ? fetched : withoutRunAsFields(fetched)))
+                .map(schema => ({
+                    ...schema,
+                    schemaValidator: createFullGatewaySchemaValidator(schema),
+                    icon: GATEWAY_TYPE_INFO[schema.type]?.icon ?? null,
+                })),
+        [fetchedSchemas, runAsSelectorEnabled]
+    );
 
     const getGatewaySchema = useCallback(
         (type: string) => {

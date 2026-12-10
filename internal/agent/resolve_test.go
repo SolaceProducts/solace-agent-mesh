@@ -385,6 +385,28 @@ func TestResolveMathExpressionExported(t *testing.T) {
 	}
 }
 
+func TestResolveMathExpressionNesting(t *testing.T) {
+	nested := func(depth int) string {
+		return strings.Repeat("(", depth) + "1 + 1" + strings.Repeat(")", depth)
+	}
+
+	got, err := ResolveMathExpression(nested(100))
+	if err != nil {
+		t.Fatalf("depth 100: unexpected error: %v", err)
+	}
+	if got != "2" {
+		t.Errorf("depth 100 = %q, want %q", got, "2")
+	}
+
+	got, err = ResolveMathExpression(nested(10_001))
+	if err != nil {
+		t.Fatalf("depth 10001: unexpected error: %v", err)
+	}
+	if !strings.HasPrefix(got, "[Error: Math evaluation error: ") || !strings.Contains(got, "nesting depth") {
+		t.Errorf("depth 10001 = %.200q, want a math evaluation error naming the nesting depth", got)
+	}
+}
+
 func TestResolveEmbedsInStringDefersTemplateSyntax(t *testing.T) {
 	r := newTestResolver(nil)
 	ctx := context.Background()

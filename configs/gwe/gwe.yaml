@@ -45,7 +45,7 @@ apps:
       temporary_queue: ${USE_TEMPORARY_QUEUES, true}
     app_config:
       namespace: ${NAMESPACE, solace-agent-mesh}
-      session_secret_key: ${SESSION_SECRET_KEY, please_change_me_in_production}
+      session_secret_key: ${SESSION_SECRET_KEY}
       # A browser session with no user activity for this long is logged out
       # (default 4 hours; 0 disables). Only applies when login is enabled.
       sam_access_token:
@@ -182,7 +182,7 @@ apps:
         # scheduler_service.enabled, an omitted `enabled` defaults true; set it
         # false to opt out.
         enabled: true
-        type: filesystem
+        type: ${SAM_VOLUME_SERVICE_TYPE, filesystem}
         root: ${SAM_VOLUME_ROOT, /app/data/volumes}
         # The volume list (owners, sizes, sessions) must be in a database every
         # gateway and AWE pod reaches, and must match the AWE's

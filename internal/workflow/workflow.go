@@ -59,6 +59,17 @@ type WorkflowInstance struct {
 
 	replyQueue broker.Queue
 
+	stepReplyQueue broker.Queue
+
+	stepReplyWriter        stepReplyWriter
+	stepReplyReader        stepReplyReader
+	stepReplyRecordRetries []time.Duration
+	stepReplyRechecks      []time.Duration
+
+	runTakeovers          runTakeoverStore
+	storeOutageWaits      []time.Duration
+	storeOutageErrorAfter time.Duration
+
 	wg sync.WaitGroup
 
 	executions     map[string]*WorkflowExecution
@@ -67,7 +78,11 @@ type WorkflowInstance struct {
 	executionsMu   sync.Mutex
 	stopping       bool
 
-	processStopping atomic.Bool
+	processStopping    atomic.Bool
+	undeploying        atomic.Bool
+	undeployBatch      int
+	parkedListFault    func() error
+	storeOpenForClaims sync.RWMutex
 
 	stopRequestIntake context.CancelFunc
 	requestIntakeDone chan struct{}
@@ -94,6 +109,7 @@ type WorkflowInstance struct {
 	tools            *tool.Set
 	decisions        DecisionEvaluator
 	spendPublisher   *spend.Publisher
+	toolModels       agent.ToolModelResolver
 	namedOutputNodes schemaDerived
 	inputSchema      *structured.Schema
 
@@ -117,11 +133,13 @@ type WorkflowInstance struct {
 	checkpointRepo *wfstore.RunRepo
 
 	checkpointBreaker          checkpointBreaker
+	storedRunLookupBreaker     checkpointBreaker
 	noSealerWarn               sync.Once
 	definitionHash             string
 	durableWaits               bool
 	checkpointPurgeEvery       time.Duration
 	checkpointPurgeFirstWithin time.Duration
+	checkpointStoreRetryFirst  time.Duration
 
 	started bool
 
@@ -132,6 +150,7 @@ type WorkflowInstance struct {
 	resumeClaimHook func()
 	signalApplyHook func(*WorkflowExecution)
 
+	announceAfter      func(time.Duration, func())
 	retireDrainTimeout time.Duration
 
 	retireInFlight map[string]int
@@ -147,12 +166,16 @@ type WorkflowExecution struct {
 
 func NewWorkflowInstance(cfg *WorkflowConfig) *WorkflowInstance {
 	return &WorkflowInstance{
-		cfg:             cfg,
-		executions:      make(map[string]*WorkflowExecution),
-		executionsByID:  make(map[string]*WorkflowExecution),
-		subTaskIndex:    make(map[string]string),
-		instanceID:      idgen.New(),
-		finalizedRoutes: runtime.NewMapCache(),
+		cfg:                    cfg,
+		executions:             make(map[string]*WorkflowExecution),
+		executionsByID:         make(map[string]*WorkflowExecution),
+		subTaskIndex:           make(map[string]string),
+		instanceID:             idgen.New(),
+		finalizedRoutes:        runtime.NewMapCache(),
+		stepReplyRecordRetries: defaultStepReplyRecordRetries,
+		stepReplyRechecks:      defaultStepReplyRechecks,
+		storeOutageWaits:       defaultStoreOutageWaits,
+		storeOutageErrorAfter:  defaultStoreOutageErrorAfter,
 	}
 }
 
@@ -287,7 +310,8 @@ func (w *WorkflowInstance) openPausedStore(ctx context.Context, svc runtime.Serv
 	}
 	db, err := openWorkflowStore(ctx, w.cfg.HILDatabaseURL, w.cfg.Name, w.logger)
 	if err != nil && !hil {
-		w.logger.Warn("workflow checkpoint store unavailable; running without checkpoints", "error", err)
+		w.logger.Warn("workflow checkpoint store unavailable; running without checkpoints and retrying in the background", "error", err)
+		w.health.Set(checkpointStoreHealthID, health.Degraded, health.DetailWorkflowStoreUnavailable)
 		return nil
 	}
 	if err != nil {
@@ -308,6 +332,68 @@ func (w *WorkflowInstance) openPausedStore(ctx context.Context, svc runtime.Serv
 	if checkpoints {
 		w.logger.Info("workflow checkpoint resume enabled")
 	}
+	return nil
+}
+
+const (
+	checkpointStoreHealthID       = "workflow-store"
+	checkpointStoreOpenTimeout    = 30 * time.Second
+	defaultCheckpointStoreRetry   = 5 * time.Second
+	checkpointStoreRetryMaxPeriod = 5 * time.Minute
+)
+
+func (w *WorkflowInstance) checkpointOnlyStoreMissing() bool {
+	if w.cfg.HILDatabaseURL == "" || w.storeOpen() || w.svc == nil || w.svc.FeatureRegistry() == nil {
+		return false
+	}
+	reg := w.svc.FeatureRegistry()
+	return reg.IsEnabled(features.KeyWorkflowCheckpointResume) && !reg.IsEnabled("workflow_hil_pause_resume")
+}
+
+func (w *WorkflowInstance) retryCheckpointStoreOpen(ctx context.Context) {
+	delay := cmp.Or(w.checkpointStoreRetryFirst, defaultCheckpointStoreRetry)
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	for attempt := 1; ; attempt++ {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		err := w.openCheckpointOnlyStore(ctx)
+		if err == nil {
+			w.health.Clear(checkpointStoreHealthID)
+			w.logger.Info("workflow checkpoint store opened; runs are checkpointed from now on", "attempts", attempt)
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		delay = min(delay*2, checkpointStoreRetryMaxPeriod)
+		w.logger.Warn("workflow checkpoint store still unavailable; retrying",
+			"attempt", attempt, "retryInMs", delay.Milliseconds(), "error", err)
+		timer.Reset(delay)
+	}
+}
+
+func (w *WorkflowInstance) openCheckpointOnlyStore(ctx context.Context) error {
+	attemptCtx, cancel := context.WithTimeout(ctx, checkpointStoreOpenTimeout)
+	defer cancel()
+	db, err := openWorkflowStore(attemptCtx, w.cfg.HILDatabaseURL, w.cfg.Name, w.logger)
+	if err != nil {
+		return err
+	}
+	if err := w.bindStepReplyQueue(w.svc.Broker()); err != nil {
+		if closeErr := db.Close(); closeErr != nil {
+			w.logger.Warn("close workflow checkpoint store failed", "error", closeErr)
+		}
+		return err
+	}
+	w.pausedMu.Lock()
+	w.pausedDB, w.checkpointRepo = db, wfstore.NewRunRepo(db)
+	w.pausedMu.Unlock()
+	w.startStepReplyLoop(ctx)
+	w.wg.Go(func() { w.checkpointPurgeLoop(ctx) })
 	return nil
 }
 
@@ -381,6 +467,7 @@ func (w *WorkflowInstance) Start(ctx context.Context) (retErr error) {
 	w.stopping = false
 	w.executionsMu.Unlock()
 	w.processStopping.Store(false)
+	w.undeploying.Store(false)
 	if err := w.armPausedStore(ctx); err != nil {
 		return err
 	}
@@ -404,7 +491,7 @@ func (w *WorkflowInstance) Start(ctx context.Context) (retErr error) {
 
 	q, err := brk.CreateQueue(a2a.QueueName(w.cfg.Namespace, "a2a", w.cfg.Name), broker.QueueOptions{
 		Named:         true,
-		MaxRedelivery: 1,
+		MaxRedelivery: broker.DefaultMaxRedelivery,
 		RespectTTL:    true,
 	})
 	if err != nil {
@@ -448,8 +535,12 @@ func (w *WorkflowInstance) Start(ctx context.Context) (retErr error) {
 	cleanupOnSubError := func() {
 		_ = brk.DeleteQueue(q.Name())
 		_ = brk.DeleteQueue(rq.Name())
+		if w.stepReplyQueue != nil {
+			_ = brk.DeleteQueue(w.stepReplyQueue.Name())
+		}
 		w.queue = nil
 		w.replyQueue = nil
+		w.stepReplyQueue = nil
 		cancel()
 	}
 
@@ -468,6 +559,13 @@ func (w *WorkflowInstance) Start(ctx context.Context) (retErr error) {
 	if subErr := brk.Subscribe(rq, w.answerForwardTopic()); subErr != nil {
 		cleanupOnSubError()
 		return fmt.Errorf("subscribe answer forward: %w", subErr)
+	}
+
+	if w.checkpointStore() != nil {
+		if bindErr := w.bindStepReplyQueue(brk); bindErr != nil {
+			cleanupOnSubError()
+			return bindErr
+		}
 	}
 
 	w.cardDirMu.Lock()
@@ -501,12 +599,45 @@ func (w *WorkflowInstance) Start(ctx context.Context) (retErr error) {
 	w.wg.Go(func() {
 		w.receiveLoopOn(ctx, ctx, w.replyQueue)
 	})
+	w.startStepReplyLoop(ctx)
+	if w.checkpointOnlyStoreMissing() {
+		w.wg.Go(func() { w.retryCheckpointStoreOpen(ctx) })
+	}
 	return nil
 }
 
+func (w *WorkflowInstance) startStepReplyLoop(ctx context.Context) {
+	stepReplies := w.stepReplyQueue
+	if stepReplies == nil {
+		return
+	}
+	w.wg.Go(func() {
+		broker.RunReceiveLoop(ctx, w.svc.Broker(), stepReplies, w.logger, broker.ReceiveLoopOptions{
+			Health: &w.health,
+		}, func(msg *broker.Message) {
+			w.recordStepReply(ctx, msg)
+		})
+	})
+}
+
 func (w *WorkflowInstance) Stop(ctx context.Context) error {
-	w.failInFlightExecutions()
+	return w.stop(ctx, false)
+}
+
+func (w *WorkflowInstance) StopForUndeploy(ctx context.Context) error {
+	return w.stop(ctx, true)
+}
+
+func (w *WorkflowInstance) stop(ctx context.Context, undeploy bool) error {
+	if undeploy {
+		w.undeploying.Store(true)
+	}
+	w.failInFlightExecutions(undeploy)
+	if undeploy {
+		w.endParkedRunsForUndeploy(ctx)
+	}
 	w.settleRequestsLeftOnStop()
+	w.handOffOpenTraces(false)
 
 	w.executionsMu.Lock()
 	for _, exec := range w.executions {
@@ -522,7 +653,9 @@ func (w *WorkflowInstance) Stop(ctx context.Context) error {
 	if brk := w.svc.Broker(); brk != nil {
 		w.publishRemovalCard(ctx, brk)
 	}
+	w.storeOpenForClaims.Lock()
 	w.releaseResources()
+	w.storeOpenForClaims.Unlock()
 	return nil
 }
 
@@ -548,7 +681,9 @@ func (w *WorkflowInstance) StopForProcessExit(ctx context.Context) error {
 	}
 	w.processStopping.Store(true)
 	w.pauseRequestIntake(ctx)
-	if remaining := w.drainExecutions(ctx); remaining > 0 {
+	remaining := w.drainExecutions(ctx)
+	w.handOffOpenTraces(remaining > 0)
+	if remaining > 0 {
 		w.logger.Warn("shutdown deadline reached; leaving running workflow runs unacknowledged for redelivery",
 			"remaining", remaining)
 		return nil
@@ -578,6 +713,7 @@ func (w *WorkflowInstance) StopForReplace(ctx context.Context) error {
 		w.logger.Warn("replace deadline reached; leaving running workflow runs unacknowledged for the new copy",
 			"remaining", remaining)
 	}
+	w.handOffOpenTraces(false)
 	if w.cancelFn != nil {
 		w.cancelFn()
 	}
@@ -587,13 +723,14 @@ func (w *WorkflowInstance) StopForReplace(ctx context.Context) error {
 	}
 	w.executionsMu.Unlock()
 	w.wg.Wait()
-	if brk := w.svc.Broker(); brk != nil {
-		cardCtx, cancelCard := context.WithTimeout(context.WithoutCancel(ctx), runWriteTimeout)
-		w.publishRemovalCard(cardCtx, brk)
-		cancelCard()
-	}
 	w.releaseResources()
 	return nil
+}
+
+func (w *WorkflowInstance) PublishRemovalCard(ctx context.Context) {
+	if brk := w.svc.Broker(); brk != nil {
+		w.publishRemovalCard(ctx, brk)
+	}
 }
 
 func (w *WorkflowInstance) cutByProcessExit() bool {
@@ -661,6 +798,12 @@ func (w *WorkflowInstance) releaseResources() {
 		}
 		w.replyQueue = nil
 	}
+	if w.stepReplyQueue != nil {
+		if err := brk.DeleteQueue(w.stepReplyQueue.Name()); err != nil {
+			w.logger.Warn("delete step reply queue failed", "queue", w.stepReplyQueue.Name(), "error", err)
+		}
+		w.stepReplyQueue = nil
+	}
 	w.closeCardDirectory()
 
 	w.stopSubComponents()
@@ -686,22 +829,27 @@ func (w *WorkflowInstance) closePausedStore() {
 
 const pausedLookupOnStopTimeout = 2 * time.Second
 
-func (w *WorkflowInstance) failInFlightExecutions() {
+func (w *WorkflowInstance) failInFlightExecutions(undeploy bool) {
 	w.executionsMu.Lock()
 	w.stopping = true
 	inFlight := slices.Collect(maps.Values(w.executions))
 	w.executionsMu.Unlock()
 
 	for _, exec := range inFlight {
-		if w.leaveForHILResume(exec) {
+		var stopping Event = &EventInstanceStopping{}
+		if undeploy {
+			if w.waitsAtUndeploy(exec) {
+				stopping = &EventUndeployed{}
+			}
+		} else if w.leaveForHILResume(exec) {
 			continue
 		}
-		_ = exec.Executor.Advance(w.ctx, &EventInstanceStopping{})
+		_ = exec.Executor.Advance(w.ctx, stopping)
 		w.cleanupIfFinalized(exec)
 	}
 }
 
-func (w *WorkflowInstance) leaveForHILResume(exec *WorkflowExecution) bool {
+func (w *WorkflowInstance) storeWait(exec *WorkflowExecution) (reason string, pausedRows int, err error) {
 	e := exec.Executor
 	e.mu.Lock()
 	decided := e.state.PendingOutcome != "" || e.state.InExitHandler
@@ -711,35 +859,61 @@ func (w *WorkflowInstance) leaveForHILResume(exec *WorkflowExecution) bool {
 
 	switch {
 	case decided:
-		return false
+		return "", 0, nil
 	case parkedHere:
-		e.logger.Info("instance stopping; leaving execution with a parked human-input pause unfinalized",
-			"executionID", exec.State.ExecutionID, "reason", "parked_here")
-		return true
+		return "parked_here", 0, nil
 	case !reconstructed:
-		return false
+		return "", 0, nil
 	}
 
 	store := w.pausedStore()
 	if store == nil {
-		e.logger.Warn("instance stopping; leaving reconstructed execution unfinalized because the paused-row store is unavailable",
-			"executionID", exec.State.ExecutionID, "reason", "store_released")
-		return true
+		return "store_released", 0, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), pausedLookupOnStopTimeout)
 	defer cancel()
 	rows, err := store.PausedForExecution(ctx, exec.State.ExecutionID)
 	if err != nil {
-		e.logger.Error("instance stopping; paused-row lookup failed, so this pod leaves the reconstructed execution unfinalized and sends its caller no terminal response",
-			"executionID", exec.State.ExecutionID, "reason", "store_lookup_failed", "error", err)
-		return true
+		return "store_lookup_failed", 0, err
 	}
 	if len(rows) > 0 {
-		e.logger.Info("instance stopping; leaving reconstructed execution with paused rows unfinalized",
-			"executionID", exec.State.ExecutionID, "reason", "paused_rows", "pausedRows", len(rows))
-		return true
+		return "paused_rows", len(rows), nil
 	}
-	return false
+	return "", 0, nil
+}
+
+func (w *WorkflowInstance) waitsAtUndeploy(exec *WorkflowExecution) bool {
+	reason, _, err := w.storeWait(exec)
+	logger, executionID := exec.Executor.logger, exec.State.ExecutionID
+	switch reason {
+	case "store_released":
+		logger.Warn("workflow undeploy: the paused-row store is unavailable, so a rebuilt run is ended as undeployed without checking whether it still waits",
+			"executionID", executionID, "reason", reason)
+	case "store_lookup_failed":
+		logger.Warn("workflow undeploy: paused-row lookup failed, so a rebuilt run is ended as undeployed without checking whether it still waits",
+			"executionID", executionID, "reason", reason, "error", err)
+	}
+	return reason != ""
+}
+
+func (w *WorkflowInstance) leaveForHILResume(exec *WorkflowExecution) bool {
+	reason, pausedRows, err := w.storeWait(exec)
+	logger, executionID := exec.Executor.logger, exec.State.ExecutionID
+	switch reason {
+	case "parked_here":
+		logger.Info("instance stopping; leaving execution with a parked human-input pause unfinalized",
+			"executionID", executionID, "reason", reason)
+	case "store_released":
+		logger.Warn("instance stopping; leaving reconstructed execution unfinalized because the paused-row store is unavailable",
+			"executionID", executionID, "reason", reason)
+	case "store_lookup_failed":
+		logger.Error("instance stopping; paused-row lookup failed, so this pod leaves the reconstructed execution unfinalized and sends its caller no terminal response",
+			"executionID", executionID, "reason", reason, "error", err)
+	case "paused_rows":
+		logger.Info("instance stopping; leaving reconstructed execution with paused rows unfinalized",
+			"executionID", executionID, "reason", reason, "pausedRows", pausedRows)
+	}
+	return reason != ""
 }
 
 func (w *WorkflowInstance) isStopping() bool {
@@ -790,8 +964,9 @@ func (w *WorkflowInstance) Remove(ctx context.Context) error {
 	} else {
 		requestQueueName = a2a.QueueName(w.cfg.Namespace, "a2a", w.cfg.Name)
 	}
+	stepReplyQueueName := a2a.WorkflowStepReplyQueueName(w.cfg.Namespace, w.cfg.Name)
 
-	stopErr := w.Stop(ctx)
+	stopErr := w.StopForUndeploy(ctx)
 
 	if w.svc != nil {
 		if brk := w.svc.Broker(); brk != nil {
@@ -800,6 +975,10 @@ func (w *WorkflowInstance) Remove(ctx context.Context) error {
 					w.logger.Warn("deprovision request queue failed",
 						"queue", requestQueueName, "error", err)
 				}
+			}
+			if err := brk.DeprovisionQueue(stepReplyQueueName); err != nil {
+				w.logger.Warn("deprovision step reply queue failed",
+					"queue", stepReplyQueueName, "error", err)
 			}
 		}
 	}
@@ -822,10 +1001,7 @@ func (w *WorkflowInstance) Health() error {
 func (w *WorkflowInstance) BuildAgentCard() a2a.AgentCard {
 	requestTopic := a2a.AgentRequestTopic(w.cfg.Namespace, w.cfg.Name)
 
-	version := w.cfg.Version
-	if version == "" {
-		version = "1.0.0"
-	}
+	version := cmp.Or(w.cfg.Version, defaultWorkflowVersion)
 
 	var extensions []a2a.AgentExtension
 
@@ -1410,7 +1586,7 @@ func (w *WorkflowInstance) handleTaskRequest(ctx context.Context, req a2a.Reques
 	switch w.settleDeliveredRequest(ctx, taskID, identity, msg, earlyLogger) {
 	case requestDropped:
 		return
-	case requestRestored:
+	case requestRestored, requestReturned:
 		handedOver = true
 		return
 	case requestNoRun:
@@ -1458,7 +1634,9 @@ func (w *WorkflowInstance) handleTaskRequest(ctx context.Context, req a2a.Reques
 		Executor: executor,
 	}
 
+	executor.openFirstTraceSegment()
 	if !w.admitExecution(exec) {
+		executor.rejectTraceSegment()
 		execCtx.Cancel()
 		w.rejectRequestWhileStopping(ctx, taskID, props, taskLogger)
 		return
@@ -1784,11 +1962,23 @@ func gatedToolNames(rows []wfstore.PausedWorkflow) []string {
 }
 
 func decodeRouting(row wfstore.PausedWorkflow) (persistedRouting, bool) {
+	routing, err := routingOf(row)
+	return routing, err == nil
+}
+
+func routingOf(row wfstore.PausedWorkflow) (persistedRouting, error) {
 	var routing persistedRouting
-	if err := json.Unmarshal([]byte(row.Routing), &routing); err != nil {
-		return routing, false
+	if err := decodeExactJSON(row.Routing, &routing); err != nil {
+		return persistedRouting{}, err
 	}
-	return routing, true
+	args, err := storedNumbers(routing.PendingArgs)
+	if err != nil {
+		return persistedRouting{}, err
+	}
+	if routing.PendingArgs != nil {
+		routing.PendingArgs, _ = args.(map[string]any)
+	}
+	return routing, nil
 }
 
 func (w *WorkflowInstance) auditAbandonedApprovals(ctx context.Context, rows []pausedRow) {
@@ -2020,6 +2210,10 @@ func (w *WorkflowInstance) handleAgentResponse(ctx context.Context, req a2a.Requ
 		w.logger.Debug("received response for unknown sub-task", "subTaskID", subTaskID)
 		return
 	}
+	if !exec.Executor.claimReply(subTaskID) {
+		w.logger.Debug("dropping another copy of a step reply already applied", "subTaskID", subTaskID)
+		return
+	}
 
 	respLogger := w.logger.With(
 		"traceID", exec.Context.UserProps.TraceID,
@@ -2227,6 +2421,12 @@ func (w *WorkflowInstance) trackSubTask(subTaskID, taskID string) {
 	w.executionsMu.Unlock()
 }
 
+func (w *WorkflowInstance) untrackSubTask(subTaskID string) {
+	w.executionsMu.Lock()
+	delete(w.subTaskIndex, subTaskID)
+	w.executionsMu.Unlock()
+}
+
 func (w *WorkflowInstance) handleCancelRequest(ctx context.Context, req a2a.Request, msg *broker.Message) {
 	m, ok := req.Params.(map[string]any)
 	if !ok {
@@ -2241,15 +2441,21 @@ func (w *WorkflowInstance) handleCancelRequest(ctx context.Context, req a2a.Requ
 		return
 	}
 
-	exec := w.residentByTask(taskID)
-	if exec == nil {
-		w.cancelParkedRun(ctx, taskID, msg)
+	if w.cancelResident(taskID) {
+		msg.Ack()
 		return
 	}
-	msg.Ack()
-	w.logger.Info("cancelling workflow execution", "taskID", taskID)
-	_ = exec.Executor.Advance(w.ctx, &EventCancel{Reason: "client-requested"})
-	w.cleanupIfFinalized(exec)
+	stored := w.storeCancel(taskID)
+	if w.cancelResident(taskID) {
+		msg.Ack()
+		return
+	}
+	w.passOnCancel(ctx, msg, taskID)
+	if !stored && !w.parkedRunFor(ctx, taskID) {
+		msg.Nack()
+		return
+	}
+	w.cancelParkedRun(ctx, taskID, msg)
 }
 
 func (w *WorkflowInstance) cancelActiveSubTasksForState(state *WorkflowExecutionState) {
@@ -2257,7 +2463,7 @@ func (w *WorkflowInstance) cancelActiveSubTasksForState(state *WorkflowExecution
 }
 
 func (w *WorkflowInstance) cancelActiveSubTasks(exec *WorkflowExecution) {
-	subTasks := exec.State.SnapshotSubTasks()
+	subTasks := exec.State.OutstandingSubTasks()
 
 	if len(subTasks) == 0 {
 		return
@@ -2366,9 +2572,27 @@ func (w *WorkflowInstance) publishTaskResponse(ctx context.Context, execCtx *Wor
 }
 
 func (w *WorkflowInstance) publishWorkflowEvent(ctx context.Context, execCtx *WorkflowExecutionContext, eventData any) {
+	statusTopic, msg := w.workflowEventMessage(execCtx, eventData)
+	if msg == nil {
+		return
+	}
+	if pubErr := w.svc.Broker().Publish(ctx, statusTopic, msg); pubErr != nil {
+		w.logger.Error("failed to publish workflow event", "traceID", execCtx.UserProps.TraceID, "taskID", execCtx.TaskID, "error", pubErr)
+	}
+}
+
+func (w *WorkflowInstance) publishWorkflowEventGuaranteed(ctx context.Context, execCtx *WorkflowExecutionContext, eventData any) error {
+	statusTopic, msg := w.workflowEventMessage(execCtx, eventData)
+	if msg == nil {
+		return nil
+	}
+	return w.svc.Broker().PublishGuaranteed(ctx, statusTopic, msg)
+}
+
+func (w *WorkflowInstance) workflowEventMessage(execCtx *WorkflowExecutionContext, eventData any) (string, *broker.Message) {
 	statusTopic := execCtx.UserProps.A2AStatusTopic
 	if statusTopic == "" {
-		return
+		return "", nil
 	}
 
 	part := a2a.NewDataPart(eventData)
@@ -2385,7 +2609,7 @@ func (w *WorkflowInstance) publishWorkflowEvent(ctx context.Context, execCtx *Wo
 	data, err := json.Marshal(resp)
 	if err != nil {
 		w.logger.Error("failed to marshal workflow event", "traceID", execCtx.UserProps.TraceID, "taskID", execCtx.TaskID, "error", err)
-		return
+		return "", nil
 	}
 
 	userProps := map[string]string{}
@@ -2394,12 +2618,7 @@ func (w *WorkflowInstance) publishWorkflowEvent(ctx context.Context, execCtx *Wo
 	}
 	a2a.AddTraceID(userProps, execCtx.UserProps.TraceID)
 
-	if pubErr := w.svc.Broker().Publish(ctx, statusTopic, &broker.Message{
-		Payload:        data,
-		UserProperties: userProps,
-	}); pubErr != nil {
-		w.logger.Error("failed to publish workflow event", "traceID", execCtx.UserProps.TraceID, "taskID", execCtx.TaskID, "error", pubErr)
-	}
+	return statusTopic, &broker.Message{Payload: data, UserProperties: userProps}
 }
 
 func (w *WorkflowInstance) authorizeWorkflowInvocation(ctx context.Context, identity *auth.Identity, taskID string, isPeerCall bool) *a2a.Response {

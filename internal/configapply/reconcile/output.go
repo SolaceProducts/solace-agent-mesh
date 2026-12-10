@@ -41,6 +41,7 @@ const (
 	skipMiniIDPLabel          = "skipped (mini_idp_mode)"
 	keptCreateConflictedLabel = "kept (a create for this role was refused with 409)"
 	keptHeldByCreateLabel     = "kept (a create in this apply resolved to it)"
+	skipNotReachedLabel       = "skipped (apply stopped before deleting it)"
 	failedSuffix              = " failed"
 	appliedSuffix             = " applied"
 	deploymentsHeading        = "Deployments:\n"

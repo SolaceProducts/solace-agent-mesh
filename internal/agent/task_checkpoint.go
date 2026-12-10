@@ -37,6 +37,7 @@ type taskCheckpointer struct {
 	backstops     delegationBackstops
 	logger        *slog.Logger
 	sealer        auth.Sealer
+	restarts      *restartCounter
 
 	healthMu         sync.Mutex
 	dbAnsweringSince time.Time
@@ -107,7 +108,7 @@ func (c *taskCheckpointer) durableExpiry(pc *PendingToolCall) time.Duration {
 		if c.backstops.peer > 0 {
 			return c.backstops.peer + checkpointExpiryGrace
 		}
-	case PendingCallHILApproval, PendingCallHILAsk, PendingCallAuth, PendingCallRemoteTool, PendingCallToolApproval:
+	case PendingCallHILApproval, PendingCallHILAsk, PendingCallAuth, PendingCallRemoteTool, PendingCallToolApproval, PendingCallApproverApproval, PendingCallVolumePick:
 	}
 	return 0
 }
@@ -163,17 +164,20 @@ const durableWriteTimeout = 10 * time.Second
 const (
 	checkpointVersionV2    = 2
 	checkpointVersionV3    = 3
-	checkpointStateVersion = checkpointVersionV3
+	checkpointVersionV4    = 4
+	checkpointStateVersion = checkpointVersionV4
 )
 
 var pendingCallKindMinimumVersion = map[PendingCallKind]int{
-	PendingCallPeer:         checkpointVersionV2,
-	PendingCallWorkflow:     checkpointVersionV2,
-	PendingCallHILApproval:  checkpointVersionV2,
-	PendingCallAuth:         checkpointVersionV2,
-	PendingCallHILAsk:       checkpointVersionV3,
-	PendingCallRemoteTool:   checkpointVersionV3,
-	PendingCallToolApproval: checkpointVersionV3,
+	PendingCallPeer:             checkpointVersionV2,
+	PendingCallWorkflow:         checkpointVersionV2,
+	PendingCallHILApproval:      checkpointVersionV2,
+	PendingCallAuth:             checkpointVersionV2,
+	PendingCallHILAsk:           checkpointVersionV3,
+	PendingCallRemoteTool:       checkpointVersionV3,
+	PendingCallToolApproval:     checkpointVersionV3,
+	PendingCallApproverApproval: checkpointVersionV4,
+	PendingCallVolumePick:       checkpointVersionV4,
 }
 
 func minimumCheckpointVersionOf(kind PendingCallKind) int {
@@ -184,10 +188,13 @@ func minimumCheckpointVersionOf(kind PendingCallKind) int {
 }
 
 func checkpointVersionFor(state *TaskExecutionState) int {
-	if len(state.PausedApprovals) > 0 {
-		return checkpointVersionV3
-	}
 	version := checkpointVersionV2
+	for _, call := range state.PausedApprovals {
+		version = max(version, checkpointVersionV3)
+		if call.approversOnly || call.volumeSlot != "" {
+			version = max(version, checkpointVersionV4)
+		}
+	}
 	for _, pc := range state.PendingCalls {
 		version = max(version, minimumCheckpointVersionOf(pc.Kind))
 	}
@@ -227,7 +234,7 @@ func pendingCallCorrelation(taskID string, pc *PendingToolCall) (corrID, kind st
 		return pc.HILRequestID, session.PendingKindHILApproval, pc.HILRequestID != ""
 	case PendingCallRemoteTool:
 		return pc.SubTaskID, session.PendingKindRemoteTool, pc.SubTaskID != ""
-	case PendingCallToolApproval:
+	case PendingCallToolApproval, PendingCallApproverApproval, PendingCallVolumePick:
 		return pc.HILRequestID, session.PendingKindToolApproval, pc.HILRequestID != ""
 	case PendingCallAuth:
 		if pc.IsAuthFollower || taskID == "" || pc.ToolCallID == "" {
@@ -334,6 +341,7 @@ func (c *taskCheckpointer) save(ctx context.Context, state *TaskExecutionState) 
 		return c.failedSave(ctx, state, err)
 	}
 	state.checkpointed.Store(true)
+	c.restarts.clear(ctx, state.TaskID, c.logger)
 	return nil
 }
 
@@ -598,6 +606,7 @@ type persistedTaskState struct {
 	Identity                *persistedIdentity `json:"identity,omitempty"`
 	SealedAuthToken         string             `json:"sealed_auth_token,omitempty"`
 	IsRunBased              bool               `json:"is_run_based"`
+	KeepsRunSession         bool               `json:"keeps_run_session,omitempty"`
 	CallerDisplaysTemplates bool               `json:"caller_displays_templates"`
 	DisplaysTemplateSignals bool               `json:"displays_template_signals"`
 	QuietEndAllowed         bool               `json:"quiet_end_allowed,omitempty"`
@@ -649,6 +658,8 @@ type persistedTaskState struct {
 	PausedAssistantMsg   llm.ChatMessage   `json:"paused_assistant_msg"`
 	PauseReplayed        bool              `json:"pause_replayed,omitempty"`
 	FinishAfterArtifacts bool              `json:"finish_after_artifacts,omitempty"`
+	PriorToolReads       bool              `json:"prior_tool_reads,omitempty"`
+	LastBatchToolReads   bool              `json:"last_batch_tool_reads,omitempty"`
 	SyntheticToolErrors  []llm.ChatMessage `json:"synthetic_tool_errors,omitempty"`
 	ParallelGroupID      string            `json:"parallel_group_id,omitempty"`
 
@@ -675,6 +686,7 @@ type persistedPendingCall struct {
 	Kind           string               `json:"kind"`
 	Index          int                  `json:"index"`
 	SubTaskID      string               `json:"sub_task_id,omitempty"`
+	DelegatedTo    string               `json:"delegated_to,omitempty"`
 	HILRequestID   string               `json:"hil_request_id,omitempty"`
 	Timeout        time.Duration        `json:"timeout"`
 	Result         *persistedToolResult `json:"result,omitempty"`
@@ -685,9 +697,11 @@ type persistedPendingCall struct {
 }
 
 type persistedApprovalPause struct {
-	HILRequestID string         `json:"hil_request_id"`
-	Args         map[string]any `json:"args,omitempty"`
-	Timeout      time.Duration  `json:"timeout"`
+	HILRequestID  string         `json:"hil_request_id"`
+	Args          map[string]any `json:"args,omitempty"`
+	Timeout       time.Duration  `json:"timeout"`
+	ApproversOnly bool           `json:"approvers_only,omitempty"`
+	VolumeSlot    string         `json:"volume_slot,omitempty"`
 }
 
 type persistedToolResult struct {
@@ -896,6 +910,7 @@ func marshalTaskState(state *TaskExecutionState) ([]byte, error) {
 		Identity:                      newPersistedIdentity(state.Identity),
 		SealedAuthToken:               state.sealedAuthToken,
 		IsRunBased:                    state.IsRunBased,
+		KeepsRunSession:               state.KeepsRunSession,
 		CallerDisplaysTemplates:       state.CallerDisplaysTemplates,
 		DisplaysTemplateSignals:       state.DisplaysTemplateSignals,
 		QuietEndAllowed:               state.QuietEndAllowed,
@@ -932,6 +947,8 @@ func marshalTaskState(state *TaskExecutionState) ([]byte, error) {
 		PausedAssistantMsg:            state.PausedAssistantMsg,
 		PauseReplayed:                 state.pauseReplayed.Load(),
 		FinishAfterArtifacts:          state.finishAfterArtifacts,
+		PriorToolReads:                state.priorToolReads,
+		LastBatchToolReads:            state.lastBatchToolReads,
 		SyntheticToolErrors:           state.SyntheticToolErrors,
 		ParallelGroupID:               state.ParallelGroupID,
 		TotalPending:                  atomic.LoadInt32(&state.TotalPending),
@@ -948,6 +965,7 @@ func marshalTaskState(state *TaskExecutionState) ([]byte, error) {
 				Kind:           pc.Kind.String(),
 				Index:          pc.Index,
 				SubTaskID:      pc.SubTaskID,
+				DelegatedTo:    pc.DelegatedTo,
 				HILRequestID:   pc.HILRequestID,
 				Timeout:        pc.Timeout,
 				Result:         newPersistedToolResult(pc.Result),
@@ -971,7 +989,7 @@ func marshalTaskState(state *TaskExecutionState) ([]byte, error) {
 	if len(state.PausedApprovals) > 0 {
 		p.PausedApprovals = make(map[string]persistedApprovalPause, len(state.PausedApprovals))
 		for id, call := range state.PausedApprovals {
-			p.PausedApprovals[id] = persistedApprovalPause{HILRequestID: call.requestID, Args: call.args, Timeout: call.timeout}
+			p.PausedApprovals[id] = persistedApprovalPause{HILRequestID: call.requestID, Args: call.args, Timeout: call.timeout, ApproversOnly: call.approversOnly, VolumeSlot: call.volumeSlot}
 		}
 	}
 
@@ -1012,6 +1030,7 @@ func unmarshalTaskStateUpTo(data []byte, newestVersion int) (*TaskExecutionState
 		Identity:                      p.Identity.toIdentity(),
 		sealedAuthToken:               p.SealedAuthToken,
 		IsRunBased:                    p.IsRunBased,
+		KeepsRunSession:               p.KeepsRunSession,
 		CallerDisplaysTemplates:       p.CallerDisplaysTemplates,
 		DisplaysTemplateSignals:       p.DisplaysTemplateSignals,
 		QuietEndAllowed:               p.QuietEndAllowed,
@@ -1040,6 +1059,8 @@ func unmarshalTaskStateUpTo(data []byte, newestVersion int) (*TaskExecutionState
 		CompactionSummary:             p.CompactionSummary,
 		StructuredCtx:                 p.StructuredCtx,
 		finishAfterArtifacts:          p.FinishAfterArtifacts,
+		priorToolReads:                p.PriorToolReads,
+		lastBatchToolReads:            p.LastBatchToolReads,
 		HadToolFailure:                p.HadToolFailure,
 		ToolFailureDetail:             p.ToolFailureDetail,
 		ModelOverrideAlias:            p.ModelOverrideAlias,
@@ -1087,6 +1108,7 @@ func unmarshalTaskStateUpTo(data []byte, newestVersion int) (*TaskExecutionState
 			Kind:           kind,
 			Index:          pc.Index,
 			SubTaskID:      pc.SubTaskID,
+			DelegatedTo:    pc.DelegatedTo,
 			HILRequestID:   pc.HILRequestID,
 			Timeout:        pc.Timeout,
 			Result:         pc.Result.toResult(),
@@ -1104,7 +1126,7 @@ func unmarshalTaskStateUpTo(data []byte, newestVersion int) (*TaskExecutionState
 	if len(p.PausedApprovals) > 0 {
 		state.PausedApprovals = make(map[string]pausedApprovalCall, len(p.PausedApprovals))
 		for id, paused := range p.PausedApprovals {
-			state.PausedApprovals[id] = pausedApprovalCall{requestID: paused.HILRequestID, args: paused.Args, timeout: paused.Timeout}
+			state.PausedApprovals[id] = pausedApprovalCall{requestID: paused.HILRequestID, args: paused.Args, timeout: paused.Timeout, approversOnly: paused.ApproversOnly, volumeSlot: paused.VolumeSlot}
 		}
 	}
 

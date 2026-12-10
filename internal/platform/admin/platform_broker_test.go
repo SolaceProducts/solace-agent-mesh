@@ -9,11 +9,13 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a/remotetool"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/dbutil"
 	platpkg "github.com/SolaceProducts/solace-agent-mesh/internal/platform"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 )
@@ -78,6 +80,32 @@ func setupTestPlatformWithBroker(t *testing.T) *testPlatformBrokerEnv {
 func publishToolInit(t *testing.T, brk broker.Broker, namespace string, params remotetool.InitParams) {
 	t.Helper()
 	publishJSONRPC(t, brk, remotetool.InitTopic(namespace, params.ToolName), remotetool.MethodInit, params)
+}
+
+func publishCurrentToolInit(t *testing.T, brk broker.Broker, namespace string, params remotetool.InitParams) {
+	t.Helper()
+	params.Kind = remotetool.BundleKindToolset
+	params.Bundle, _, _ = strings.Cut(params.ToolName, "__")
+	if params.ContentHash == "" {
+		params.ContentHash = testUploadHash
+	}
+	params.PackageComplete = true
+	publishToolInit(t, brk, namespace, params)
+}
+
+func publishCurrentSkillInit(t *testing.T, brk broker.Broker, namespace string, params remotetool.SkillInitParams) {
+	t.Helper()
+	if params.ContentHash == "" {
+		params.ContentHash = testUploadHash
+	}
+	publishSkillInit(t, brk, namespace, params)
+}
+
+func markSkillUploaded(ctx context.Context, t *testing.T, repo *store.SkillRepo, name string) {
+	t.Helper()
+	if err := repo.DB().WithTx(ctx, func(tx *dbutil.Tx) error { return repo.SetContentHashInTx(ctx, tx, name, testUploadHash) }); err != nil {
+		t.Fatalf("SetContentHash(%q): %v", name, err)
+	}
 }
 
 func publishToolRemoved(t *testing.T, brk broker.Broker, namespace, toolName string) {

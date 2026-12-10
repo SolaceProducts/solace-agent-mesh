@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 )
 
@@ -114,7 +116,10 @@ func TestInvokeRequestFromGoldenJSON(t *testing.T) {
 				"input_file": {"filename": "data.csv", "version": 0}
 			},
 			"timeout_seconds": 30,
-			"sandbox_profile": "standard"
+			"sandbox_profile": "standard",
+			"verified_user_id": "ignored",
+			"redelivered": true,
+			"volume_bindings": [{"volume_id":"vol-test","mount_path":"/workspace","read_only":true}]
 		}
 	}`
 
@@ -136,6 +141,13 @@ func TestInvokeRequestFromGoldenJSON(t *testing.T) {
 	}
 	if params.TimeoutSeconds != 30 {
 		t.Errorf("timeout_seconds = %d", params.TimeoutSeconds)
+	}
+	if params.VerifiedUserID != "" || params.Redelivered {
+		t.Errorf("decoded internal invoke state = user %q, redelivered %t, want both unset", params.VerifiedUserID, params.Redelivered)
+	}
+	wantBindings := []VolumeBinding{{VolumeID: "vol-test", MountPath: "/workspace", ReadOnly: true}}
+	if diff := cmp.Diff(wantBindings, params.VolumeBindings); diff != "" {
+		t.Errorf("decoded volume_bindings (-want +got):\n%s", diff)
 	}
 	ref, ok := params.ArtifactReferences["input_file"]
 	if !ok {

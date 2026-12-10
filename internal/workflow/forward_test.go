@@ -125,6 +125,7 @@ func metaOf(t *testing.T, payload []byte) map[string]any {
 }
 
 func TestRewriteForwardedStatus_NonWorkflowSignalSetsForwardedFromPeer(t *testing.T) {
+	t.Parallel()
 	payload := mkForwardEvent(t, "llm_invocation", "DataDoubler", "sub-1")
 	out, _ := rewriteForwardedStatus(payload, "parent-task", "SimpleSequentialWorkflow")
 	if out == nil {
@@ -140,6 +141,7 @@ func TestRewriteForwardedStatus_NonWorkflowSignalSetsForwardedFromPeer(t *testin
 }
 
 func TestRewriteForwardedStatus_WorkflowSignalsForwarded(t *testing.T) {
+	t.Parallel()
 	cases := []string{
 		"workflow_execution_start",
 		"workflow_execution_result",
@@ -170,6 +172,7 @@ func TestRewriteForwardedStatus_WorkflowSignalsForwarded(t *testing.T) {
 }
 
 func TestRewriteForwardedStatus_PlainTextNotForwarded(t *testing.T) {
+	t.Parallel()
 	env := map[string]any{
 		"id":      "sub-1",
 		"jsonrpc": "2.0",
@@ -193,6 +196,7 @@ func TestRewriteForwardedStatus_PlainTextNotForwarded(t *testing.T) {
 }
 
 func TestRewriteForwardedStatus_InternalHandoffArtifactProgressFiltered(t *testing.T) {
+	t.Parallel()
 	payload := mkForwardArtifactEvent(t, "DataDoubler", "sub-1", "wf_write_draft_output_3b8526bf.json")
 	out, _ := rewriteForwardedStatus(payload, "parent-task", "wf")
 	if out != nil {
@@ -201,6 +205,7 @@ func TestRewriteForwardedStatus_InternalHandoffArtifactProgressFiltered(t *testi
 }
 
 func TestRewriteForwardedStatus_ContentArtifactProgressForwarded(t *testing.T) {
+	t.Parallel()
 	payload := mkForwardArtifactEvent(t, "DataDoubler", "sub-1", "draft_cheese-tasters.md")
 	out, sig := rewriteForwardedStatus(payload, "parent-task", "wf")
 	if out == nil {
@@ -212,6 +217,7 @@ func TestRewriteForwardedStatus_ContentArtifactProgressForwarded(t *testing.T) {
 }
 
 func TestRewriteForwardedStatus_CompletedWithNoVersionFiltered(t *testing.T) {
+	t.Parallel()
 	payload := mkForwardArtifactProgressEvent(t, "DataDoubler", "sub-1", "draft_cheese-tasters.md", "completed", nil)
 	out, sig := rewriteForwardedStatus(payload, "parent-task", "wf")
 	if out != nil {
@@ -223,6 +229,7 @@ func TestRewriteForwardedStatus_CompletedWithNoVersionFiltered(t *testing.T) {
 }
 
 func TestRewriteForwardedStatus_CompletedWithVersionForwarded(t *testing.T) {
+	t.Parallel()
 	payload := mkForwardArtifactProgressEvent(t, "DataDoubler", "sub-1", "draft_cheese-tasters.md", "completed", 2)
 	out, sig := rewriteForwardedStatus(payload, "parent-task", "wf")
 	if out == nil {
@@ -234,6 +241,7 @@ func TestRewriteForwardedStatus_CompletedWithVersionForwarded(t *testing.T) {
 }
 
 func TestRewriteForwardedStatus_InProgressWithNoVersionStillForwarded(t *testing.T) {
+	t.Parallel()
 	payload := mkForwardArtifactProgressEvent(t, "DataDoubler", "sub-1", "draft_cheese-tasters.md", "in-progress", nil)
 	out, sig := rewriteForwardedStatus(payload, "parent-task", "wf")
 	if out == nil {
@@ -245,6 +253,7 @@ func TestRewriteForwardedStatus_InProgressWithNoVersionStillForwarded(t *testing
 }
 
 func TestRewriteForwardedStatus_RewritesTaskIDs(t *testing.T) {
+	t.Parallel()
 	payload := mkForwardEvent(t, "llm_invocation", "DataDoubler", "sub-task-orig")
 	out, _ := rewriteForwardedStatus(payload, "parent-task", "wf")
 	if out == nil {
@@ -268,6 +277,7 @@ func TestRewriteForwardedStatus_RewritesTaskIDs(t *testing.T) {
 }
 
 func TestRewriteForwardedStatus_StripsContextIDSuffix(t *testing.T) {
+	t.Parallel()
 	env := map[string]any{
 		"id":      "sub-1",
 		"jsonrpc": "2.0",
@@ -300,6 +310,7 @@ func TestRewriteForwardedStatus_StripsContextIDSuffix(t *testing.T) {
 }
 
 func TestRewriteForwardedStatus_ExtendsIncomingPeerChain(t *testing.T) {
+	t.Parallel()
 	env := map[string]any{
 		"id":      "sub-task",
 		"jsonrpc": "2.0",
@@ -344,6 +355,7 @@ func TestRewriteForwardedStatus_ExtendsIncomingPeerChain(t *testing.T) {
 }
 
 func TestRewriteForwardedStatusKeepsTheNodesModelAnnouncement(t *testing.T) {
+	t.Parallel()
 	var envelope map[string]any
 	if err := json.Unmarshal(mkForwardEvent(t, "llm_invocation", "DataDoubler", "sub-1"), &envelope); err != nil {
 		t.Fatal(err)

@@ -8,7 +8,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-import { useInfiniteSessions, useRecentSessions } from "@/api/sessions/hooks";
+import { useInfiniteSessions, useRecentSessions, useSessionDetail } from "@/api/sessions/hooks";
 import { sessionKeys } from "@/api/sessions/keys";
 import * as sessionService from "@/api/sessions/service";
 
@@ -174,6 +174,57 @@ describe("session-list event coalescing", () => {
         expect(invalidateSpy).toHaveBeenCalledTimes(2);
     });
 
+    test("several mounted recent-sessions hooks invalidate once per session event", () => {
+        const wrapper = makeWrapper();
+        renderHook(() => useRecentSessions(10), { wrapper });
+        renderHook(() => useRecentSessions(10), { wrapper });
+        renderHook(() => useRecentSessions(16), { wrapper });
+
+        act(() => {
+            globalThis.dispatchEvent(new CustomEvent("session-updated"));
+        });
+
+        expect(invalidateSpy).toHaveBeenCalledTimes(1);
+        expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: sessionKeys.recents("alice") });
+    });
+
+    test("keeps reacting to session events while any recent-sessions hook is still mounted", () => {
+        const wrapper = makeWrapper();
+        const first = renderHook(() => useRecentSessions(10), { wrapper });
+        renderHook(() => useRecentSessions(16), { wrapper });
+
+        first.unmount();
+        act(() => {
+            globalThis.dispatchEvent(new CustomEvent("session-updated"));
+        });
+
+        expect(invalidateSpy).toHaveBeenCalledTimes(1);
+    });
+
+    test("stops reacting to session events once every recent-sessions hook is unmounted", () => {
+        const wrapper = makeWrapper();
+        const first = renderHook(() => useRecentSessions(10), { wrapper });
+        const second = renderHook(() => useRecentSessions(16), { wrapper });
+
+        first.unmount();
+        second.unmount();
+        act(() => {
+            globalThis.dispatchEvent(new CustomEvent("session-updated"));
+        });
+
+        expect(invalidateSpy).not.toHaveBeenCalled();
+    });
+
+    test("a disabled recent-sessions query does not react to session events", () => {
+        renderHook(() => useRecentSessions(10, undefined, { enabled: false }), { wrapper: makeWrapper() });
+
+        act(() => {
+            globalThis.dispatchEvent(new CustomEvent("session-updated"));
+        });
+
+        expect(invalidateSpy).not.toHaveBeenCalled();
+    });
+
     test("a lone event schedules no trailing invalidation", async () => {
         renderHook(() => useRecentSessions(10), { wrapper: makeWrapper() });
 
@@ -243,5 +294,70 @@ describe("session-list event coalescing", () => {
             await vi.advanceTimersByTimeAsync(0);
         });
         expect(paginatedSpy.mock.calls.length).toBeGreaterThan(fetchesBeforeRemount);
+    });
+});
+
+describe("useSessionDetail", () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    const renderDetail = (sessionId: string, enabled?: boolean) => {
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        const wrapper = ({ children }: { children: React.ReactNode }) => React.createElement(QueryClientProvider, { client }, children);
+        return renderHook(() => useSessionDetail(sessionId, { enabled }), { wrapper });
+    };
+
+    test.each([
+        ["no session id", "", true],
+        ["a closed dialog", "sess-1", false],
+    ])("asks for nothing with %s", (_case, sessionId, enabled) => {
+        const getSession = vi.spyOn(sessionService, "getSession");
+
+        const { result } = renderDetail(sessionId, enabled);
+
+        expect(getSession).not.toHaveBeenCalled();
+        expect(result.current.fetchStatus).toBe("idle");
+    });
+
+    test("loads the session when it has an id and is enabled", async () => {
+        const getSession = vi.spyOn(sessionService, "getSession").mockResolvedValue(makeSession({ id: "sess-1" }));
+
+        const { result } = renderDetail("sess-1", true);
+
+        await waitFor(() => expect(result.current.data?.id).toBe("sess-1"));
+        expect(getSession).toHaveBeenCalledWith("sess-1");
+    });
+
+    test.each(["session-updated", "session-title-updated", "new-chat-session"])("reloads the session after %s, so a rename or move shows at once", async eventName => {
+        const getSession = vi
+            .spyOn(sessionService, "getSession")
+            .mockResolvedValueOnce(makeSession({ id: "sess-1", name: "Before" }))
+            .mockResolvedValueOnce(makeSession({ id: "sess-1", name: "After" }));
+
+        const { result } = renderDetail("sess-1", true);
+        await waitFor(() => expect(result.current.data?.name).toBe("Before"));
+        globalThis.dispatchEvent(new CustomEvent(eventName));
+
+        await waitFor(() => expect(result.current.data?.name).toBe("After"));
+        expect(getSession).toHaveBeenCalledTimes(2);
+    });
+
+    test("a burst of session events reloads the session once now and once after the coalescing window", async () => {
+        const getSession = vi.spyOn(sessionService, "getSession").mockResolvedValue(makeSession({ id: "sess-1" }));
+        const { result } = renderDetail("sess-1", true);
+        await waitFor(() => expect(result.current.data?.id).toBe("sess-1"));
+        vi.useFakeTimers();
+        try {
+            act(() => {
+                ["background-task-completed", "session-updated", "background-task-completed"].forEach(e => globalThis.dispatchEvent(new CustomEvent(e)));
+            });
+            await vi.waitFor(() => expect(getSession).toHaveBeenCalledTimes(2));
+
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(2000);
+            });
+            expect(getSession).toHaveBeenCalledTimes(3);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });

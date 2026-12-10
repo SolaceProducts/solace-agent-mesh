@@ -45,7 +45,6 @@ const (
 
 	maxCallDepth             = 10
 	maxCardBytes             = 256 << 10
-	instanceSuffix           = "@agent-link"
 	controlState             = "agent-control:"
 	defaultPublishWait       = 10 * time.Second
 	maxOpenSubtasks          = 1024
@@ -114,7 +113,6 @@ type agentState struct {
 	refusedControls chan refusedControl
 	afterTaskBound  func()
 	afterHeldClaim  func(*conn)
-	nameSharedWith  map[string]bool
 
 	leaseCheck      atomic.Bool
 	listing         atomic.Bool
@@ -122,45 +120,54 @@ type agentState struct {
 	listingGaveUpAt atomic.Int64
 	listingGiveUps  atomic.Int32
 
-	mu                  sync.Mutex
-	conns               map[string]*conn
-	next                int
-	tasks               map[string]*taskBinding
-	subtasks            map[string]*subtaskBinding
-	peersWarnedOffMesh  map[string]bool
-	asks                map[string]*openPrompt
-	described           *describedCard
-	toolScopesNamed     []string
-	held                map[string]heldAnswer
-	heldSeq             uint64
-	heldBytes           int
-	publishedBody       []byte
-	controlGen          uint64
-	lastStopCommand     time.Time
-	connectWindow       time.Time
-	connectsInWindow    int
-	lastDescribePublish time.Time
-	describePending     bool
-	withdrawn           bool
-	republishing        bool
-	stopped             bool
-	settling            bool
-	requestsEndHere     bool
-	framesInFlight      int
-	giveBacksInFlight   int
-	peerResultsInFlight int
-	resultsDropped      int
-	usageEventsDropped  int
-	dispatching         bool
-	stopDispatch        context.CancelFunc
-	dispatchDone        chan struct{}
-	lastWake            time.Time
-	awaitingConnect     bool
-	wakeFailed          bool
-	wakeClaims          uint64
-	copies              *requestCopies
-	wakeToken           string
-	wakeTokenExp        time.Time
+	mu                     sync.Mutex
+	conns                  map[string]*conn
+	next                   int
+	tasks                  map[string]*taskBinding
+	subtasks               map[string]*subtaskBinding
+	peersWarnedOffMesh     map[string]bool
+	asks                   map[string]*openPrompt
+	described              *describedCard
+	toolScopesNamed        []string
+	toolScopesRefused      []string
+	scopeRefusalWindow     time.Time
+	scopeRefusalsLogged    int
+	scopeRefusalsNotLogged int
+	held                   map[string]heldAnswer
+	heldSeq                uint64
+	heldBytes              int
+	publishedBody          []byte
+	controlGen             uint64
+	lastStopCommand        time.Time
+	connectWindow          time.Time
+	connectsInWindow       int
+	lastDescribePublish    time.Time
+	describePending        bool
+	withdrawn              bool
+	republishing           bool
+	stopped                bool
+	settling               bool
+	requestsEndHere        bool
+	framesInFlight         int
+	giveBacksInFlight      int
+	peerResultsInFlight    int
+	resultsDropped         int
+	usageEventsDropped     int
+	dispatching            bool
+	stopDispatch           context.CancelFunc
+	dispatchDone           chan struct{}
+	lastWake               time.Time
+	awaitingConnect        bool
+	wakeFailed             bool
+	wakeClaims             uint64
+	copies                 *requestCopies
+	wakeToken              string
+	wakeTokenExp           time.Time
+	yieldedTo              []string
+	yieldedSince           time.Time
+	yieldReported          bool
+	yieldReportedTo        []string
+	yieldReportedAt        time.Time
 }
 
 func newAgentState(a *Adapter, cfg *AgentConfig) *agentState {
@@ -215,7 +222,7 @@ func (s *agentState) goRun(fn func(context.Context)) bool {
 	return true
 }
 func (s *agentState) queueOptions() broker.QueueOptions {
-	return broker.QueueOptions{Named: true, MaxRedelivery: 3, RespectTTL: true}
+	return broker.QueueOptions{Named: true, MaxRedelivery: broker.DefaultMaxRedelivery, RespectTTL: true}
 }
 func (s *agentState) controlTopic() string {
 	return a2a.ControlAppCustomTopic(s.ns(), s.cfg.Name, "patch", "instances/"+s.cfg.Name)
@@ -282,7 +289,7 @@ func (s *agentState) runControlFollowUps(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-s.cardSyncDue:
-			_ = s.syncCard(ctx, s.isStopped())
+			_ = s.syncCard(ctx, s.isStopped() || s.yieldingItsName())
 		}
 	}
 }
@@ -560,7 +567,7 @@ func (s *agentState) removeConn(c *conn) {
 }
 
 func (s *agentState) workLeftBehindLocked() (uint64, bool) {
-	if !s.wakeable() || s.retired() || !s.a.serves() || s.stopped || s.hasConsumerLocked() {
+	if !s.wakeable() || s.retired() || !s.a.serves() || s.stopped || len(s.yieldedTo) > 0 || s.hasConsumerLocked() {
 		return 0, false
 	}
 	left := s.copies.leftWaiting(s.cancelSettledLocked) || s.wakeFailed
@@ -608,7 +615,7 @@ func (s *agentState) settle(c *conn, f inFrame) {
 func (s *agentState) ensureDispatch() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.dispatching || s.retired() || !s.a.serves() {
+	if s.dispatching || s.retired() || !s.a.serves() || len(s.yieldedTo) > 0 {
 		return
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
@@ -632,11 +639,28 @@ func (s *agentState) ensureDispatch() {
 func (s *agentState) stopDispatchIfIdle() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.dispatching || s.keepBound || s.stopped || s.hasConsumerLocked() || s.hasInflightLocked() {
+	if !s.dispatching || s.hasInflightLocked() {
+		return
+	}
+	if len(s.yieldedTo) == 0 && (s.keepBound || s.stopped || s.hasConsumerLocked()) {
 		return
 	}
 	s.stopDispatch()
 	s.dispatching = false
+}
+
+func (s *agentState) endsTheDispatchThatBoundNoQueue(ctx context.Context) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case ctx.Err() != nil:
+	case len(s.yieldedTo) == 0:
+		return false
+	default:
+		s.stopDispatch()
+		s.dispatching = false
+	}
+	return true
 }
 
 func (s *agentState) hasConsumerLocked() bool {
@@ -648,13 +672,14 @@ func (s *agentState) hasConsumerLocked() bool {
 	return false
 }
 
-func (s *agentState) hasInflightLocked() bool {
+func (s *agentState) hasInflightLocked() bool { return s.inflightLocked() > 0 }
+
+func (s *agentState) inflightLocked() int {
+	var n int
 	for _, c := range s.conns {
-		if len(c.inflight) > 0 {
-			return true
-		}
+		n += len(c.inflight)
 	}
-	return false
+	return n
 }
 
 func (s *agentState) hasConsumer() bool {
@@ -685,6 +710,12 @@ func (s *agentState) dispatch(ctx context.Context) {
 	select {
 	case <-s.stateReady:
 	case <-ctx.Done():
+		return
+	}
+	if !s.awaitOtherAgentsCards(ctx) {
+		return
+	}
+	if s.yieldsItsName() && s.endsTheDispatchThatBoundNoQueue(ctx) {
 		return
 	}
 	brk := s.brk()
@@ -729,7 +760,7 @@ func (s *agentState) dispatch(ctx context.Context) {
 
 func (s *agentState) waitCapacity(ctx context.Context) bool {
 	for {
-		if s.isStopped() || s.pickConsumer() != nil {
+		if !s.yieldingItsName() && (s.isStopped() || s.pickConsumer() != nil) {
 			return true
 		}
 		select {
@@ -766,6 +797,10 @@ func (s *agentState) awaitDelivery(ctx context.Context, req jsonrpcEnvelope, pro
 			s.mu.Unlock()
 			s.settleCancelled(ctx, req.ID, props, m)
 			return nil, nil
+		case len(s.yieldedTo) > 0:
+			s.mu.Unlock()
+			s.leaveToTheNamesOwner(m)
+			return nil, nil
 		case target == nil:
 			s.mu.Unlock()
 			s.returnToQueue(m)
@@ -790,7 +825,7 @@ func (s *agentState) awaitDelivery(ctx context.Context, req jsonrpcEnvelope, pro
 		s.mu.Lock()
 		b = s.tasks[req.ID]
 		nowRequired, nowTools := s.describedScopesLocked()
-		unchanged := !s.stopped && slices.Equal(nowRequired, requiredScopes) && slices.Equal(nowTools, toolScopes) && target.deliverableLocked() &&
+		unchanged := !s.stopped && len(s.yieldedTo) == 0 && slices.Equal(nowRequired, requiredScopes) && slices.Equal(nowTools, toolScopes) && target.deliverableLocked() &&
 			len(target.inflight) < s.a.cfg.MaxInflight && (b == nil || (!b.final && !b.cancelled))
 		if unchanged {
 			return target, task
@@ -823,7 +858,7 @@ func (s *agentState) settleCancelled(ctx context.Context, taskID string, props a
 }
 
 func (s *agentState) rewakeLocked() (uint64, bool) {
-	if !s.wakeable() || s.retired() || !s.a.serves() || s.stopped || s.hasConsumerLocked() {
+	if !s.wakeable() || s.retired() || !s.a.serves() || s.stopped || len(s.yieldedTo) > 0 || s.hasConsumerLocked() {
 		return 0, false
 	}
 	now := s.a.now()
@@ -837,7 +872,7 @@ func (s *agentState) rewakeLocked() (uint64, bool) {
 func (s *agentState) awaitDeliverableLocked(ctx context.Context, taskID string) *conn {
 	for {
 		s.mu.Lock()
-		if b := s.tasks[taskID]; s.stopped || !s.hasConsumerLocked() || (b != nil && (b.final || b.cancelled)) {
+		if b := s.tasks[taskID]; s.stopped || len(s.yieldedTo) > 0 || !s.hasConsumerLocked() || (b != nil && (b.final || b.cancelled)) {
 			return nil
 		}
 		if target := s.pickConsumerLocked(); target != nil {
@@ -870,6 +905,10 @@ func (s *agentState) pickConsumerLocked() *conn {
 }
 
 func (s *agentState) deliver(ctx context.Context, m *broker.Message) {
+	if s.yieldsItsName() {
+		s.leaveToTheNamesOwner(m)
+		return
+	}
 	s.noteTaken(m)
 	var req jsonrpcEnvelope
 	if err := json.Unmarshal(m.Payload, &req); err != nil || req.ID == "" {
@@ -1213,7 +1252,7 @@ func (s *agentState) onDirect(ctx context.Context, m *broker.Message) {
 	}
 }
 
-func (s *agentState) instanceID() string { return s.cfg.Name + instanceSuffix }
+func (s *agentState) instanceID() string { return a2a.LinkAgentInstanceID(s.cfg.Name) }
 
 func linkExtensions(cfg *AgentConfig) []a2a.AgentExtension {
 	var exts []a2a.AgentExtension
@@ -1303,7 +1342,9 @@ func (s *agentState) sweep(now time.Time) {
 			expired = append(expired, id)
 		}
 	}
+	scopeRefusals := s.scopeRefusalsOfAnEndedWindowLocked(now)
 	s.mu.Unlock()
+	s.reportScopeRefusalsNotRecorded(s.ctx, scopeRefusals)
 	for _, id := range expired {
 		s.expire(s.ctx, id, now)
 	}
@@ -1432,20 +1473,6 @@ func (s *agentState) failOpenTask(ctx context.Context, taskID string, failure ta
 	}
 	s.a.logger.Log(ctx, failure.loggedAt, failure.logged, ids...)
 	s.endTaskWithin(ctx, taskID)
-}
-
-func (s *agentState) warnOfSharedName() {
-	for _, other := range s.a.core.AgentRegistry().InstanceIDs(s.cfg.Name) {
-		if other == s.instanceID() || s.nameSharedWith[other] {
-			continue
-		}
-		if s.nameSharedWith == nil {
-			s.nameSharedWith = map[string]bool{}
-		}
-		s.nameSharedWith[other] = true
-		s.a.logger.Warn("agent link agent shares its name with another agent on the mesh", "agentName", s.cfg.Name,
-			"otherInstance", other)
-	}
 }
 
 func copyProps(in map[string]string) map[string]string {

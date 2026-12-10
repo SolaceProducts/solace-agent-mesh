@@ -3,9 +3,11 @@
 // Use of this software is governed by the Business Source License (BUSL-1.1)
 // included in the LICENSE file.
 
+import awsLogo from "@/features/connectors/assets/aws.svg";
 import bedrockLogo from "@/features/connectors/assets/bedrock.svg";
 import exaLogo from "@/features/connectors/assets/exa.svg";
 import mariadbLogo from "@/features/connectors/assets/mariadb.svg";
+import mcpLogo from "@/features/connectors/assets/mcp.svg";
 import mssqlLogo from "@/features/connectors/assets/mssql.svg";
 import mysqlLogo from "@/features/connectors/assets/mysql.svg";
 import oracleLogo from "@/features/connectors/assets/oracle.svg";
@@ -372,6 +374,84 @@ const createWebSearchFields = (provider: string, apiBase: string, filtered: stri
     }),
 });
 
+const remoteMCPFields: Record<string, ConnectorFieldSchema> = {
+    server_url: createConnectorFieldSchema("MCP Server URL", "string", 1, {
+        required: true,
+        placeholder: "https://example.com/mcp",
+        validation: { minLength: 11, maxLength: 2048, pattern: "^https?://[^\\s]+$" },
+    }),
+    connection_type: createConnectorFieldSchema("Connection Type", "select", 2, {
+        required: true,
+        default: "streamable-http",
+        options: [
+            { value: "streamable-http", label: "Streamable HTTP", description: "Modern bidirectional HTTP transport (recommended)" },
+            { value: "sse", label: "Server-Sent Events (SSE)", description: "Legacy SSE-based transport for older MCP servers" },
+        ],
+    }),
+    auth_type: createConnectorFieldSchema("Authentication Type", "select", 100, {
+        required: true,
+        default: "none",
+        options: [{ value: "none", label: "No Authentication", description: "No authentication required" }],
+    }),
+};
+
+const awsContextFields: Record<string, ConnectorFieldSchema> = {
+    region: createConnectorFieldSchema("AWS Region", "select", 1, {
+        required: true,
+        default: "us-east-1",
+        options: [
+            { value: "us-east-1", label: "US East (N. Virginia)" },
+            { value: "us-west-2", label: "US West (Oregon)" },
+            { value: "eu-west-1", label: "Europe (Ireland)" },
+        ],
+    }),
+    agent_context_id: createConnectorFieldSchema("Agent Context ID", "string", 2, {
+        required: true,
+        validation: { minLength: 1, maxLength: 256 },
+    }),
+    auth_type: createConnectorFieldSchema("AWS credentials", "select", 100, {
+        required: true,
+        placeholder: "Select AWS credentials",
+        options: [
+            { value: "workload_identity", label: "Workload identity", description: "Uses the agent's AWS identity" },
+            { value: "access_key", label: "AWS access key", description: "Uses a long-term access key ID and secret access key" },
+            { value: "aws_sign_in", label: "Sign in with AWS (each user)", description: "Each user signs in with their own AWS account" },
+        ],
+    }),
+    aws_access_key_id: createConnectorFieldSchema("AWS Access Key ID", "password", 101, {
+        required: true,
+        secret: true,
+        conditionalDisplay: { auth_type: "access_key" },
+    }),
+    aws_secret_access_key: createConnectorFieldSchema("AWS Secret Access Key", "password", 102, {
+        required: true,
+        secret: true,
+        conditionalDisplay: { auth_type: "access_key" },
+    }),
+    role_arn: createConnectorFieldSchema("Role ARN", "string", 103),
+    external_id: createConnectorFieldSchema("External ID", "password", 104, { secret: true }),
+    session_name: createConnectorFieldSchema("Session Name", "string", 105),
+    allow_list: createConnectorFieldSchema("Allow List", "text", 402, {
+        placeholder: "tool_a, tool_b, tool_c",
+        hint: "Comma-separated MCP tool names to expose.",
+    }),
+    hil: createConnectorFieldSchema("Human-In-The-Loop Tool Approvals", "hil", 405, { hidden: true }),
+};
+
+export const mockAWSContextConnector: Connector = {
+    id: "mock-aws-context-connector",
+    name: "Support Context",
+    description: "Tools from the support team's AWS Context.",
+    type: "mcp",
+    subtype: "aws_context",
+    values: {
+        region: "us-west-2",
+        agent_context_id: "ctx-0123456789",
+        auth_type: "workload_identity",
+    },
+    agentCount: 0,
+};
+
 const createAPIConnectorSchema = (subtype: ConnectorSubType, name: string): ConnectorSubtypeSchema => ({
     subtype,
     name,
@@ -403,6 +483,8 @@ export const mockConnectorsSchemaMap = new Map([
         }),
     ],
     ["api-openapi", createAPIConnectorSchema("openapi", "OpenAPI")],
+    ["mcp-remote", createConnectorSchema("remote", "Remote MCP", "Connect to remote MCP servers via SSE or Streamable HTTP", remoteMCPFields)],
+    ["mcp-aws_context", createConnectorSchema("aws_context", "AWS Context", "Give agents the tools of an AWS Context hosted MCP server", awsContextFields)],
     ["slack-bot", createConnectorSchema("bot", "Slack", "Send messages to Slack channels", slackFields)],
     [
         "web_search-tavily",
@@ -431,6 +513,10 @@ const SCHEMA_TYPE_ICON_MAP: Record<string, Record<string, string>> = {
     },
     slack: {
         bot: slackLogo,
+    },
+    mcp: {
+        remote: mcpLogo,
+        aws_context: awsLogo,
     },
     web_search: {
         tavily: tavilyLogo,

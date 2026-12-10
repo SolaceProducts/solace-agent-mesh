@@ -197,44 +197,53 @@ type A2AAgentDeployment struct {
 }
 
 type Skill struct {
-	ID              string  `db:"id"`
-	Name            string  `db:"name"`
-	Description     *string `db:"description"`
-	Tags            *string `db:"tags"`
-	Origin          string  `db:"origin"`
-	DiscoveryStatus string  `db:"discovery_status"`
-	HasReferences   bool    `db:"has_references"`
-	HasAssets       bool    `db:"has_assets"`
-	HasTools        bool    `db:"has_tools"`
-	ResourceCount   int     `db:"resource_count"`
-	ReferenceCount  int     `db:"reference_count"`
-	AssetCount      int     `db:"asset_count"`
-	BundledTools    *string `db:"bundled_tools"`
-	Toolsets        *string `db:"toolsets"`
-	ConfigYAML      *string `db:"config_yaml"`
-	ContentHash     *string `db:"content_hash"`
-	CreatedBy       string  `db:"created_by"`
-	UpdatedBy       string  `db:"updated_by"`
-	CreatedTime     int64   `db:"created_time"`
-	UpdatedTime     int64   `db:"updated_time"`
+	ID               string  `db:"id"`
+	Name             string  `db:"name"`
+	Description      *string `db:"description"`
+	Tags             *string `db:"tags"`
+	Origin           string  `db:"origin"`
+	DiscoveryStatus  string  `db:"discovery_status"`
+	HasReferences    bool    `db:"has_references"`
+	HasAssets        bool    `db:"has_assets"`
+	HasTools         bool    `db:"has_tools"`
+	ResourceCount    int     `db:"resource_count"`
+	ReferenceCount   int     `db:"reference_count"`
+	AssetCount       int     `db:"asset_count"`
+	BundledTools     *string `db:"bundled_tools"`
+	Toolsets         *string `db:"toolsets"`
+	ConfigYAML       *string `db:"config_yaml"`
+	ContentHash      *string `db:"content_hash"`
+	UploadNumber     int     `db:"upload_number"`
+	LoadFailedUpload int     `db:"load_failed_upload"`
+	LoadFailedHash   *string `db:"load_failed_hash"`
+	LoadFailedReason *string `db:"load_failed_reason"`
+	ToolListHash     *string `db:"tool_list_hash"`
+	CreatedBy        string  `db:"created_by"`
+	UpdatedBy        string  `db:"updated_by"`
+	CreatedTime      int64   `db:"created_time"`
+	UpdatedTime      int64   `db:"updated_time"`
 }
 
 type ToolPackage struct {
-	ID              string  `db:"id"`
-	Name            string  `db:"name"`
-	Description     *string `db:"description"`
-	Runtime         *string `db:"runtime"`
-	DiscoveryStatus string  `db:"discovery_status"`
-	DiscoveryErrors *string `db:"discovery_errors"`
-	ZipResourceKey  *string `db:"zip_resource_key"`
-	ZipFilename     *string `db:"zip_filename"`
-	ZipFileSize     *int64  `db:"zip_file_size"`
-	ContentHash     *string `db:"content_hash"`
-	Capabilities    string  `db:"capabilities"`
-	CreatedBy       string  `db:"created_by"`
-	UpdatedBy       string  `db:"updated_by"`
-	CreatedTime     int64   `db:"created_time"`
-	UpdatedTime     int64   `db:"updated_time"`
+	ID               string  `db:"id"`
+	Name             string  `db:"name"`
+	Description      *string `db:"description"`
+	Runtime          *string `db:"runtime"`
+	DiscoveryStatus  string  `db:"discovery_status"`
+	DiscoveryErrors  *string `db:"discovery_errors"`
+	ZipResourceKey   *string `db:"zip_resource_key"`
+	ZipFilename      *string `db:"zip_filename"`
+	ZipFileSize      *int64  `db:"zip_file_size"`
+	ContentHash      *string `db:"content_hash"`
+	Capabilities     string  `db:"capabilities"`
+	UploadNumber     int     `db:"upload_number"`
+	LoadFailedUpload int     `db:"load_failed_upload"`
+	LoadFailedHash   *string `db:"load_failed_hash"`
+	ToolListHash     *string `db:"tool_list_hash"`
+	CreatedBy        string  `db:"created_by"`
+	UpdatedBy        string  `db:"updated_by"`
+	CreatedTime      int64   `db:"created_time"`
+	UpdatedTime      int64   `db:"updated_time"`
 }
 
 type ToolPackageFile struct {
@@ -437,6 +446,8 @@ type Tool struct {
 	UpdatedBy      string  `db:"updated_by"`
 	CreatedTime    int64   `db:"created_time"`
 	UpdatedTime    int64   `db:"updated_time"`
+	OwnerKind      *string `db:"owner_kind"`
+	OwnerName      *string `db:"owner_name"`
 }
 
 type UserIdentityClaim struct {

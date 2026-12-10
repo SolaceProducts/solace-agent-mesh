@@ -120,16 +120,6 @@ describe("BuilderPage reload restore", { timeout: RELOAD_TEST_TIMEOUT_MS }, () =
         expect(handleSwitchSession).not.toHaveBeenCalled();
     });
 
-    test("an explicit sidebar target wins over the remembered session", async () => {
-        sessionStorage.setItem(ACTIVE_KEY, STORED_SESSION);
-        sessionStorage.setItem("sam_agent_session_redirect", "clicked-session");
-        await loadPageAt("#/builder");
-
-        await waitFor(() => expect(handleSwitchSession).toHaveBeenCalledWith("clicked-session"), waitLong);
-        await afterAgentCardsLoad();
-        expect(handleSwitchSession).not.toHaveBeenCalledWith(STORED_SESSION);
-    });
-
     test.each(["sam_test_session_pin", "sam_redirect_context"])("a pending %s suppresses the restore", async key => {
         sessionStorage.setItem(ACTIVE_KEY, STORED_SESSION);
         sessionStorage.setItem(key, "pending-target");

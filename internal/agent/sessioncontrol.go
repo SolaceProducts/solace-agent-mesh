@@ -86,7 +86,7 @@ func (a *Agent) CompactSession(ctx context.Context, info extensions.RequestInfo,
 		cfg.CompactionPercentage = 1.0 - float64(targetPercent)/100.0
 	}
 
-	res, err := a.performCompaction(ctx, sess, cfg, a.manualCompactionSpend(ctx, userID, info, params))
+	res, err := a.performCompaction(ctx, sess, cfg, a.manualCompactionSpend(ctx, userID, info, params), nil)
 	if err != nil {
 		return nil, &extensions.Error{
 			Code:    extensions.CodeInternal,

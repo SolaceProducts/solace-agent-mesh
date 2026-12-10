@@ -17,7 +17,7 @@ pip install "sam-link-sdk[openai]"        # langchain-core and langchain-openai 
 `run_agent(ctx, model, tools)` is a minimal tool-calling loop on `langchain-core` (model, then tools, then the model,
 until it answers without tool calls):
 
-This is the whole agent, `examples/minimal_langchain.py`. Set `OPENAI_API_KEY` (and `OPENAI_BASE_URL` for an OpenAI-compatible endpoint) and the SAM variables from the [quick start](../../README.md#quick-start), then run it with `python minimal_langchain.py`:
+This is the whole agent, `examples/minimal_langchain.py`. Set `OPENAI_API_KEY` (and `OPENAI_BASE_URL` for an OpenAI-compatible endpoint) and the Solace Agent Mesh variables from the [quick start](../../README.md#quick-start), then run it with `python minimal_langchain.py`:
 
 ```python
 import asyncio
@@ -114,7 +114,7 @@ if __name__ == "__main__":
 
 `tools` is the agent's whole tool list (LangChain has no agent object that holds them), which is why it is positional
 here and `extra_tools` elsewhere. Its keyword arguments: `input` (instead of the task's text), `memory` (a
-`ConversationMemory`), `include_request_context` (appends SAM's request context to the system prompt),
+`ConversationMemory`), `include_request_context` (appends Agent Mesh's request context to the system prompt),
 `max_model_calls` (10), `stream_text` (default True, see Streaming) and `system_prompt`; a run that is still calling
 tools after `max_model_calls` model calls fails the task, saying it reached that limit.
 A tool the user lacks the scopes for is not offered to the model, and a call to it anyway is refused (see Steps).
@@ -225,8 +225,8 @@ input=None, config=None, stream_text=True)` (in place of `graph.ainvoke(input, c
 graph on the same thread with `Command(resume=...)`, until it ends. `input` defaults to `{"messages":
 [HumanMessage(ctx.text)]}`. `run_graph` adds the step reporter to `config`'s callbacks unless it is there already, so
 the graph's steps are reported and a tool the user lacks the scopes for is refused. `run_graph` takes no `memory` or `include_request_context`: the checkpointer keeps the conversation, and a node that
-wants SAM's context reads `ctx.request_context.context_prompt()`. The graph needs a checkpointer, as
-LangGraph needs for any interrupt. Unless `config["configurable"]` names a `thread_id`, the thread is the SAM session
+wants Agent Mesh's context reads `ctx.request_context.context_prompt()`. The graph needs a checkpointer, as
+LangGraph needs for any interrupt. Unless `config["configurable"]` names a `thread_id`, the thread is the Agent Mesh session
 (`ctx.session_id`), so the checkpointer keeps the chat's conversation; a run-based task (a peer call or a workflow node)
 runs on a thread of its own, new for each delivery, deleted from the checkpointer when the run ends.
 
@@ -278,7 +278,7 @@ send the answer whole when the run ends.
 
 Mesh tasks stop on their own. For runs outside the mesh (your own API, a notebook, a job), `stop_guard(agent)` returns
 a callback handler (`StopGuard`) that raises `AgentStopped` at the start of every chain, model call and tool
-while SAM has stopped the agent. Attach it where the model or graph is built, so every run is covered:
+while Agent Mesh has stopped the agent. Attach it where the model or graph is built, so every run is covered:
 `ChatOpenAI(..., callbacks=[stop_guard(agent)])` or `graph.with_config(callbacks=[stop_guard(agent)])`.
 
 ## Files

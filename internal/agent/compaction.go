@@ -6,6 +6,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent/session"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/agentmemory"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/llm"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/spend"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/strutil"
@@ -245,7 +247,7 @@ type CompactionResult struct {
 	TokensFreed int
 }
 
-func (a *Agent) performCompaction(ctx context.Context, sess *session.Session, cfg CompactionConfig, spendAttribution *llm.SpendAttribution) (*CompactionResult, error) {
+func (a *Agent) performCompaction(ctx context.Context, sess *session.Session, cfg CompactionConfig, spendAttribution *llm.SpendAttribution, memory *agentmemory.Handle) (*CompactionResult, error) {
 	messages := sess.Messages
 	prevCompaction := getCompactionMetadata(sess)
 
@@ -298,6 +300,7 @@ func (a *Agent) performCompaction(ctx context.Context, sess *session.Session, cf
 	}
 
 	absoluteCutoff := startIdx + cutoffIdx
+	a.distillBeforeCompaction(ctx, memory, messages[startIdx:absoluteCutoff], spendAttribution)
 
 	cm := &CompactionMetadata{
 		Summary:        summary,
@@ -390,34 +393,162 @@ func extractLastUserText(messages []llm.ChatMessage) string {
 
 const stubbedToolResult = "[This call succeeded and its result was used in the answer that follows. The result itself is left out to save space; call the tool again if you need the raw data.]"
 
-func stubToolResults(history []llm.ChatMessage, batchBytes int) []llm.ChatMessage {
-	boundary := toolResultStubBoundary(history, batchBytes)
+const (
+	stubTriggerTokens     = 100_000
+	stubTierTriggerPct    = 85
+	stubNextResultMargin  = 10_000
+	stubKeepRecentResults = 3
+	stubMinResultBytes    = 2 * 1024
+	stubClearStepBytes    = 20_000 * spend.BytesPerEstimatedToken
+	stubPreviewBytes      = 300
+)
+
+type stubPolicy struct {
+	batchBytes       int
+	tierTokens       int
+	overheadBytes    int
+	clearOnColdCache bool
+	cacheTTL         time.Duration
+	now              time.Time
+	refsUnreadable   bool
+	clearAll         bool
+}
+
+const (
+	restorableStubPrefix = "[The result of "
+	restorableStubMarker = " is left out to save space. It was saved as artifact "
+	restorableStubFormat = restorableStubPrefix + "%s (%d bytes)" + restorableStubMarker + "%q version %d; " +
+		"read it with load_artifact, or search it with artifact_grep if available, and call %s again only if the user asks for current data. It began: %s]"
+	readerStubPrefix     = "[The output of "
+	readerStubSuffix     = " is left out to save space. It reads from a saved artifact, so repeat the same call if you need it again.]"
+	readerStubFormat     = readerStubPrefix + "%s" + readerStubSuffix
+	noteFallbackToolName = "the tool"
+)
+
+func isToolResultNote(content string) bool {
+	switch {
+	case content == stubbedToolResult:
+		return true
+	case strings.HasPrefix(content, restorableStubPrefix):
+		return strings.Contains(content, restorableStubMarker)
+	case strings.HasPrefix(content, readerStubPrefix):
+		return strings.HasSuffix(content, readerStubSuffix)
+	}
+	return false
+}
+
+func stubbedResultText(m llm.ChatMessage, toolName string, refsUnreadable bool) string {
+	if toolName == "" {
+		toolName = noteFallbackToolName
+	}
+	switch {
+	case m.ResultArtifact != nil && !refsUnreadable:
+		ref := m.ResultArtifact
+		return fmt.Sprintf(restorableStubFormat, toolName, ref.Bytes, ref.Filename, ref.Version, toolName,
+			strutil.Truncate(m.Content, stubPreviewBytes, ""))
+	case isSavedFileReader(toolName):
+		return fmt.Sprintf(readerStubFormat, toolName)
+	}
+	return stubbedToolResult
+}
+
+func stubToolResults(history []llm.ChatMessage, policy stubPolicy) []llm.ChatMessage {
 	stubbed := make([]llm.ChatMessage, len(history))
+	copy(stubbed, history)
+	keptFrom := keptResultsStart(history)
+	coldCut := 0
+	if policy.clearOnColdCache {
+		coldCut = coldStartCut(history, policy)
+	}
+	boundary := 0
+	switch {
+	case policy.clearAll:
+		boundary = math.MaxInt
+	case policy.projectedTokens(history) >= policy.triggerTokens():
+		boundary = toolResultStubBoundary(history, coldCut, keptFrom, policy.batchBytes)
+	}
+	calls := toolCallsByID{}
 	start := 0
-	for i, m := range history {
-		if m.Role == "tool" {
-			size := len(m.Content)
-			if start < boundary {
-				m.Content = stubbedToolResult
-				m.ContentBlocks = nil
-				m.WithheldBytes = 0
-			}
+	for i, m := range stubbed {
+		calls.note(m)
+		if !stubEligible(m, i, keptFrom) {
+			continue
+		}
+		size := len(m.Content)
+		if i < coldCut || start < boundary {
+			toolName := cmp.Or(m.ToolName, calls[m.ToolCallID].name)
+			note := stubbedResultText(m, toolName, policy.refsUnreadable)
+			m.WithheldBytes = stubbedResultWithheldBytes(toolName, m, note)
+			m.Content = note
+			m.ContentBlocks = nil
+			stubbed[i] = m
+		}
+		if i >= coldCut {
 			start += size
 		}
-		stubbed[i] = m
 	}
+	keepLargestBookingPerRepeatedCall(stubbed)
 	return stubbed
 }
 
-func toolResultStubBoundary(history []llm.ChatMessage, batchBytes int) int {
-	if batchBytes <= 0 {
-		return math.MaxInt
+func stubEligible(m llm.ChatMessage, index, keptFrom int) bool {
+	return m.Role == "tool" && index < keptFrom && len(m.Content) >= stubMinResultBytes
+}
+
+func keptResultsStart(history []llm.ChatMessage) int {
+	seen := 0
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].Role != "tool" {
+			continue
+		}
+		seen++
+		if seen == stubKeepRecentResults {
+			return i
+		}
 	}
+	return 0
+}
+
+func (p stubPolicy) triggerTokens() int {
+	if p.tierTokens <= 0 {
+		return stubTriggerTokens
+	}
+	return p.tierTokens * stubTierTriggerPct / 100
+}
+
+func (p stubPolicy) projectedTokens(history []llm.ChatMessage) int {
+	return int(promptTextBytes(history)+int64(p.overheadBytes))/spend.BytesPerEstimatedToken + stubNextResultMargin
+}
+
+func (p stubPolicy) isCold(previous, next time.Time) bool {
+	if previous.IsZero() || next.IsZero() {
+		return false
+	}
+	return p.cacheTTL <= 0 || next.Sub(previous) > p.cacheTTL
+}
+
+func coldStartCut(history []llm.ChatMessage, policy stubPolicy) int {
+	if len(history) == 0 {
+		return 0
+	}
+	if policy.isCold(history[len(history)-1].Timestamp, policy.now) {
+		return keptResultsStart(history)
+	}
+	for i := len(history) - 1; i > 0; i-- {
+		if history[i].Role == "user" && policy.isCold(history[i-1].Timestamp, history[i].Timestamp) {
+			return keptResultsStart(history[:i])
+		}
+	}
+	return 0
+}
+
+func toolResultStubBoundary(history []llm.ChatMessage, coldCut, keptFrom, batchBytes int) int {
+	step := max(batchBytes, stubClearStepBytes)
 	total := 0
-	for _, m := range history {
-		if m.Role == "tool" {
+	for i, m := range history {
+		if i >= coldCut && stubEligible(m, i, keptFrom) {
 			total += len(m.Content)
 		}
 	}
-	return total / batchBytes * batchBytes
+	return total / step * step
 }

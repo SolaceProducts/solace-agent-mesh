@@ -96,7 +96,7 @@ func TestSharedLinkRepo_ListSharedWithUserProjectsOwnGrant(t *testing.T) {
 	}
 	addUsers(t, userRepo, "shared", []SharedLinkUser{
 		{UserEmail: "viewer@example.com", AccessLevel: "resource_viewer", AddedAt: 1000, AddedByUserID: "owner"},
-		{UserEmail: "editor@example.com", AccessLevel: "resource_editor", AddedAt: 2000, AddedByUserID: "owner"},
+		{UserEmail: "editor@example.com", AccessLevel: "resource_viewer", AddedAt: 2000, AddedByUserID: "owner"},
 	})
 	if _, err := userRepo.MarkViewed(ctx, "shared", "editor@example.com", 2500); err != nil {
 		t.Fatalf("MarkViewed: %v", err)
@@ -126,7 +126,7 @@ func TestSharedLinkRepo_ListSharedWithUserProjectsOwnGrant(t *testing.T) {
 	if len(editor) != 1 {
 		t.Fatalf("editor should see exactly one share, got %d", len(editor))
 	}
-	if editor[0].AccessLevel != "resource_editor" || editor[0].AddedAt != 2000 {
+	if editor[0].AccessLevel != "resource_viewer" || editor[0].AddedAt != 2000 {
 		t.Fatalf("editor got the wrong grant columns: %+v", editor[0])
 	}
 	if editor[0].ViewedAt == nil {

@@ -8,6 +8,8 @@ import type { NavigateFunction, useLoaderData } from "react-router-dom";
 
 import type { ProductAnalyticsErrorSource } from "@/common/product-analytics/types";
 
+import type { SessionRouteScope } from "@/utils/chatRoutes";
+
 import type { useConnectorSchemas } from "@/features/connectors/hooks/useConnectorSchemas";
 import type { useGatewaySchemas } from "@/features/entrypoints/hooks/useGatewaySchemas";
 
@@ -89,6 +91,12 @@ export interface ChatState {
     newlyCreatedToolsetId: string | null;
 }
 
+export type RoutedSessionOutcome = "opened" | "rejected" | "failed" | "superseded";
+
+export interface SwitchSessionOptions {
+    allowUncreated?: boolean;
+}
+
 export interface ChatActions {
     setSessionId: React.Dispatch<React.SetStateAction<string>>;
     setSessionName: React.Dispatch<React.SetStateAction<string | null>>;
@@ -97,7 +105,9 @@ export interface ChatActions {
     handleNewSession: (preserveProjectContext?: boolean) => Promise<void>;
     startNewChatWithPrompt: (promptData: PendingPromptData) => void;
     clearPendingPrompt: () => void;
-    handleSwitchSession: (sessionId: string) => Promise<boolean>;
+    handleSwitchSession: (sessionId: string, options?: SwitchSessionOptions) => Promise<boolean>;
+    openSessionFromRoute: (sessionId: string, scope?: SessionRouteScope) => Promise<RoutedSessionOutcome>;
+    verifySessionForRoute: (sessionId: string, scope?: SessionRouteScope) => Promise<boolean>;
     handleSubmit: (
         event: FormEvent,
         files?: File[] | null,
@@ -249,6 +259,8 @@ export const defaultChatContextValue: ChatContextValue = {
     startNewChatWithPrompt: () => {},
     clearPendingPrompt: () => {},
     handleSwitchSession: async () => false,
+    openSessionFromRoute: async () => "failed",
+    verifySessionForRoute: async () => false,
     handleSubmit: async () => {},
     handleCancel: () => {},
     addNotification: () => {},

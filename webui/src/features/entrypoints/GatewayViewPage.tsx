@@ -21,24 +21,83 @@ import { Button } from "@/ui/button";
 import { LifecycleBadge } from "@/ui/lifecycleBadge";
 import { Menu, type MenuAction } from "@/ui/menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
-import type { Gateway } from "@/types/models";
+import type { Gateway, GatewaySchema } from "@/types/models";
 
 import { ConfirmationDialog, EmptyState, ErrorDialog, Header, PageLayout } from "@/common";
+import { cn } from "@/utils";
 
-import { ConsumeOnlyEntrypointNotice } from "./ConsumeOnlyEntrypointNotice";
 import { googleChatPullsEvents } from "./customEndpoint";
+import { isEntrypointWizardType, stepFillsPane, wizardViewPaneClasses } from "./entrypointWizard";
+import { EntrypointViewFooter } from "./EntrypointWizardFooter";
+import { EntrypointWizardFrame } from "./EntrypointWizardFrame";
+import { EventMeshGatewayView } from "./EventMeshGatewayView";
 import { GatewayDeploymentDialog } from "./GatewayDeploymentDialog";
 import { GatewayDeploymentView } from "./GatewayDeploymentView";
 import { GatewayNetworkView } from "./GatewayNetworkView";
 import { GatewayView } from "./GatewayView";
-import { useGatewayDeployment, useGatewayNetworkingDetails } from "./hooks";
-import { isConsumeOnlyEventMeshEntrypoint } from "./isConsumeOnlyEventMeshEntrypoint";
+import { type EntrypointWizard, useEntrypointWizard, useGatewayDeployment, useGatewayNetworkingDetails } from "./hooks";
 
 const gatewayHasNetworkTab = (gateway: Pick<Gateway, "type" | "values">): boolean => {
     if (gateway.type === "google_chat") {
         return !googleChatPullsEvents(gateway.values);
     }
     return gateway.type === "teams" || gateway.type === "whatsapp";
+};
+
+interface GatewayViewBodyProps {
+    gateway: Gateway;
+    schemaInfo: GatewaySchema;
+    currentTab: string;
+    wizard: EntrypointWizard;
+    networkingInfo: ReturnType<typeof useGatewayNetworkingDetails>;
+    addNotification?: (message: string, type?: "success" | "info") => void;
+}
+
+const GatewayViewBody = ({ gateway, schemaInfo, currentTab, wizard, networkingInfo, addNotification }: Readonly<GatewayViewBodyProps>) => {
+    const isWizardType = isEntrypointWizardType(gateway.type);
+    const fillsPane = isWizardType && currentTab === "config" && stepFillsPane(wizard.step);
+    const content = (
+        <div className={cn("relative min-h-0 flex-1 overflow-y-auto", fillsPane && "flex flex-col")}>
+            {currentTab === "config" && (
+                <PageContentWrapper className={wizardViewPaneClasses(isWizardType, fillsPane)} innerClassName={fillsPane ? "min-h-0 flex-1" : "flex-1"}>
+                    {isWizardType ? (
+                        <EventMeshGatewayView gateway={gateway} schemaInfo={schemaInfo} step={wizard.step} />
+                    ) : (
+                        <GatewayView gateway={gateway} schemaInfo={schemaInfo} networkingInfo={gatewayHasNetworkTab(gateway) ? undefined : networkingInfo} addNotification={addNotification} />
+                    )}
+                </PageContentWrapper>
+            )}
+
+            {currentTab === "network" && gatewayHasNetworkTab(gateway) && (
+                <PageContentWrapper>
+                    <GatewayNetworkView networkingInfo={networkingInfo} gatewayType={gateway.type} addNotification={addNotification} />
+                </PageContentWrapper>
+            )}
+
+            {currentTab === "deployment" && (
+                <PageContentWrapper>
+                    <GatewayDeploymentView gateway={gateway} />
+                </PageContentWrapper>
+            )}
+        </div>
+    );
+    if (!isWizardType || currentTab !== "config") return content;
+    return (
+        <EntrypointWizardFrame step={wizard.step} onSelectStep={wizard.moveTo}>
+            {content}
+        </EntrypointWizardFrame>
+    );
+};
+
+const GatewayViewFooter = ({ showsWizard, wizard, onClose }: Readonly<{ showsWizard: boolean; wizard: EntrypointWizard; onClose: () => void }>) => {
+    if (showsWizard) return <EntrypointViewFooter wizard={wizard} onClose={onClose} />;
+    return (
+        <PageFooter>
+            <Button variant="outline" testid="closeButton" title="Close" onClick={onClose}>
+                Close
+            </Button>
+        </PageFooter>
+    );
 };
 
 export function GatewayViewPage() {
@@ -49,6 +108,7 @@ export function GatewayViewPage() {
     const { deploy, error, setError } = useGatewayDeployment();
     const { mutateAsync: deleteGatewayAsync } = useDeleteGatewayMutation();
     const networkingInfo = useGatewayNetworkingDetails(gatewayId);
+    const wizard = useEntrypointWizard(true);
 
     const [gateway, setGateway] = useState<Gateway | null>(null);
     const [isLoading, setIsLoading] = useState(true);
@@ -206,10 +266,6 @@ export function GatewayViewPage() {
         return buttons;
     }, [gateway, CAPABILITIES, handleEdit, openDeploymentDialog, userHasCapability]);
 
-    if (gateway && isConsumeOnlyEventMeshEntrypoint(gateway)) {
-        return <ConsumeOnlyEntrypointNotice gatewayName={gateway.name} />;
-    }
-
     if (gateway && schemaInfo && !(loadError || isLoading)) {
         const gatewayBadge = findGatewayBadge(capabilities, gateway.type);
         const viewTitle = gatewayBadge ? (
@@ -220,29 +276,12 @@ export function GatewayViewPage() {
         ) : (
             gateway.name
         );
+        const showsWizard = isEntrypointWizardType(gateway.type) && currentTab === "config";
         return (
             <PageLayout>
                 <Header title={viewTitle} breadcrumbs={[{ label: "Entrypoints", onClick: () => navigate("/entrypoints") }, { label: gateway.name }]} tabs={tabs} buttons={headerButtons} />
 
-                <div className="relative min-h-0 flex-1 overflow-y-auto">
-                    {currentTab === "config" && (
-                        <PageContentWrapper className="flex min-h-full flex-col" innerClassName="flex-1">
-                            <GatewayView gateway={gateway} schemaInfo={schemaInfo} networkingInfo={gatewayHasNetworkTab(gateway) ? undefined : networkingInfo} addNotification={addNotification} />
-                        </PageContentWrapper>
-                    )}
-
-                    {currentTab === "network" && gatewayHasNetworkTab(gateway) && (
-                        <PageContentWrapper>
-                            <GatewayNetworkView networkingInfo={networkingInfo} gatewayType={gateway.type} addNotification={addNotification} />
-                        </PageContentWrapper>
-                    )}
-
-                    {currentTab === "deployment" && (
-                        <PageContentWrapper>
-                            <GatewayDeploymentView gateway={gateway} />
-                        </PageContentWrapper>
-                    )}
-                </div>
+                <GatewayViewBody gateway={gateway} schemaInfo={schemaInfo} currentTab={currentTab} wizard={wizard} networkingInfo={networkingInfo} addNotification={addNotification} />
 
                 {error && <ErrorDialog title="Entrypoint Deployment Error" open={!!error} error={error} errorSource="api" onOpenChange={open => !open && setError(null)} />}
 
@@ -281,11 +320,7 @@ export function GatewayViewPage() {
                     />
                 )}
 
-                <PageFooter>
-                    <Button variant="outline" testid="closeButton" title="Close" onClick={() => navigate("/entrypoints")}>
-                        Close
-                    </Button>
-                </PageFooter>
+                <GatewayViewFooter showsWizard={showsWizard} wizard={wizard} onClose={() => navigate("/entrypoints")} />
             </PageLayout>
         );
     } else {

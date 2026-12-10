@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -390,55 +391,6 @@ func TestPublishError_MalformedPayload(t *testing.T) {
 	}
 	if errResp.Error == nil {
 		t.Fatal("expected error field")
-	}
-}
-
-func TestPublishToolRemoved(t *testing.T) {
-	brk := newTestBroker(t)
-	svc := &testServices{brk: brk}
-	w := &Worker{
-		cfg:    WorkerConfig{Namespace: "test-ns"},
-		svc:    svc,
-		logger: slog.Default(),
-	}
-
-	removedTopic := remotetool.RemovedTopic("test-ns", "old_tool")
-	q, err := brk.CreateQueue("removed-q", broker.QueueOptions{Named: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if subErr := brk.Subscribe(q, removedTopic); subErr != nil {
-		t.Fatal(subErr)
-	}
-
-	w.publishToolRemoved(t.Context(), "old_tool")
-
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-	defer cancel()
-	msg, err := brk.Receive(ctx, q)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if msg == nil {
-		t.Fatal("expected removed notification")
-	}
-	msg.Ack()
-
-	var req a2a.Request
-	if unmarshalErr := json.Unmarshal(msg.Payload, &req); unmarshalErr != nil {
-		t.Fatalf("unmarshal: %v", unmarshalErr)
-	}
-	if req.Method != string(remotetool.MethodRemoved) {
-		t.Errorf("method = %q, want %q", req.Method, remotetool.MethodRemoved)
-	}
-
-	paramsData, _ := json.Marshal(req.Params)
-	var params remotetool.RemovedParams
-	if unmarshalErr := json.Unmarshal(paramsData, &params); unmarshalErr != nil {
-		t.Fatalf("unmarshal params: %v", unmarshalErr)
-	}
-	if params.ToolName != "old_tool" {
-		t.Errorf("ToolName = %q, want %q", params.ToolName, "old_tool")
 	}
 }
 
@@ -1928,8 +1880,8 @@ func TestDispatchLoop_UnknownToolRetainsSubscription(t *testing.T) {
 	if err != nil {
 		t.Fatalf("no response to unknown-tool invoke: %v", err)
 	}
-	if code, _ := parseErrorResponse(t, resp); code != remotetool.ErrToolNotFound {
-		t.Fatalf("want ErrToolNotFound, got %q", code)
+	if code, _ := parseErrorResponse(t, resp); code != remotetool.ErrToolNotAvailable {
+		t.Fatalf("invoke(unknown_tool) error code = %q, want %q", code, remotetool.ErrToolNotAvailable)
 	}
 
 	w.subsMu.Lock()
@@ -2784,6 +2736,7 @@ func TestParseWorkerConfig_AllFields(t *testing.T) {
 			"default_profile":         "standard",
 			"default_timeout_seconds": 120,
 			"fresh_proc":              "never",
+			"tool_env_passthrough":    []any{"PIP_INDEX_URL", "UV_CACHE_DIR"},
 		},
 	})
 
@@ -2818,6 +2771,42 @@ func TestParseWorkerConfig_AllFields(t *testing.T) {
 	}
 	if wc.Sandbox.FreshProc != "never" {
 		t.Errorf("Sandbox.FreshProc = %q", wc.Sandbox.FreshProc)
+	}
+	if want := []string{"PIP_INDEX_URL", "UV_CACHE_DIR"}; !slices.Equal(wc.Sandbox.ToolEnvPassthrough, want) {
+		t.Errorf("Sandbox.ToolEnvPassthrough = %v, want %v", wc.Sandbox.ToolEnvPassthrough, want)
+	}
+}
+
+func TestParseWorkerConfig_ToolEnvPassthrough(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		raw     any
+		want    []string
+		wantErr bool
+	}{
+		{name: "comma-separated string from STR_TOOL_ENV_PASSTHROUGH", raw: " PIP_INDEX_URL, ,UV_CACHE_DIR", want: []string{"PIP_INDEX_URL", "UV_CACHE_DIR"}},
+		{name: "empty list default", raw: []any{}, want: []string{}},
+		{name: "list with a non-name item", raw: []any{"PIP_INDEX_URL", 3}, wantErr: true},
+		{name: "map", raw: map[string]any{"PIP_INDEX_URL": true}, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.FromMap(map[string]any{"sandbox": map[string]any{"tool_env_passthrough": tc.raw}})
+
+			wc, err := ParseWorkerConfig(cfg)
+
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("ParseWorkerConfig(tool_env_passthrough %v) = nil error, want one", tc.raw)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParseWorkerConfig(tool_env_passthrough %v): %v", tc.raw, err)
+			}
+			if !slices.Equal(wc.Sandbox.ToolEnvPassthrough, tc.want) {
+				t.Errorf("ParseWorkerConfig(tool_env_passthrough %v).Sandbox.ToolEnvPassthrough = %v, want %v", tc.raw, wc.Sandbox.ToolEnvPassthrough, tc.want)
+			}
+		})
 	}
 }
 
@@ -4222,42 +4211,6 @@ func TestPublishSkillInit_BundledToolsByteStable(t *testing.T) {
 			"the chronic redeploy loop of 2026-05-28). "+
 			"Fix: sort initParams.BundledTools by ToolName in publishSkillInit.",
 			mismatchAt)
-	}
-}
-
-func TestPublishSkillRemoved(t *testing.T) {
-	b := newTestBroker(t)
-	ns := "test-ns"
-	w := &Worker{
-		logger: slog.Default(),
-		cfg:    WorkerConfig{Namespace: ns},
-		svc:    &testServices{brk: b},
-	}
-
-	ctx := t.Context()
-	topic := remotetool.SkillRemovedTopic(ns, "old_skill")
-	q, err := b.CreateQueue("skill-removed-q", broker.QueueOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if subErr := b.Subscribe(q, topic); subErr != nil {
-		t.Fatal(subErr)
-	}
-
-	w.publishSkillRemoved(ctx, "old_skill")
-
-	recvCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	msg, err := b.Receive(recvCtx, q)
-	if err != nil {
-		t.Fatalf("receive: %v", err)
-	}
-	var req a2a.Request
-	if err := json.Unmarshal(msg.Payload, &req); err != nil {
-		t.Fatal(err)
-	}
-	if req.Method != remotetool.MethodSkillRemoved {
-		t.Errorf("method = %s, want %s", req.Method, remotetool.MethodSkillRemoved)
 	}
 }
 

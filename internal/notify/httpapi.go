@@ -164,8 +164,10 @@ func (n *NotifyCore) adopt(ctx context.Context, from, to string) {
 		}
 	}
 	switch {
-	case err == nil:
+	case err == nil && pending:
 		n.adoptions.remember(from, to, now, adoptionRecheck)
+	case err == nil:
+		n.adoptions.remember(from, to, now, adoptionRetry)
 	case errors.Is(err, context.Canceled):
 	default:
 		n.adoptions.remember(from, to, now, adoptionRetry)

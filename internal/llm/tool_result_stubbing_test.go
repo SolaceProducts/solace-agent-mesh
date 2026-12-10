@@ -38,3 +38,24 @@ func TestToolResultStubBatchBytesBatchesOnlyForGemini(t *testing.T) {
 		}
 	}
 }
+
+func TestPromptPriceTierTokensKnowsOnlyTieredModels(t *testing.T) {
+	tests := []struct {
+		model string
+		want  int
+	}{
+		{"claude-haiku-5-5", 100_000},
+		{"anthropic/claude-haiku-5.5", 100_000},
+		{"bedrock/anthropic.claude-haiku-5-5-v1:0", 100_000},
+		{"claude-sonnet-5-5", 0},
+		{"claude-opus-5-5", 0},
+		{"claude-haiku-4-5", 0},
+		{"gpt-6-sol", 0},
+		{"", 0},
+	}
+	for _, tc := range tests {
+		if got := PromptPriceTierTokens(tc.model); got != tc.want {
+			t.Errorf("PromptPriceTierTokens(%q) = %d, want %d", tc.model, got, tc.want)
+		}
+	}
+}

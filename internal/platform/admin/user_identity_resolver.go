@@ -44,6 +44,8 @@ type identityResolution struct {
 	Outcome identity.LookupResolution
 	UserID  string
 
+	Identity string
+
 	Principal string
 
 	RefusalReason string
@@ -246,8 +248,8 @@ func resolutionFor(u *store.User) (identityResolution, error) {
 		}
 		return identityResolution{Outcome: identity.LookupRefused, RefusalReason: refusalInactiveUser}, nil
 	}
-	_, gctx, err := userLookupContext(u)
-	return identityResolution{Context: gctx, Outcome: identity.LookupMatched, UserID: u.ID}, err
+	login, gctx, err := userLookupContext(u)
+	return identityResolution{Context: gctx, Outcome: identity.LookupMatched, UserID: u.ID, Identity: login}, err
 }
 
 func canonicalID(u *store.User) string {

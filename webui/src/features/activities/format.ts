@@ -15,5 +15,10 @@ export const formatRowTimestamp = (date: Date): string =>
         second: "2-digit",
     });
 
+export const formatOwnTokenUsageNote = (usage: { input: number; output: number } | null): string => {
+    const own = usage ? `${usage.input.toLocaleString()} sent · ${usage.output.toLocaleString()} received` : "no recorded tokens";
+    return `Sub-tasks are included. This task alone: ${own}.`;
+};
+
 export const formatTokenUsageTitle = (usage: { input: number; output: number }): string =>
     `Tokens: ${(usage.input + usage.output).toLocaleString()} total · ${usage.input.toLocaleString()} sent (prompt, cached input included) · ${usage.output.toLocaleString()} received (completion)`;

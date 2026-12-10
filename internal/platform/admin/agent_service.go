@@ -6,6 +6,7 @@
 package platform
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/builtinskills"
 	platpkg "github.com/SolaceProducts/solace-agent-mesh/internal/platform"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
@@ -30,6 +32,7 @@ const (
 	fieldAgentID           = "agentId"
 	fieldWorkflowID        = "workflowId"
 	fieldAction            = "action"
+	fieldName              = "name"
 	fieldSystemPrompt      = "systemPrompt"
 	fieldModelProvider     = "modelProvider"
 	fieldConnectorIDs      = "connectorIds"
@@ -122,6 +125,9 @@ func ValidateAgentCreate(req CreateAgentRequest) error {
 	if agentType == "" {
 		agentType = AgentTypeStandard
 	}
+	if err := validateAgentNameNotReserved(req.Name); err != nil {
+		return err
+	}
 	if err := validateNoRepeats(req.InputModes, req.OutputModes, req.Connectors); err != nil {
 		return err
 	}
@@ -129,10 +135,22 @@ func ValidateAgentCreate(req CreateAgentRequest) error {
 }
 
 func ValidateAgentUpdate(agentType string, req UpdateAgentRequest) error {
+	if err := validateAgentNameNotReserved(req.Name); err != nil {
+		return err
+	}
 	if err := validateNoRepeats(req.InputModes, req.OutputModes, req.Connectors); err != nil {
 		return err
 	}
 	return validateAgentRequestOnly(agentType, req.SystemPrompt, req.AdditionalConfigurations, req.SkillRefs)
+}
+
+const reservedAgentNameMessage = "name must not be _sam or start with _sam/, which Agent Mesh reserves for its own objects in the artifact store"
+
+func validateAgentNameNotReserved(name string) error {
+	if artifact.CheckReservedAppName(name) == nil {
+		return nil
+	}
+	return &ValidationError{Message: reservedAgentNameMessage, Details: map[string][]string{fieldName: {reservedAgentNameMessage}}}
 }
 
 func validateNoRepeats(inputModes, outputModes, connectors []string) error {
@@ -326,71 +344,12 @@ func nameConflictOr(err error, name, op string) error {
 }
 
 func (s *AgentService) Create(ctx context.Context, req CreateAgentRequest, userID string) (*AgentResponse, error) {
-	agentType := req.Type
-	if agentType == "" {
-		agentType = AgentTypeStandard
-	}
-
-	if err := ValidateAgentCreate(req); err != nil {
+	if err := s.validateCreate(ctx, &req); err != nil {
 		return nil, err
 	}
-
-	modelProvider := firstModelProvider(req.ModelProvider)
-	if err := s.validateModelProvider(ctx, modelProvider); err != nil {
-		return nil, err
-	}
-
-	if err := s.CheckNameAvailable(ctx, req.Name, ""); err != nil {
-		return nil, err
-	}
-
-	if len(req.Connectors) > 0 && s.connectorRepo != nil {
-		if err := validateConnectorToolNames(ctx, req.Connectors, s.connectorRepo, req.Name, req.Toolsets); err != nil {
-			return nil, err
-		}
-	}
-
-	skillsJSON, err := json.Marshal(req.Skills)
+	agent, err := newAgentRow(req, userID)
 	if err != nil {
-		return nil, fmt.Errorf("marshal skills: %w", err)
-	}
-	skillsStr := string(skillsJSON)
-
-	agent := &store.Agent{
-		Name:                     req.Name,
-		Type:                     agentType,
-		Description:              strPtr(req.Description),
-		SystemPrompt:             strPtr(req.SystemPrompt),
-		Skills:                   &skillsStr,
-		AdditionalConfigurations: normalizeAdditionalConfigurations(req.AdditionalConfigurations),
-		CreatedBy:                userID,
-		UpdatedBy:                userID,
-	}
-	if modelProvider != "" {
-		agent.ModelProvider = &modelProvider
-	}
-
-	if len(req.SkillRefs) > 0 {
-		refsJSON, refsErr := json.Marshal(req.SkillRefs)
-		if refsErr != nil {
-			return nil, fmt.Errorf("marshal skill refs: %w", refsErr)
-		}
-		refsStr := string(refsJSON)
-		agent.SkillRefs = &refsStr
-	}
-
-	if err := validateSkillIDs(ctx, req.SkillIDs, s.skillRepo); err != nil {
 		return nil, err
-	}
-	if err := validateToolsets(ctx, req.Toolsets, s.toolPackageRepo); err != nil {
-		return nil, onField(err, fieldToolsets)
-	}
-	if err := validateCrossToolsetTCKeyCollisions(ctx, "", req.Toolsets, s.toolPackageRepo); err != nil {
-		return nil, err
-	}
-
-	if err := s.canonicalizeAndValidateToolsetRefs(ctx, &req.Toolsets, &req.ToolsetConfigs, &req.ToolsetExcludedTools, req.AdditionalConfigurations); err != nil {
-		return nil, onField(err, fieldToolsetConfigs)
 	}
 
 	excl, exclErr := encodeExclusions(req.ToolsetExcludedTools)
@@ -401,7 +360,7 @@ func (s *AgentService) Create(ctx context.Context, req CreateAgentRequest, userI
 	var skillRows []store.AgentSkillRow
 	if s.skillRepo != nil {
 		var buildErr error
-		skillRows, buildErr = buildNewAgentSkillRows(ctx, req.SkillIDs, req.SkillConfigs, s.skillRepo)
+		skillRows, buildErr = buildNewAgentSkillRows(ctx, req.SkillIDs, req.SkillConfigs, s.skillRepo, s.modelRepo())
 		if buildErr != nil {
 			return nil, buildErr
 		}
@@ -429,6 +388,66 @@ func (s *AgentService) Create(ctx context.Context, req CreateAgentRequest, userI
 	}
 	skillIDs := loadAgentSkillIDs(ctx, agent.ID, s.skillRepo)
 	return s.buildResponse(ctx, agent, agentConfigInputs{toolsets: req.Toolsets, inputModes: req.InputModes, outputModes: req.OutputModes, connectorIDs: req.Connectors, exclusions: excl, toolsetConfigs: configs, skillIDs: skillIDs}, "", nil), nil
+}
+
+func (s *AgentService) validateCreate(ctx context.Context, req *CreateAgentRequest) error {
+	if err := ValidateAgentCreate(*req); err != nil {
+		return err
+	}
+	if err := s.validateModelProvider(ctx, firstModelProvider(req.ModelProvider)); err != nil {
+		return err
+	}
+	if err := s.CheckNameAvailable(ctx, req.Name, ""); err != nil {
+		return err
+	}
+	if len(req.Connectors) > 0 && s.connectorRepo != nil {
+		if err := validateConnectorToolNames(ctx, req.Connectors, s.connectorRepo, req.Name, req.Toolsets); err != nil {
+			return err
+		}
+	}
+	if err := validateSkillIDs(ctx, req.SkillIDs, s.skillRepo); err != nil {
+		return err
+	}
+	if err := validateToolsets(ctx, req.Toolsets, s.toolPackageRepo); err != nil {
+		return onField(err, fieldToolsets)
+	}
+	if err := validateCrossToolsetTCKeyCollisions(ctx, "", req.Toolsets, s.toolPackageRepo); err != nil {
+		return err
+	}
+	if err := s.canonicalizeAndValidateToolsetRefs(ctx, &req.Toolsets, &req.ToolsetConfigs, &req.ToolsetExcludedTools, req.AdditionalConfigurations); err != nil {
+		return onField(err, fieldToolsetConfigs)
+	}
+	return nil
+}
+
+func newAgentRow(req CreateAgentRequest, userID string) (*store.Agent, error) {
+	skillsJSON, err := json.Marshal(req.Skills)
+	if err != nil {
+		return nil, fmt.Errorf("marshal skills: %w", err)
+	}
+	skillsStr := string(skillsJSON)
+	agent := &store.Agent{
+		Name:                     req.Name,
+		Type:                     cmp.Or(req.Type, AgentTypeStandard),
+		Description:              strPtr(req.Description),
+		SystemPrompt:             strPtr(req.SystemPrompt),
+		Skills:                   &skillsStr,
+		AdditionalConfigurations: normalizeAdditionalConfigurations(req.AdditionalConfigurations),
+		CreatedBy:                userID,
+		UpdatedBy:                userID,
+	}
+	if modelProvider := firstModelProvider(req.ModelProvider); modelProvider != "" {
+		agent.ModelProvider = &modelProvider
+	}
+	if len(req.SkillRefs) > 0 {
+		refsJSON, err := json.Marshal(req.SkillRefs)
+		if err != nil {
+			return nil, fmt.Errorf("marshal skill refs: %w", err)
+		}
+		refsStr := string(refsJSON)
+		agent.SkillRefs = &refsStr
+	}
+	return agent, nil
 }
 
 func (s *AgentService) StoredAdditionalConfigurations(ctx context.Context, id string) (json.RawMessage, error) {
@@ -466,7 +485,8 @@ func (s *AgentService) GetByID(ctx context.Context, id string) (*AgentResponse, 
 		return nil, configsErr
 	}
 	skillIDs := loadAgentSkillIDs(ctx, id, s.skillRepo)
-	resp := s.buildResponse(ctx, agent, agentConfigInputs{toolsets: toolsets, inputModes: inputModes, outputModes: outputModes, connectorIDs: connectorIDs, exclusions: excl, toolsetConfigs: configs, skillIDs: skillIDs}, deploymentStatus, latestDeploy)
+	cfg := s.withSyncExtraAppConfig(ctx, agentConfigInputs{toolsets: toolsets, inputModes: inputModes, outputModes: outputModes, connectorIDs: connectorIDs, exclusions: excl, toolsetConfigs: configs, skillIDs: skillIDs}, id, deploymentStatus, latestDeploy)
+	resp := s.buildResponse(ctx, agent, cfg, deploymentStatus, latestDeploy)
 	s.backfillDeployedConnectorSnapshots(ctx, resp)
 	skillConfigs, skillConfigErr := loadAgentSkillConfigBindings(ctx, id, s.skillRepo)
 	if skillConfigErr != nil {
@@ -503,7 +523,7 @@ func (s *AgentService) ListPaginated(ctx context.Context, pageNumber, pageSize i
 	var err error
 
 	if connectorID != "" {
-		agents, total, err = s.agentRepo.ListByConnectorID(ctx, connectorID, pageNumber, pageSize)
+		agents, total, err = s.agentRepo.ListDisplayedByConnectorID(ctx, connectorID, pageNumber, pageSize)
 	} else {
 		agents, total, err = s.agentRepo.ListPaginated(ctx, pageNumber, pageSize)
 	}
@@ -532,6 +552,14 @@ func (s *AgentService) ListPaginated(ctx context.Context, pageNumber, pageSize i
 		}
 	}
 
+	var syncedIDs []string
+	for _, id := range agentIDs {
+		if syncStatusApplies(statuses[id], deploys[id]) {
+			syncedIDs = append(syncedIDs, id)
+		}
+	}
+	extraAppConfigs, extraAppConfigsKnown := s.loadSyncExtraAppConfigs(ctx, syncedIDs)
+
 	responses := make([]AgentResponse, len(agents))
 	for i, a := range agents {
 		status := statuses[a.Agent.ID]
@@ -539,7 +567,7 @@ func (s *AgentService) ListPaginated(ctx context.Context, pageNumber, pageSize i
 		if deploys != nil {
 			latestDeploy = deploys[a.Agent.ID]
 		}
-		responses[i] = *s.buildResponse(ctx, a.Agent, agentConfigInputs{toolsets: a.Toolsets, inputModes: a.InputModes, outputModes: a.OutputModes, connectorIDs: a.ConnectorIDs, exclusions: a.ExcludedTools, toolsetConfigs: configsByAgent[a.Agent.ID], skillIDs: skillsByAgent[a.Agent.ID]}, status, latestDeploy)
+		responses[i] = *s.buildResponse(ctx, a.Agent, agentConfigInputs{toolsets: a.Toolsets, inputModes: a.InputModes, outputModes: a.OutputModes, connectorIDs: a.ConnectorIDs, exclusions: a.ExcludedTools, toolsetConfigs: configsByAgent[a.Agent.ID], skillIDs: skillsByAgent[a.Agent.ID], extraAppConfig: extraAppConfigs[a.Agent.ID], extraAppConfigUnknown: !extraAppConfigsKnown}, status, latestDeploy)
 	}
 	s.backfillDeployedConnectorSnapshotsBatch(ctx, responses)
 
@@ -614,6 +642,9 @@ func (s *AgentService) Update(ctx context.Context, id string, req UpdateAgentReq
 	if err := refuseRemoteAgentMirror(existing); err != nil {
 		return nil, err
 	}
+	if err := refusalHiddenFromNonReaders(ctx, s.agentRepo.DB(), id, runAgentGuards(ctx, withheldAgentUpdateGuards, s.agentRepo.DB(), id)); err != nil {
+		return nil, err
+	}
 
 	if err := ValidateAgentUpdate(existing.Type, req); err != nil {
 		return nil, err
@@ -623,7 +654,6 @@ func (s *AgentService) Update(ctx context.Context, id string, req UpdateAgentReq
 	if err := s.validateModelProvider(ctx, modelProvider); err != nil {
 		return nil, err
 	}
-
 	if len(req.Connectors) > 0 && s.connectorRepo != nil {
 		if err := validateConnectorToolNames(ctx, req.Connectors, s.connectorRepo, existing.Name, req.Toolsets); err != nil {
 			return nil, err
@@ -685,7 +715,7 @@ func (s *AgentService) Update(ctx context.Context, id string, req UpdateAgentReq
 	var skillRows []store.AgentSkillRow
 	if writeSkills {
 		var buildErr error
-		skillRows, buildErr = buildAgentSkillRows(ctx, id, *req.SkillIDs, req.SkillConfigs, s.skillRepo)
+		skillRows, buildErr = buildAgentSkillRows(ctx, id, *req.SkillIDs, req.SkillConfigs, s.skillRepo, s.modelRepo())
 		if buildErr != nil {
 			return nil, buildErr
 		}
@@ -718,7 +748,8 @@ func (s *AgentService) Update(ctx context.Context, id string, req UpdateAgentReq
 		return nil, configsErr
 	}
 	skillIDs := loadAgentSkillIDs(ctx, id, s.skillRepo)
-	return s.buildResponse(ctx, existing, agentConfigInputs{toolsets: req.Toolsets, inputModes: req.InputModes, outputModes: req.OutputModes, connectorIDs: req.Connectors, exclusions: excl, toolsetConfigs: configs, skillIDs: skillIDs}, deploymentStatus, latestDeploy), nil
+	cfg := s.withSyncExtraAppConfig(ctx, agentConfigInputs{toolsets: req.Toolsets, inputModes: req.InputModes, outputModes: req.OutputModes, connectorIDs: req.Connectors, exclusions: excl, toolsetConfigs: configs, skillIDs: skillIDs}, id, deploymentStatus, latestDeploy)
+	return s.buildResponse(ctx, existing, cfg, deploymentStatus, latestDeploy), nil
 }
 
 func refuseRemoteAgentMirror(agent *store.Agent) error {
@@ -739,7 +770,10 @@ func (s *AgentService) checkDeletable(ctx context.Context, id string) error {
 	if agent == nil {
 		return &NotFoundError{Resource: "agent", ID: id}
 	}
-	return refuseRemoteAgentMirror(agent)
+	if err := refuseRemoteAgentMirror(agent); err != nil {
+		return err
+	}
+	return refusalHiddenFromNonReaders(ctx, s.agentRepo.DB(), id, runAgentGuards(ctx, withheldAgentDeleteGuards, s.agentRepo.DB(), id))
 }
 
 func (s *AgentService) Delete(ctx context.Context, id string) error {
@@ -921,6 +955,34 @@ type agentConfigInputs struct {
 	exclusions     map[string]string
 	toolsetConfigs []ToolsetConfigBinding
 	skillIDs       []string
+
+	extraAppConfig        map[string]any
+	extraAppConfigUnknown bool
+}
+
+func syncStatusApplies(deploymentStatus string, latestDeploy *store.AgentDeployment) bool {
+	isDeployed := deploymentStatus == DisplayStatusDeployed || deploymentStatus == DisplayStatusDeployFailed
+	return isDeployed && latestDeploy != nil && latestDeploy.ConfigHash != nil
+}
+
+func (s *AgentService) loadSyncExtraAppConfigs(ctx context.Context, agentIDs []string) (map[string]map[string]any, bool) {
+	extras, err := extraAppConfigsFor(ctx, s.agentRepo.DB(), agentIDs)
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Warn("could not work out the extra config agents deploy with, so their sync status is left out", "agents", len(agentIDs), "error", err)
+		}
+		return nil, false
+	}
+	return extras, true
+}
+
+func (s *AgentService) withSyncExtraAppConfig(ctx context.Context, cfg agentConfigInputs, agentID, deploymentStatus string, latestDeploy *store.AgentDeployment) agentConfigInputs {
+	if !syncStatusApplies(deploymentStatus, latestDeploy) {
+		return cfg
+	}
+	extras, ok := s.loadSyncExtraAppConfigs(ctx, []string{agentID})
+	cfg.extraAppConfig, cfg.extraAppConfigUnknown = extras[agentID], !ok
+	return cfg
 }
 
 func (s *AgentService) buildResponse(ctx context.Context, a *store.Agent, cfg agentConfigInputs, deploymentStatus string, latestDeploy *store.AgentDeployment) *AgentResponse {
@@ -983,10 +1045,10 @@ func (s *AgentService) buildResponse(ctx context.Context, a *store.Agent, cfg ag
 
 	isDeployed := deploymentStatus == DisplayStatusDeployed || deploymentStatus == DisplayStatusDeployFailed
 
-	if isDeployed && latestDeploy != nil && latestDeploy.ConfigHash != nil {
+	if syncStatusApplies(deploymentStatus, latestDeploy) && !cfg.extraAppConfigUnknown {
 		connectorFingerprints := connectorConfigFingerprints(ctx, s.connectorRepo, connectorIDs)
 		currentHash := computeAgentConfigHash(a, toolsets, inputModes, outputModes, connectorFingerprints, skillIDs)
-		if currentHash == *latestDeploy.ConfigHash {
+		if foldExtraAppConfigIntoHash(currentHash, cfg.extraAppConfig) == *latestDeploy.ConfigHash {
 			resp.SyncStatus = strPtr("in_sync")
 		} else {
 			resp.SyncStatus = strPtr("out_of_sync")
@@ -1079,7 +1141,7 @@ func applyToolsetConfigs(ctx context.Context, agentID string, bindings []Toolset
 		return repo.SetBuiltinToolsetConfigsForAgent(ctx, agentID, nil)
 	}
 
-	if err := validateToolsetConfigBindings(ctx, bindings, boundToolsets, additionalConfig, repo); err != nil {
+	if err := validateToolsetConfigBindings(ctx, bindings, boundToolsets, additionalConfig, repo, nil); err != nil {
 		return err
 	}
 
@@ -1282,7 +1344,7 @@ func networkPolicyNamesFromConfig(raw json.RawMessage) map[string]struct{} {
 	return out
 }
 
-func validateToolsetBindingValues(ctx context.Context, toolsetName, packageID string, values map[string]any, repo *store.ToolPackageRepo) error {
+func validateToolsetBindingValues(ctx context.Context, toolsetName, packageID string, values map[string]any, repo *store.ToolPackageRepo, models *store.ModelConfigRepo) error {
 	if len(values) == 0 {
 		return nil
 	}
@@ -1290,7 +1352,8 @@ func validateToolsetBindingValues(ctx context.Context, toolsetName, packageID st
 	if err != nil {
 		return fmt.Errorf("load files for toolset %q: %w", toolsetName, err)
 	}
-	schemaByTool := loadConfigSchemaByTool(files)
+	schemaByTool := loadToolsWithSchemas(files)
+	declaresSchema := anyToolDeclaresSchema(schemaByTool)
 	details := map[string][]string{}
 	for toolName, toolValsRaw := range values {
 		if toolName == reservedAuthConfigKey {
@@ -1314,11 +1377,11 @@ func validateToolsetBindingValues(ctx context.Context, toolsetName, packageID st
 			}
 			continue
 		}
+		if !declaresSchema {
+			continue
+		}
 		toolSchema, knownTool := schemaByTool[toolName]
 		if !knownTool {
-			if len(schemaByTool) == 0 {
-				continue
-			}
 			details[toolsetName+"."+toolName] = append(details[toolsetName+"."+toolName], "unknown tool name for this toolset")
 			continue
 		}
@@ -1327,18 +1390,16 @@ func validateToolsetBindingValues(ctx context.Context, toolsetName, packageID st
 			details[toolsetName+"."+toolName] = append(details[toolsetName+"."+toolName], "config values must be an object")
 			continue
 		}
-		for key, val := range toolVals {
+		for key, msg := range toolFieldProblems(toolSchema, toolVals, unknownToolFieldMsg) {
 			qualifiedPath := toolsetName + "." + toolName + "." + key
-			entry, knownKey := toolSchema[key]
-			if !knownKey {
-				details[qualifiedPath] = append(details[qualifiedPath], "unknown configuration field for this tool")
-				continue
-			}
-			if msg := validateConfigValueType(entry, val); msg != "" {
-				details[qualifiedPath] = append(details[qualifiedPath], msg)
-			}
+			details[qualifiedPath] = append(details[qualifiedPath], msg)
 		}
 	}
+	aliasDetails, err := toolModelAliasDetails(ctx, models, toolValuesByTool(values))
+	if err != nil {
+		return err
+	}
+	mergeFieldDetails(details, toolsetName+".", aliasDetails)
 	if len(details) > 0 {
 		return &ValidationError{
 			Message: fmt.Sprintf("invalid configValues for toolset %q", toolsetName),
@@ -1801,19 +1862,27 @@ func (s *AgentService) validateModelProvider(ctx context.Context, modelProvider 
 	if err != nil {
 		return fmt.Errorf("validate model provider: %w", err)
 	}
-	if !isConfigured(mc) {
+	switch chatModelProblemOf(mc) {
+	case chatModelMissing, chatModelNotConfigured:
 		return &ValidationError{Message: fmt.Sprintf(
 			"Model configuration '%s' is not configured. Configure it in the Models UI before assigning it to an agent.",
 			modelProvider,
 		), Field: fieldModelProvider}
-	}
-	if mc.ModelType == store.ModelTypeDecision {
+	case chatModelIsDecision:
 		return &ValidationError{Message: fmt.Sprintf(
 			"Model configuration '%s' is a decision model, which workflow decision nodes use; an agent needs a chat model.",
 			modelProvider,
 		), Field: fieldModelProvider}
+	default:
+		return nil
 	}
-	return nil
+}
+
+func (s *AgentService) modelRepo() *store.ModelConfigRepo {
+	if s.modelConfigSvc == nil {
+		return nil
+	}
+	return s.modelConfigSvc.repo
 }
 
 func validateAgentBusinessRules(agentType, systemPrompt string) error {

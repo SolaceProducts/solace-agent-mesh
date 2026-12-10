@@ -38,6 +38,7 @@ type Skill struct {
 	Description     *string            `json:"description" example:"Look up and explain customer orders."`
 	Tags            []string           `json:"tags" example:"[\"orders\",\"support\"]"`
 	DiscoveryStatus string             `json:"discoveryStatus" example:"ready"`
+	DiscoveryErrors []string           `json:"discoveryErrors" example:"[]"`
 	HasReferences   bool               `json:"hasReferences" example:"true"`
 	HasAssets       bool               `json:"hasAssets" example:"false"`
 	HasTools        bool               `json:"hasTools" example:"true"`
@@ -48,6 +49,7 @@ type Skill struct {
 	Toolsets        []string           `json:"toolsets" example:"[\"order_tools\"]"`
 	Bundle          *SkillBundle       `json:"bundle"`
 	Agents          []SkillAgent       `json:"agents"`
+	LiveAgentCount  int                `json:"liveAgentCount" example:"1"`
 	ConfigSummary   *ConfigSummary     `json:"configSummary"`
 	CreatedBy       *string            `json:"createdBy" example:"user@example.com"`
 	UpdatedBy       *string            `json:"updatedBy" example:"user@example.com"`
@@ -472,6 +474,7 @@ func toSkill(resp *entplatform.SkillDetailResponse) Skill {
 		Description:     NullIfZero(resp.Description),
 		Tags:            nonNilList(resp.Tags),
 		DiscoveryStatus: resp.DiscoveryStatus,
+		DiscoveryErrors: nonNilList(resp.DiscoveryErrors),
 		HasReferences:   resp.HasReferences,
 		HasAssets:       resp.HasAssets,
 		HasTools:        resp.HasTools,
@@ -482,6 +485,7 @@ func toSkill(resp *entplatform.SkillDetailResponse) Skill {
 		Toolsets:        nonNilList(resp.Toolsets),
 		Bundle:          toSkillBundle(resp),
 		Agents:          make([]SkillAgent, len(resp.Agents)),
+		LiveAgentCount:  resp.LiveAgentCount,
 		ConfigSummary:   toConfigSummary(resp.ConfigSummary),
 		CreatedBy:       NullIfZero(resp.CreatedBy),
 		UpdatedBy:       NullIfZero(resp.UpdatedBy),

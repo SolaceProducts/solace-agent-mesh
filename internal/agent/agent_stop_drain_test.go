@@ -488,8 +488,12 @@ func TestStopForReplaceLeavesRunningTaskForTheNewCopy(t *testing.T) {
 	if storedCancellationMarker(agent, "task-replaced") {
 		t.Error("the cut task stored a cancellation marker; the redelivered request would be dropped as cancelled")
 	}
+	if got := removalCards(brk); got != 0 {
+		t.Errorf("%d removal cards published by the replace stop, want none before the new copy starts", got)
+	}
+	agent.PublishRemovalCard(t.Context())
 	if got := removalCards(brk); got != 1 {
-		t.Errorf("%d removal cards published on replace, want 1", got)
+		t.Errorf("%d removal cards published after the stopped copy retired its card, want 1", got)
 	}
 }
 

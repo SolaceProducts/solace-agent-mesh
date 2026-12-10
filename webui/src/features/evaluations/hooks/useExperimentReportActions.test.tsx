@@ -44,9 +44,8 @@ describe("useExperimentReportActions", () => {
     let useExperimentReportActions: typeof import("./useExperimentReportActions").useExperimentReportActions;
     type AnyFn = ((...args: unknown[]) => unknown) & { mock: { calls: unknown[][] }; mockReturnValue: (v: unknown) => AnyFn; mockResolvedValue: (v: unknown) => AnyFn };
     let exportRunResultsMock: AnyFn;
-    let urlCreate: AnyFn;
-    let urlRevoke: AnyFn;
-    let anchorClick: AnyFn;
+    let downloadBlobMock: AnyFn;
+    let chatContext: typeof import("@/providers/contexts/ChatContext");
 
     beforeEach(async () => {
         vi.resetModules();
@@ -62,16 +61,15 @@ describe("useExperimentReportActions", () => {
             };
         });
 
-        urlCreate = vi.fn().mockReturnValue("blob:url") as unknown as AnyFn;
-        urlRevoke = vi.fn() as unknown as AnyFn;
-        (globalThis.URL as unknown as { createObjectURL: AnyFn; revokeObjectURL: AnyFn }).createObjectURL = urlCreate;
-        (globalThis.URL as unknown as { createObjectURL: AnyFn; revokeObjectURL: AnyFn }).revokeObjectURL = urlRevoke;
-
-        anchorClick = vi.fn() as unknown as AnyFn;
-        vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(anchorClick as unknown as () => void);
+        downloadBlobMock = vi.fn() as unknown as AnyFn;
+        vi.doMock("@/utils/download", async () => {
+            const actual = await vi.importActual<Record<string, unknown>>("@/utils/download");
+            return { ...actual, downloadBlob: (...args: unknown[]) => downloadBlobMock(...args) };
+        });
 
         const mod = await import("./useExperimentReportActions");
         useExperimentReportActions = mod.useExperimentReportActions;
+        chatContext = await import("@/providers/contexts/ChatContext");
     });
 
     type ReportActionsHookOverrides = {
@@ -86,6 +84,8 @@ describe("useExperimentReportActions", () => {
         const navigate = overrides.navigate ?? vi.fn();
         const deleteMutation = overrides.deleteMutation ?? { mutateAsync: vi.fn().mockResolvedValue(undefined) };
         const cancelRun = overrides.cancelRun ?? vi.fn().mockResolvedValue(undefined);
+        const addNotification = vi.fn();
+        const displayError = vi.fn();
         const hook = renderHook(
             () =>
                 useExperimentReportActions({
@@ -95,9 +95,15 @@ describe("useExperimentReportActions", () => {
                     cancelRun,
                     navigate: navigate as unknown as Parameters<typeof useExperimentReportActions>[0]["navigate"],
                 }),
-            { wrapper: ({ children }) => <OpenFeatureTestProvider flagValueMap={{}}>{children}</OpenFeatureTestProvider> }
+            {
+                wrapper: ({ children }) => (
+                    <OpenFeatureTestProvider flagValueMap={{}}>
+                        <chatContext.ChatContext.Provider value={{ ...chatContext.defaultChatContextValue, addNotification, displayError }}>{children}</chatContext.ChatContext.Provider>
+                    </OpenFeatureTestProvider>
+                ),
+            }
         );
-        return { hook, navigate, deleteMutation, cancelRun };
+        return { hook, navigate, deleteMutation, cancelRun, addNotification, displayError };
     }
 
     test("openCancel clears any prior error and opens the dialog", async () => {
@@ -205,23 +211,41 @@ describe("useExperimentReportActions", () => {
         expect(navigate).not.toHaveBeenCalled();
     });
 
-    test("handleExport downloads one file per run and revokes each object URL", async () => {
+    test.each(["csv", "json"] as const)("handleExport downloads one %s file per run and confirms the export", async format => {
         const group = makeGroup({
             runs: [makeEvalRun({ id: "a", model: "gpt-4" }), makeEvalRun({ id: "b", model: "claude" })],
         });
-        exportRunResultsMock.mockResolvedValue(new Blob(["data"], { type: "text/csv" }));
-        const { hook } = renderActions({ group });
+        const blob = new Blob(["data"]);
+        exportRunResultsMock.mockResolvedValue(blob);
+        const { hook, addNotification, displayError } = renderActions({ group });
 
         await act(async () => {
-            await hook.result.current.handleExport("csv");
+            await hook.result.current.handleExport(format);
         });
 
         expect(exportRunResultsMock).toHaveBeenCalledTimes(2);
-        expect(exportRunResultsMock).toHaveBeenNthCalledWith(1, "a", "csv");
-        expect(exportRunResultsMock).toHaveBeenNthCalledWith(2, "b", "csv");
-        expect(anchorClick).toHaveBeenCalledTimes(2);
-        expect(urlCreate).toHaveBeenCalledTimes(2);
-        expect(urlRevoke).toHaveBeenCalledTimes(2);
+        expect(exportRunResultsMock).toHaveBeenNthCalledWith(1, "a", format);
+        expect(exportRunResultsMock).toHaveBeenNthCalledWith(2, "b", format);
+        expect(downloadBlobMock).toHaveBeenCalledTimes(2);
+        expect(downloadBlobMock).toHaveBeenNthCalledWith(1, blob, `run-gpt-4-a-results.${format}`);
+        expect(downloadBlobMock).toHaveBeenNthCalledWith(2, blob, `run-claude-b-results.${format}`);
+        expect(addNotification).toHaveBeenCalledTimes(1);
+        expect(addNotification).toHaveBeenCalledWith("Results exported", "success");
+        expect(displayError).not.toHaveBeenCalled();
+    });
+
+    test("handleExport reports a failed export instead of rejecting", async () => {
+        exportRunResultsMock.mockReturnValue(Promise.reject(new Error("export failed")));
+        const { hook, addNotification, displayError } = renderActions({ group: makeGroup({ runs: [makeEvalRun({ id: "a" })] }) });
+
+        await act(async () => {
+            await hook.result.current.handleExport("json");
+        });
+
+        expect(displayError).toHaveBeenCalledWith({ title: "Failed to Export Results", error: "export failed", errorSource: "api" });
+        expect(exportRunResultsMock).toHaveBeenCalledWith("a", "json");
+        expect(addNotification).not.toHaveBeenCalled();
+        expect(downloadBlobMock).not.toHaveBeenCalled();
     });
 
     test("handleExport is a no-op without a group", async () => {

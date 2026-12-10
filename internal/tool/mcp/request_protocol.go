@@ -19,9 +19,12 @@ import (
 	"github.com/mark3labs/mcp-go/client/transport"
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	"github.com/maximhq/bifrost/core/schemas"
+
+	"github.com/SolaceProducts/solace-agent-mesh/internal/observability/tracing"
 )
 
 type callInfo struct {
+	cfg        *ToolsetConfig
 	clientInfo *mcpgo.Implementation
 	def        *mcpgo.Tool
 }
@@ -37,13 +40,20 @@ func bifrostToolDef(tool schemas.ChatTool) *mcpgo.Tool {
 	return &mcpgo.Tool{Name: tool.Function.Name, RawInputSchema: schema}
 }
 
-func addProtocolMeta(conn *mcpclient.Client, params *mcpgo.CallToolParams, headers http.Header, call callInfo) (http.Header, error) {
+func addProtocolMeta(ctx context.Context, conn *mcpclient.Client, params *mcpgo.CallToolParams, headers http.Header, call callInfo) (http.Header, error) {
 	version := conn.ProtocolVersion()
+	traceparent, propagate := traceparentMeta(ctx)
 	if !mcpgo.IsModernProtocol(version) {
+		if propagate {
+			params.Meta = mcpgo.NewMetaFromMap(map[string]any{tracing.PropTraceParent: traceparent})
+		}
 		return headers, nil
 	}
 
 	meta := &mcpgo.Meta{}
+	if propagate {
+		meta.SetMetaField(tracing.PropTraceParent, traceparent)
+	}
 	meta.SetProtocolVersion(version)
 	meta.SetClientCapabilities(conn.GetClientCapabilities())
 	if call.clientInfo != nil {
@@ -161,7 +171,7 @@ func legacyVersionServedOn(ctx context.Context, tr transport.Interface, info mcp
 	}
 	resp, err := tr.SendRequest(ctx, transport.JSONRPCRequest{
 		JSONRPC: mcpgo.JSONRPC_VERSION,
-		ID:      mcpgo.NewRequestId(requestIDCounter.Add(1)),
+		ID:      mcpgo.NewRequestId(nextRawRequestID()),
 		Method:  string(mcpgo.MethodServerDiscover),
 		Params:  params,
 		Header:  header,

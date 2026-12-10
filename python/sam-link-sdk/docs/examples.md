@@ -18,7 +18,7 @@ is the first thing on its framework's page ([frameworks/README.md](frameworks/RE
 | `examples/minimal_agent_framework.py` | Microsoft Agent Framework | `sam-link-sdk[agent-framework]`, `OPENAI_API_KEY` |
 | `examples/minimal_hermes.py` | Hermes Agent | [frameworks/hermes.md](frameworks/hermes.md) |
 
-Set `OPENAI_BASE_URL` as well for an OpenAI-compatible endpoint. They all join SAM with the variables in the
+Set `OPENAI_BASE_URL` as well for an OpenAI-compatible endpoint. They all join Solace Agent Mesh with the variables in the
 [quick start](../README.md#quick-start) and the agent name `claims-triage`.
 
 ## The claims-triage agent, in every framework
@@ -46,10 +46,10 @@ Environment, the same for every example:
 
 | Variable | Meaning |
 |---|---|
-| `SAM_LINK_URL`, `SAM_LINK_TOKEN` | The link's URL and this agent's token (`sam-link-sdk link-token`; [agent-link.md](agent-link.md)). `SAM_LINK_TRUST_STORE_PATH` for SAM with a private CA. |
-| `SAM_AGENT_NAME`, `SAM_DISPLAY_NAME` | Default `claims-triage` (the name SAM knows the token by), `Claims Triage`. |
-| `LLM_SERVICE_ENDPOINT`, `LLM_SERVICE_API_KEY`, `LLM_SERVICE_GENERAL_MODEL_NAME` | The model, as in SAM's `.env`. SAM's `.env` names the model with its provider prefix (`openai/<model>`), which only the ADK and CrewAI examples take: for the others, set `CLAIMS_LLM_MODEL` to the name without it, or a LiteLLM proxy answers 403. |
-| `CLAIMS_PRICING_KEY` | The alias of the SAM model configuration whose prices cost this agent's model calls (`AgentConfig.spend_model_keys`). Without it SAM records the calls' tokens but leaves them unpriced, unless a model configuration's alias is the model's own name. |
+| `SAM_LINK_URL`, `SAM_LINK_TOKEN` | The link's URL and this agent's token (`sam-link-sdk link-token`; [agent-link.md](agent-link.md)). `SAM_LINK_TRUST_STORE_PATH` for Agent Mesh with a private CA. |
+| `SAM_AGENT_NAME`, `SAM_DISPLAY_NAME` | Default `claims-triage` (the name Agent Mesh knows the token by), `Claims Triage`. |
+| `LLM_SERVICE_ENDPOINT`, `LLM_SERVICE_API_KEY`, `LLM_SERVICE_GENERAL_MODEL_NAME` | The model, as in Agent Mesh's `.env`. Agent Mesh's `.env` names the model with its provider prefix (`openai/<model>`), which only the ADK and CrewAI examples take: for the others, set `CLAIMS_LLM_MODEL` to the name without it, or a LiteLLM proxy answers 403. |
+| `CLAIMS_PRICING_KEY` | The alias of the Agent Mesh model configuration whose prices cost this agent's model calls (`AgentConfig.spend_model_keys`). Without it Agent Mesh records the calls' tokens but leaves them unpriced, unless a model configuration's alias is the model's own name. |
 | `CLAIMS_LLM_BASE_URL`, `CLAIMS_LLM_MODEL` | Optional overrides of the endpoint and model, for example a provider's own OpenAI-compatible endpoint (`https://api.anthropic.com/v1/`, `claude-sonnet-5`) when `LLM_SERVICE_ENDPOINT` is not OpenAI-compatible. |
 | `CLAIMS_PEER_AGENTS` | Mesh agents the triage agent may delegate to, comma-separated, or `*` for every agent the user may invoke (default: none). |
 | `CLAIMS_APPROVAL_TOOLS` | Tools that pause the task for the user's approval first, comma-separated (for example `route_claim`); the user approves in the chat or with `sam task send --hil-approve`. |
@@ -73,8 +73,8 @@ call an OpenAI-compatible Chat Completions endpoint with the model name as it is
 ## Trying an example
 
 The examples are not in the installed package: clone this repository and run them from its root with
-[uv](https://docs.astral.sh/uv/), as the tables say. Register the agent in SAM ([agent-link.md](agent-link.md#configure-sam)),
-set the environment, run the example, and check that SAM lists it:
+[uv](https://docs.astral.sh/uv/), as the tables say. Register the agent in Agent Mesh ([agent-link.md](agent-link.md#configure-agent-mesh)),
+set the environment, run the example, and check that Agent Mesh lists it:
 
 ```bash
 curl -s https://<sam-host>/api/v1/agentCards | jq '.data[].name'
@@ -87,7 +87,7 @@ fraud check first", then press Stop.
 ## The claims desk demo
 
 `examples/demo/` is one claims desk built from eight agents, one per framework (LangChain, Google ADK, Hermes Agent,
-CrewAI, Strands Agents, LangGraph, OpenAI Agents SDK, Microsoft Agent Framework). They join one SAM through the link and
+CrewAI, Strands Agents, LangGraph, OpenAI Agents SDK, Microsoft Agent Framework). They join one Agent Mesh through the link and
 hand a claim to each other through peer calls; Settlement Review asks a person to approve a large payout, and Records
 Lookup shows a credential in a tool result redacted. `examples/demo/README.md` has the prerequisites, how to start it,
 what to try and how to stop it.

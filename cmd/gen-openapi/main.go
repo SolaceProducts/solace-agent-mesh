@@ -14,11 +14,13 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/httpsse/chatv2"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/openapigen"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/apiv2"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/samversion"
 )
 
 const (
 	specTitle       = "Solace Agent Mesh Management API"
 	specDescription = "REST API for managing agents, connectors, entrypoints, models, and deployments in Solace Agent Mesh."
+	versionSentence = "API version: %s."
 	contactName     = "Solace"
 	relativeServer  = "/"
 )
@@ -58,7 +60,7 @@ func run(args []string) error {
 	}
 	specs, err := openapigen.Build(operations, openapigen.Options{
 		Title:           specTitle,
-		Description:     specDescription,
+		Description:     specDescription + "\n\n" + fmt.Sprintf(versionSentence, samversion.APIVersion),
 		Version:         *version,
 		ContactName:     contactName,
 		ServerURLs:      []string{relativeServer},

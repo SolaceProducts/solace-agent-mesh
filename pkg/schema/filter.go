@@ -35,9 +35,11 @@ func filterObject(obj map[string]any) {
 					continue
 				}
 
-				if isSystem(valMap) {
+				switch {
+				case isSystem(valMap), !featureAvailable(valMap):
 					systemNames = append(systemNames, name)
-				} else {
+				default:
+					delete(valMap, featureMarker)
 					filterObject(valMap)
 				}
 			}
@@ -79,6 +81,13 @@ func filterObject(obj map[string]any) {
 			}
 		}
 	}
+}
+
+const featureMarker = "x-sam-feature"
+
+func featureAvailable(propDef map[string]any) bool {
+	key, marked := propDef[featureMarker].(string)
+	return !marked || featureEnabled(key)
 }
 
 func isSystem(propDef map[string]any) bool {

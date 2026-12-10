@@ -3,7 +3,9 @@
 // Use of this software is governed by the Business Source License (BUSL-1.1)
 // included in the LICENSE file.
 
-import type { ModelPricing, ModelType } from "./types";
+import { api, type ApiError } from "@/api/client";
+
+import type { ModelCatalogEntry, ModelPricing, ModelType } from "./types";
 
 export interface ModelData {
     alias: string;
@@ -42,4 +44,15 @@ export interface AzureWorkloadIdentitySubject {
     namespace: string;
     serviceAccount: string;
     audiences: string[];
+}
+
+export async function fetchModelCatalogEntry(provider: string, modelName: string, modelType: ModelType): Promise<ModelCatalogEntry | null> {
+    const query = new URLSearchParams({ provider, modelName, modelType }).toString();
+    try {
+        const entry = await api.platform.get<ModelCatalogEntry>(`/api/internal/platform/modelCatalog/entry?${query}`);
+        return { ...entry, dataAsOf: entry.dataAsOf || null };
+    } catch (error) {
+        if ((error as ApiError).status === 404) return null;
+        throw error;
+    }
 }

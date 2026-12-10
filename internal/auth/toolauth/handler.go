@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +25,8 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/auth"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/logging"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/rbac"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/strutil"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/tlsutil"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/tool"
 	"golang.org/x/sync/singleflight"
@@ -37,6 +40,12 @@ var ErrStateMismatch = errors.New("toolauth: auth response state does not match 
 
 var errUserDisconnected = errors.New("the user disconnected the stored credential")
 
+var (
+	errNoSignInUnderWay   = errors.New("toolauth: no sign-in is under way for this credential")
+	errSignInStateMissing = errors.New("toolauth: the sign-in answer carries no state")
+	errSignInsUnreadable  = errors.New("toolauth: the sign-ins under way could not be read")
+)
+
 const maxConditionalWriteAttempts = 3
 
 const pendingAuthKeySuffix = ".pending"
@@ -45,6 +54,7 @@ type pendingAuth struct {
 	CodeVerifier string    `json:"code_verifier"`
 	State        string    `json:"state"`
 	CreatedAt    time.Time `json:"created_at"`
+	Scopes       []string  `json:"scopes"`
 }
 
 type AuthHandler struct {
@@ -62,6 +72,8 @@ type AuthHandler struct {
 	refreshFailuresMu sync.Mutex
 	refreshFailures   map[refreshFailureKey]refreshFailure
 
+	scopeDriftWarned sync.Map
+
 	now            func() time.Time
 	refreshFlights *singleflight.Group
 }
@@ -69,9 +81,18 @@ type AuthHandler struct {
 var (
 	_ tool.AuthResponseHandler     = (*AuthHandler)(nil)
 	_ tool.AuthSignalBuilder       = (*AuthHandler)(nil)
+	_ tool.ConnectFlowStarter      = (*AuthHandler)(nil)
 	_ tool.StoredCredentialChecker = (*AuthHandler)(nil)
 	_ tool.UserAuthDescriptor      = (*AuthHandler)(nil)
+	_ tool.ScopedAuthHandler       = (*AuthHandler)(nil)
 )
+
+func (h *AuthHandler) ConfiguredScopes() ([]string, bool) {
+	if h.cfg.Type != "oauth2" || h.cfg.Scheme == nil || len(h.cfg.Scheme.Scopes) == 0 {
+		return nil, false
+	}
+	return slices.Clone(h.cfg.Scheme.Scopes), true
+}
 
 func NewAuthHandler(cfg *AuthConfig, logger *slog.Logger) *AuthHandler {
 	if logger == nil {
@@ -154,6 +175,10 @@ func (h *AuthHandler) GetOAuthToken(ctx context.Context, toolCtx *tool.Context) 
 	if token == nil {
 		return nil, ErrAuthRequired
 	}
+	if missing := h.configuredScopesNotRequestedAtSignIn(token); len(missing) > 0 {
+		h.logScopeDrift(ctx, taskLogger, toolCtx, missing)
+		return nil, ErrAuthRequired
+	}
 
 	if token.IsExpired() {
 		if token.RefreshToken == "" {
@@ -174,6 +199,14 @@ func (h *AuthHandler) CheckStoredCredential(ctx context.Context, toolCtx *tool.C
 		return tool.StoredCredential{}
 	}
 	if token.AccessToken == "" || (token.IsExpired() && token.RefreshToken == "") {
+		return tool.StoredCredential{}
+	}
+	if missing := h.configuredScopesNotRequestedAtSignIn(token); len(missing) > 0 {
+		h.logger.Debug("stored grant lacks scopes the tool now requests; reporting it as not connected",
+			"credentialKey", h.cfg.CredentialKey,
+			"userFP", strutil.PIIFingerprint(toolCtx.UserID),
+			"missingScopes", missing,
+		)
 		return tool.StoredCredential{}
 	}
 	sc := tool.StoredCredential{Connected: true, GrantRef: token.GrantRef}
@@ -256,6 +289,7 @@ func (h *AuthHandler) refreshStoredToken(ctx context.Context, toolCtx *tool.Cont
 	}
 
 	token.GrantRef = previous.GrantRef
+	token.RequestedScopes = previous.RequestedScopes
 	storeErr := h.storeRefreshedToken(ctx, toolCtx, token, stored)
 	if storeErr != nil && !errors.Is(storeErr, errUserDisconnected) && !errors.Is(storeErr, auth.ErrCredentialChanged) {
 		taskLogger.Warn("failed to store refreshed token; trying once more", "error", storeErr)
@@ -329,9 +363,17 @@ func (h *AuthHandler) storeRefreshedOverRemoved(ctx context.Context, toolCtx *to
 }
 
 func (h *AuthHandler) BuildAuthSignal(ctx context.Context, toolCtx *tool.Context) (*a2a.AuthenticationRequiredData, error) {
-	if toolCtx != nil && (toolCtx.AuthPromptUnavailable || AuthFlowClassifyOnly(toolCtx.UserID, toolCtx.Trigger)) {
+	if toolCtx != nil && promptUnavailable(toolCtx) {
 		return h.classifyOnlyAuthRequired(toolCtx), nil
 	}
+	return h.startAuthorizationFlow(ctx, toolCtx)
+}
+
+func (h *AuthHandler) BeginConnectFlow(ctx context.Context, toolCtx *tool.Context) (*a2a.AuthenticationRequiredData, error) {
+	return h.startAuthorizationFlow(ctx, toolCtx)
+}
+
+func (h *AuthHandler) startAuthorizationFlow(ctx context.Context, toolCtx *tool.Context) (*a2a.AuthenticationRequiredData, error) {
 	ctx = h.httpCtx(ctx)
 	scheme, err := h.ensureScheme(ctx)
 	if err != nil {
@@ -373,8 +415,12 @@ func (h *AuthHandler) BuildAuthSignal(ctx context.Context, toolCtx *tool.Context
 		CodeVerifier: verifier,
 		State:        state,
 		CreatedAt:    time.Now(),
+		Scopes:       scopesToRecord(scheme.Scopes),
 	}); err != nil {
-		h.logger.Warn("failed to persist pending auth state; CSRF validation will be skipped on callback",
+		if rbac.IsLiveAgentPrincipal(toolCtx.UserID) {
+			return nil, fmt.Errorf("persist the pending sign-in: %w", err)
+		}
+		h.logger.Warn("failed to persist pending auth state; CSRF validation will be skipped and the callback will record the tool's current scopes instead of the prompted ones",
 			"credentialKey", h.cfg.CredentialKey,
 			"taskID", toolCtx.ParentTaskID,
 			"traceID", toolCtx.TraceID,
@@ -470,8 +516,15 @@ func (h *AuthHandler) HandleAuthResponse(ctx context.Context, resp *a2a.AuthResp
 			"credentialKey", h.cfg.CredentialKey,
 		)
 	}
+	if resp.State == "" && rbac.IsLiveAgentPrincipal(toolCtx.UserID) {
+		h.logger.Warn("refused a sign-in for a Live Agent: the answer carries no state",
+			"credentialKey", h.cfg.CredentialKey, "taskID", toolCtx.ParentTaskID)
+		return errSignInStateMissing
+	}
 	rows, pendingErr := h.loadPending(ctx, toolCtx, answerFlow(resp))
 	codeVerifier := resp.CodeVerifier
+	var promptedScopes []string
+	promptRowFromEarlierRelease := false
 	if pendingErr == nil && len(rows) > 0 {
 		pending := &rows[0]
 		if resp.State != "" {
@@ -487,17 +540,31 @@ func (h *AuthHandler) HandleAuthResponse(ctx context.Context, resp *a2a.AuthResp
 			return ErrStateMismatch
 		}
 		codeVerifier = pending.CodeVerifier
+		promptedScopes = pending.Scopes
+		promptRowFromEarlierRelease = promptedScopes == nil
 	} else {
 		reason := "not_found"
 		if pendingErr != nil {
 			reason = "load_error"
 		}
-		h.logger.Warn("OAuth2 CSRF state validation skipped: pending state unavailable, exchange will use response-carried verifier",
+		attrs := []any{
 			"credentialKey", h.cfg.CredentialKey,
-			"userID", toolCtx.UserID,
+			"userFP", strutil.PIIFingerprint(toolCtx.UserID),
 			"taskID", toolCtx.ParentTaskID,
 			"reason", reason,
-		)
+		}
+		if pendingErr != nil {
+			attrs = append(attrs, "error", pendingErr)
+		}
+		if rbac.IsLiveAgentPrincipal(toolCtx.UserID) {
+			if pendingErr != nil {
+				h.logger.Warn("refused a sign-in for a Live Agent: its sign-ins under way could not be read", attrs...)
+				return fmt.Errorf("%w: %w", errSignInsUnreadable, pendingErr)
+			}
+			h.logger.Warn("refused a sign-in for a Live Agent: no sign-in is under way for it", attrs...)
+			return errNoSignInUnderWay
+		}
+		h.logger.Warn("OAuth2 CSRF state validation skipped: pending state unavailable, exchange will use response-carried verifier and the grant will record the tool's current scopes", attrs...)
 	}
 
 	if _, err := h.ensureScheme(ctx); err != nil {
@@ -527,10 +594,22 @@ func (h *AuthHandler) HandleAuthResponse(ctx context.Context, resp *a2a.AuthResp
 	_ = h.deletePending(ctx, toolCtx, answerFlow(resp))
 
 	token.GrantRef = a2a.ToolAuthGrantRef(resp.State)
+	token.RequestedScopes = promptedScopes
+	if promptedScopes == nil {
+		if promptRowFromEarlierRelease {
+			h.logger.Warn("the sign-in prompt was written by an earlier release; recording the tool's current scopes for the grant",
+				"credentialKey", h.cfg.CredentialKey,
+				"userFP", strutil.PIIFingerprint(toolCtx.UserID),
+				"taskID", toolCtx.ParentTaskID,
+			)
+		}
+		token.RequestedScopes = scopesToRecord(scheme.Scopes)
+	}
 	if err := h.storeSignInToken(ctx, toolCtx, token); err != nil {
 		return err
 	}
 	h.forgetRefreshFailure(newRefreshFailureKey(toolCtx))
+	h.scopeDriftWarned.Delete(newRefreshFailureKey(toolCtx))
 	return nil
 }
 
@@ -538,7 +617,27 @@ func (h *AuthHandler) ClearCredential(ctx context.Context, toolCtx *tool.Context
 	if toolCtx == nil || toolCtx.CredentialService == nil {
 		return nil
 	}
+	if rbac.IsLiveAgentPrincipal(toolCtx.UserID) {
+		if err := h.dropPendingSignIns(ctx, toolCtx); err != nil {
+			return fmt.Errorf("drop pending sign-ins: %w", err)
+		}
+	}
 	return toolCtx.CredentialService.Delete(ctx, toolCtx.AgentName, toolCtx.AgentName, toolCtx.UserID, h.cfg.CredentialKey)
+}
+
+func (h *AuthHandler) dropPendingSignIns(ctx context.Context, toolCtx *tool.Context) error {
+	svc := toolCtx.CredentialService
+	keys, err := svc.List(ctx, toolCtx.AgentName, toolCtx.AgentName, toolCtx.UserID)
+	if err != nil {
+		return err
+	}
+	var errs error
+	for _, key := range keys {
+		if strings.HasPrefix(key, h.cfg.CredentialKey+":") && strings.HasSuffix(key, pendingAuthKeySuffix) {
+			errs = errors.Join(errs, svc.Delete(ctx, toolCtx.AgentName, toolCtx.AgentName, toolCtx.UserID, key))
+		}
+	}
+	return errs
 }
 
 func (h *AuthHandler) ClearCredentialForReauth(ctx context.Context, toolCtx *tool.Context, rejectedAccessToken string) error {
@@ -585,10 +684,18 @@ func (h *AuthHandler) freshTokenAfterRejectedRefresh(ctx context.Context, toolCt
 	if current := h.tokenStoredSince(ctx, toolCtx, stored); current != nil {
 		return current
 	}
-	if !errors.Is(h.clearForReauthAt(ctx, toolCtx, stored), auth.ErrCredentialChanged) {
-		return nil
+	err := h.clearForReauthAt(ctx, toolCtx, stored)
+	if errors.Is(err, auth.ErrCredentialChanged) {
+		return h.tokenStoredSince(ctx, toolCtx, stored)
 	}
-	return h.tokenStoredSince(ctx, toolCtx, stored)
+	if err != nil {
+		h.logger.Warn("could not delete a grant whose refresh token was rejected; it stays stored",
+			"credentialKey", h.cfg.CredentialKey,
+			"taskID", toolCtx.ParentTaskID,
+			"traceID", toolCtx.TraceID,
+			"error", err)
+	}
+	return nil
 }
 
 func (h *AuthHandler) tokenStoredSince(ctx context.Context, toolCtx *tool.Context, stored auth.VersionedCredential) *OAuthToken {
@@ -980,6 +1087,39 @@ func (h *AuthHandler) ensureCred(ctx context.Context, toolCtx *tool.Context) (*A
 	}
 
 	return cred, nil
+}
+
+const scopeDriftLogMessage = "stored grant was signed in without scopes the tool now requests; a new sign-in is required"
+
+func promptUnavailable(toolCtx *tool.Context) bool {
+	return toolCtx.AuthPromptUnavailable || AuthFlowClassifyOnly(toolCtx.UserID, toolCtx.Trigger)
+}
+
+func (h *AuthHandler) logScopeDrift(ctx context.Context, taskLogger *slog.Logger, toolCtx *tool.Context, missing []string) {
+	level := slog.LevelDebug
+	if promptUnavailable(toolCtx) {
+		if _, alreadyWarned := h.scopeDriftWarned.LoadOrStore(newRefreshFailureKey(toolCtx), struct{}{}); !alreadyWarned {
+			level = slog.LevelWarn
+		}
+	}
+	taskLogger.Log(ctx, level, scopeDriftLogMessage,
+		"credentialKey", h.cfg.CredentialKey,
+		"userFP", strutil.PIIFingerprint(toolCtx.UserID),
+		"missingScopes", missing,
+	)
+}
+
+func (h *AuthHandler) configuredScopesNotRequestedAtSignIn(token *OAuthToken) []string {
+	if token.scopesUnrecorded() || h.cfg.Scheme == nil {
+		return nil
+	}
+	var missing []string
+	for _, scope := range h.cfg.Scheme.Scopes {
+		if !slices.Contains(token.RequestedScopes, scope) {
+			missing = append(missing, scope)
+		}
+	}
+	return missing
 }
 
 func (h *AuthHandler) resolveScheme() *OAuthScheme {

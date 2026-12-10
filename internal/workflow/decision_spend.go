@@ -32,6 +32,13 @@ func (e *DAGExecutor) toolNodeSpend(nodeID, topLevelNodeID string) *remotetool.S
 	return agent.RemoteToolSpend(e.nodeSpendAttribution(nodeID, topLevelNodeID))
 }
 
+func (e *DAGExecutor) toolNodeMediaSpend(node *NodeConfig, topLevelNodeID string) *llm.SpendAttribution {
+	attribution := e.nodeSpendAttribution(node.ID, topLevelNodeID)
+	attribution.Surface = string(spend.SurfaceTool)
+	attribution.ToolName = node.ToolName
+	return attribution
+}
+
 func (e *DAGExecutor) nodeSpendAttribution(nodeID, topLevelNodeID string) *llm.SpendAttribution {
 	props := e.execCtx.UserProps
 	origin := e.execCtx.SpendOrigin

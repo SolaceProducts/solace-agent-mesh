@@ -84,7 +84,7 @@ func TestProcessPackage_SchemaOnly(t *testing.T) {
 		`{"tools":{"my_tool":{"description":"from schema","parameters":{"type":"object","properties":{"q":{"type":"string"}}}}}}`)
 
 	p := NewPackageProcessor(dir, captureLogger(new(bytes.Buffer)))
-	tools, errs := p.processPackage(t.Context(), dir, "mypkg")
+	tools, errs, _ := p.processPackage(t.Context(), dir, "mypkg")
 	if len(errs) > 0 {
 		t.Fatalf("unexpected errors: %v", errs)
 	}
@@ -118,7 +118,7 @@ tools:
 `)
 
 	p := NewPackageProcessor(dir, captureLogger(new(bytes.Buffer)))
-	tools, _ := p.processPackage(t.Context(), dir, "mypkg")
+	tools, _, _ := p.processPackage(t.Context(), dir, "mypkg")
 	if len(tools) != 1 {
 		t.Fatalf("expected 1 tool from manifest fallback, got %d", len(tools))
 	}
@@ -201,7 +201,7 @@ tools:
 
 	var buf bytes.Buffer
 	p := NewPackageProcessor(dir, captureLogger(&buf))
-	tools, errs := p.processPackage(t.Context(), dir, "mypkg")
+	tools, errs, _ := p.processPackage(t.Context(), dir, "mypkg")
 	if len(errs) > 0 {
 		t.Fatalf("unexpected errors: %v", errs)
 	}
@@ -240,7 +240,7 @@ tools:
 
 	var buf bytes.Buffer
 	p := NewPackageProcessor(dir, captureLogger(&buf))
-	tools, errs := p.processPackage(t.Context(), dir, "mypkg")
+	tools, errs, _ := p.processPackage(t.Context(), dir, "mypkg")
 	if len(errs) > 0 {
 		t.Fatalf("unexpected errors: %v", errs)
 	}
@@ -285,7 +285,7 @@ tools:
 `)
 
 	p := NewPackageProcessor(toolsDir, captureLogger(new(bytes.Buffer)))
-	tools, errs := p.processPackage(t.Context(), pkgDir, "mypkg")
+	tools, errs, _ := p.processPackage(t.Context(), pkgDir, "mypkg")
 	if len(errs) > 0 {
 		t.Fatalf("unexpected errors: %v", errs)
 	}
@@ -338,7 +338,7 @@ tools:
 `)
 
 	p := NewPackageProcessor(dir, captureLogger(new(bytes.Buffer)))
-	tools, errs := p.processPackage(t.Context(), dir, "mypkg")
+	tools, errs, _ := p.processPackage(t.Context(), dir, "mypkg")
 	if len(errs) > 0 {
 		t.Fatalf("unexpected errors: %v", errs)
 	}
@@ -360,7 +360,7 @@ func TestProcessPackage_SchemaOnlyKeepsSchemaTimeout(t *testing.T) {
 		`{"tools":{"my_tool":{"description":"d","timeout_seconds":45,"parameters":{"type":"object","properties":{}}}}}`)
 
 	p := NewPackageProcessor(dir, captureLogger(new(bytes.Buffer)))
-	tools, errs := p.processPackage(t.Context(), dir, "mypkg")
+	tools, errs, _ := p.processPackage(t.Context(), dir, "mypkg")
 	if len(errs) > 0 || len(tools) != 1 {
 		t.Fatalf("tools=%d errs=%v", len(tools), errs)
 	}
@@ -385,7 +385,7 @@ tools:
 
 	var buf bytes.Buffer
 	p := NewPackageProcessor(dir, captureLogger(&buf))
-	tools, errs := p.processPackage(t.Context(), dir, "mypkg")
+	tools, errs, _ := p.processPackage(t.Context(), dir, "mypkg")
 	if len(errs) > 0 {
 		t.Fatalf("unexpected errors: %v", errs)
 	}
@@ -578,7 +578,7 @@ tools:
 `)
 
 	p := NewPackageProcessor(dir, captureLogger(new(bytes.Buffer)))
-	tools, errs := p.processPackage(t.Context(), dir, "bamboohr_profile_provider")
+	tools, errs, _ := p.processPackage(t.Context(), dir, "bamboohr_profile_provider")
 	if len(errs) > 0 {
 		t.Fatalf("unexpected errors: %v", errs)
 	}
@@ -648,7 +648,7 @@ capabilities:
 `)
 
 	p := NewPackageProcessor(dir, captureLogger(new(bytes.Buffer)))
-	tools, errs := p.processPackage(t.Context(), dir, "bamboohr_profile_provider")
+	tools, errs, _ := p.processPackage(t.Context(), dir, "bamboohr_profile_provider")
 	if len(errs) > 0 {
 		t.Fatalf("unexpected errors: %v", errs)
 	}
@@ -809,7 +809,7 @@ func TestProcessPackage_PythonScriptsDir(t *testing.T) {
 		`{"tools":{"my_tool":{"description":"from scripts dir","parameters":{"type":"object","properties":{"q":{"type":"string"}}}}}}`)
 
 	p := NewPackageProcessor(dir, captureLogger(new(bytes.Buffer)))
-	tools, errs := p.processPackage(t.Context(), dir, "mypkg")
+	tools, errs, _ := p.processPackage(t.Context(), dir, "mypkg")
 	if len(errs) > 0 {
 		t.Fatalf("unexpected errors: %v", errs)
 	}
@@ -922,31 +922,6 @@ func TestProcessAll_CacheMissReprobesInsteadOfDroppingTool(t *testing.T) {
 	}
 }
 
-func TestProcessAll_ExtractFailurePopulatesFailureCache(t *testing.T) {
-	toolsDir := t.TempDir()
-	pkgDir := filepath.Join(toolsDir, "corruptpkg")
-	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(pkgDir, "package.zip"), []byte("not a valid zip"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	var failures []recordedFailure
-	p := NewPackageProcessor(toolsDir, captureLogger(new(bytes.Buffer)))
-	p.SetDiscoveryFailedHook(failureRecorder(&failures))
-
-	if _, _, err := p.ProcessAll(t.Context()); err != nil {
-		t.Fatalf("scan: %v", err)
-	}
-	if len(p.publishedFailures["corruptpkg"]) == 0 {
-		t.Fatal("extraction failure must record a package-level failure so the carve-out re-probes")
-	}
-	if len(failures) != 1 {
-		t.Fatalf("expected 1 discovery-failed emission for the extraction failure, got %d: %+v", len(failures), failures)
-	}
-}
-
 func TestProcessAll_OutstandingFailureForcesReprobe(t *testing.T) {
 	toolsDir := t.TempDir()
 	pkgDir := filepath.Join(toolsDir, "healthypkg")
@@ -983,6 +958,105 @@ func TestProcessAll_OutstandingFailureForcesReprobe(t *testing.T) {
 	}
 	if got := schemaCallCount(t, counter); got != 2 {
 		t.Fatalf("outstanding failure must force a re-probe: expected 2 --schema calls, got %d", got)
+	}
+}
+
+func TestProcessAll_FailingPackageLogsErrorOncePerVersion(t *testing.T) {
+	t.Parallel()
+	const failedMsg = "level=ERROR msg=\"failed to process package\""
+	const fixedSchema = `{"tools":{"bad_tool":{"description":"fixed","parameters":{"type":"object","properties":{}}}}}`
+	tests := []struct {
+		name           string
+		newVersion     bool
+		fixStub        bool
+		removeStub     bool
+		wantErrorLines int
+		wantTool       bool
+	}{
+		{name: "rescans of the same version log once", wantErrorLines: 1},
+		{name: "a new version logs again", newVersion: true, wantErrorLines: 2},
+		{name: "a package fixed without a new version is picked up", fixStub: true, wantErrorLines: 1, wantTool: true},
+		{name: "a new failure stage on the same version logs again", removeStub: true, wantErrorLines: 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			toolsDir := t.TempDir()
+			pkgDir := filepath.Join(toolsDir, "badpkg")
+			stubPath := filepath.Join(pkgDir, "python", "bin", "bad_tool")
+			markerPath := filepath.Join(pkgDir, "package.zip.extracted")
+			if err := os.MkdirAll(filepath.Dir(stubPath), 0o755); err != nil {
+				t.Fatalf("MkdirAll(%s): %v", filepath.Dir(stubPath), err)
+			}
+			writeAlwaysFailingStub(t, stubPath, "boom")
+			if err := os.WriteFile(markerPath, []byte("x"), 0o600); err != nil {
+				t.Fatalf("WriteFile(%s): %v", markerPath, err)
+			}
+			var logged bytes.Buffer
+			p := NewPackageProcessor(toolsDir, captureLogger(&logged))
+
+			if _, _, err := p.ProcessAll(t.Context()); err != nil {
+				t.Fatalf("first ProcessAll of badpkg: %v", err)
+			}
+			if tt.newVersion {
+				if err := os.WriteFile(markerPath, []byte("version two"), 0o600); err != nil {
+					t.Fatalf("WriteFile(%s) for the new version: %v", markerPath, err)
+				}
+			}
+			if tt.fixStub {
+				writeSchemaStub(t, stubPath, fixedSchema)
+			}
+			if tt.removeStub {
+				if err := os.Remove(stubPath); err != nil {
+					t.Fatalf("Remove(%s): %v", stubPath, err)
+				}
+			}
+			var results []PackageResult
+			for i := range 2 {
+				var err error
+				if _, results, err = p.ProcessAll(t.Context()); err != nil {
+					t.Fatalf("ProcessAll rescan %d of badpkg: %v", i, err)
+				}
+			}
+
+			if got := strings.Count(logged.String(), failedMsg); got != tt.wantErrorLines {
+				t.Errorf("ERROR lines = %d, want %d\n%s", got, tt.wantErrorLines, logged.String())
+			}
+			if got := resultsHaveTool(results, "badpkg", "bad_tool"); got != tt.wantTool {
+				t.Errorf("bad_tool discovered = %v, want %v", got, tt.wantTool)
+			}
+			for line := range strings.Lines(logged.String()) {
+				if !strings.Contains(line, failedMsg) {
+					continue
+				}
+				if !strings.Contains(line, "failureStage=") || strings.Contains(line, "boom") {
+					t.Errorf("ERROR line should name the stage and carry no tool output: %s", line)
+				}
+			}
+		})
+	}
+}
+
+func TestPackageFailureStage(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		msg  string
+		want string
+	}{
+		{msg: failZipManifest + ": open /tools/acme/package.zip: no such file", want: "zip_manifest"},
+		{msg: failZipExtract + ": unexpected EOF", want: "zip_extract"},
+		{msg: failSetup + ": exit status 1", want: "setup"},
+		{msg: failNoExecutables, want: "no_candidates"},
+		{msg: failNoPyEntry, want: "no_candidates"},
+		{msg: failReadDir + ": permission denied", want: "read_dir"},
+		{msg: failSchema + " 2 executables but none responded", want: "schema"},
+		{msg: failManifestTool + `"lookup": not found`, want: "manifest_executable"},
+		{msg: "something new", want: "other"},
+	}
+	for _, tt := range tests {
+		if got := packageFailureStage(tt.msg); got != tt.want {
+			t.Errorf("packageFailureStage(%q) = %q, want %q", tt.msg, got, tt.want)
+		}
 	}
 }
 

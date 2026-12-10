@@ -3,14 +3,17 @@
 // Use of this software is governed by the Business Source License (BUSL-1.1)
 // included in the LICENSE file.
 
-import { type ComponentProps, forwardRef, useCallback, useRef, useState } from "react";
+import { type ComponentProps, forwardRef, useCallback, useState } from "react";
 import { FileDown, FileJson, Sparkles, Upload } from "lucide-react";
 
 import { type EvaluationsApi, evaluationsApi } from "@/api/evaluations";
 
+import { useChatContext } from "@/providers/contexts";
+
 import { PageLabel, PageSection } from "@/common/layout";
 
 import { getErrorMessage } from "@/utils/api";
+import { downloadBlob } from "@/utils/download";
 
 import { Button } from "@/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdown-menu";
@@ -114,7 +117,7 @@ export const DatasetFormBody = forwardRef<HTMLInputElement, DatasetFormBodyProps
     const [deleteTarget, setDeleteTarget] = useState<{ example: EvalExample; position: number } | null>(null);
     const [importOpen, setImportOpen] = useState(false);
     const [aiExampleOpen, setAiExampleOpen] = useState(false);
-    const downloadRef = useRef<HTMLAnchorElement>(null);
+    const { addNotification, displayError } = useChatContext();
 
     const {
         examples,
@@ -158,13 +161,13 @@ export const DatasetFormBody = forwardRef<HTMLInputElement, DatasetFormBodyProps
     const refreshAfterMutation = useCallback((silent = false) => Promise.all([fetchExamples(silent), refetchDataset()]), [fetchExamples, refetchDataset]);
 
     const handleExportExamples = async (format: "csv" | "json") => {
-        const blob = await evaluationsApi.exportExamples(datasetId, format);
-        const url = URL.createObjectURL(blob);
-        const a = downloadRef.current ?? document.createElement("a");
-        a.href = url;
-        a.download = `dataset-${datasetId}-examples.${format}`;
-        a.click();
-        URL.revokeObjectURL(url);
+        try {
+            const blob = await evaluationsApi.exportExamples(datasetId, format);
+            downloadBlob(blob, `dataset-${datasetId}-examples.${format}`);
+            addNotification("Examples exported", "success");
+        } catch (error) {
+            displayError({ title: "Failed to Export Examples", error: getErrorMessage(error, "An error occurred while exporting the examples."), errorSource: "api" });
+        }
     };
 
     const actualExampleCount = dataset?.exampleCount ?? 0;
@@ -440,8 +443,6 @@ export const DatasetFormBody = forwardRef<HTMLInputElement, DatasetFormBodyProps
                 onCancel={() => setDeleteTarget(null)}
                 onConfirm={() => void handleDeleteExample()}
             />
-
-            <a ref={downloadRef} style={{ display: "none" }} />
         </>
     );
 });

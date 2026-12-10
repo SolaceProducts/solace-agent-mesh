@@ -43,7 +43,7 @@ describe("FreeCreditsNavItem", () => {
     test("shows nothing when the default models are not on the free model", () => {
         vi.mocked(useFreeCreditsSummary).mockReturnValue(null);
         renderNavItem();
-        expect(screen.queryByText(/free credits/i)).not.toBeInTheDocument();
+        expect(screen.queryByText(/free (trial )?credits/i)).not.toBeInTheDocument();
     });
 
     test("shows the share of free credits used in one line and opens Models", async () => {

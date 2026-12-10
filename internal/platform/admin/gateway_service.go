@@ -31,6 +31,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/whatsapp"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/features"
 	platpkg "github.com/SolaceProducts/solace-agent-mesh/internal/platform"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/runas"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 )
 
@@ -60,6 +61,11 @@ type GatewayService struct {
 	inboundTestFn   func(ctx context.Context, values map[string]any) (*TestConnectionResponse, error)
 	outboundTestFn  func(ctx context.Context, values map[string]any) (*TestConnectionResponse, error)
 	bindings        *store.EntrypointIdentityBindingsRepo
+	runAs           *runas.Authority
+}
+
+func (s *GatewayService) SetRunAsAuthority(a *runas.Authority) {
+	s.runAs = a
 }
 
 func (s *GatewayService) SetIdentityBindings(bindings *store.EntrypointIdentityBindingsRepo) {
@@ -118,10 +124,7 @@ func prepareGatewayCreate(req CreateGatewayRequest, reg *features.Registry, logg
 		}
 	}
 
-	knownTypes := validGatewayTypes(getAllGatewaySchemas())
-	knownTypes["httpsse"] = true
-	knownTypes["http"] = true
-	if !knownTypes[req.Type] {
+	if !creatableGatewayTypes()[req.Type] {
 		return req, &ValidationError{Message: fmt.Sprintf("unknown entrypoint type %q", req.Type), Field: fieldEntrypointType}
 	}
 
@@ -161,11 +164,15 @@ func prepareGatewayCreate(req CreateGatewayRequest, reg *features.Registry, logg
 	return req, nil
 }
 
-func (s *GatewayService) Create(ctx context.Context, req CreateGatewayRequest, userID string) (*GatewayResponse, error) {
+func (s *GatewayService) Create(ctx context.Context, req CreateGatewayRequest, caller runas.Caller) (*GatewayResponse, error) {
 	req, err := prepareGatewayCreate(req, s.featureRegistry, s.logger)
 	if err != nil {
 		return nil, err
 	}
+	if err := s.authorizePreparedCreateRunAs(ctx, req, caller); err != nil {
+		return nil, err
+	}
+	userID := caller.UserID
 
 	var valuesStr *string
 	if req.Values != nil {
@@ -297,7 +304,7 @@ func (s *GatewayService) ListPaginated(ctx context.Context, pageNumber, pageSize
 	}, nil
 }
 
-func (s *GatewayService) Update(ctx context.Context, id string, req UpdateGatewayRequest, userID string) (*GatewayResponse, error) {
+func (s *GatewayService) Update(ctx context.Context, id string, req UpdateGatewayRequest, caller runas.Caller) (*GatewayResponse, error) {
 	existing, err := s.gatewayRepo.GetByID(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf(errGetGatewayWrap, err)
@@ -335,13 +342,17 @@ func (s *GatewayService) Update(ctx context.Context, id string, req UpdateGatewa
 		}
 	}
 	if req.Values != nil {
+		accountsBefore := storedRunAsAccounts(existing)
 		valuesJSON, valuesErr := s.resolveUpdatedValues(ctx, existing, req.Values)
 		if valuesErr != nil {
 			return nil, onField(valuesErr, fieldValues)
 		}
 		existing.Values = &valuesJSON
+		if err := s.authorizeUpdateRunAs(ctx, caller, existing.ID, accountsBefore, existing.Type, storedRunAsValues(existing)); err != nil {
+			return nil, err
+		}
 	}
-	existing.UpdatedBy = userID
+	existing.UpdatedBy = caller.UserID
 
 	if updateErr := s.gatewayRepo.Update(ctx, existing); updateErr != nil {
 		if dbutil.IsUniqueViolation(updateErr) {
@@ -688,10 +699,22 @@ func runAsChannelFields(useUserOrder float64) map[string]any {
 			"required": false,
 			"secret":   false,
 			"order":    useUserOrder,
+			"section":  platpkg.EntrypointAccessSection,
 			"hint":     "When enabled, multi-party channel messages keep the sending user's identity instead of the run-as service account.",
+		},
+		"run_as": map[string]any{
+			"label":    "Run As Service Account",
+			"type":     "system_user_select",
+			"required": false,
+			"secret":   false,
+			"order":    useUserOrder + runAsAfterUseUserOrder,
+			"section":  platpkg.EntrypointAccessSection,
+			"hint":     "Agent Mesh service account this entrypoint runs as. Used for messages in channels and group chats; one-to-one messages always run as the sender.",
 		},
 	}
 }
+
+const runAsAfterUseUserOrder = 0.05
 
 func getAllGatewaySchemas() []GatewaySchemaResponse {
 	schemas := []GatewaySchemaResponse{

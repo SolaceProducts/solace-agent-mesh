@@ -16,6 +16,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/httputil"
 	platstore "github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/pricing"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/spend"
 )
 
 const (
@@ -63,6 +64,7 @@ type ledgerRow struct {
 	WorkflowNodeID    *string `db:"workflow_node_id"`
 	ParentTaskID      *string `db:"parent_task_id"`
 	SessionID         *string `db:"session_id"`
+	OutputAudioTokens *int64  `db:"output_audio_tokens"`
 }
 
 func (r ledgerRow) tokens() buckets {
@@ -75,7 +77,7 @@ const ledgerSelect = `SELECT l.user_id, l.user_sub, l.agent_id, l.agent_name, l.
 	l.uncached_input_tokens, l.output_tokens, l.cache_read_tokens, l.cache_write_tokens,
 	l.uncached_input_cost, l.output_cost, l.cache_read_cost, l.cache_write_cost, l.total_cost,
 	CAST(d.id AS TEXT) AS details_id, d.model_key, d.sent_model_name, d.resolved_model_name, d.resolved_model_provider,
-	d.tool_name, d.workflow_node_id, d.parent_task_id, d.session_id
+	d.tool_name, d.workflow_node_id, d.parent_task_id, d.session_id, d.output_audio_tokens
 	FROM token_spend_ledger l LEFT JOIN token_spend_ledger_details d ON d.id = l.id`
 
 const providerModelName = "provider-ledger-model"
@@ -147,6 +149,9 @@ type ledgerCall struct {
 	triggerKind, triggerID string
 	channel                string
 	delegated              bool
+	surface                spend.Surface
+	tool                   string
+	onToolModel            bool
 	tokens                 buckets
 	costs                  buckets
 }
@@ -213,6 +218,7 @@ func runLedgeredScenario(t *testing.T, scenarioPath string, sender ledgerSender,
 		t.Fatalf("run: %v", err)
 	}
 	h.AssertEvents(t, collected, scenario.ExpectedGatewayOutput)
+	h.AssertArtifactState(t, scenario.ExpectedGatewayOutput)
 	traces := h.gateway.(*TestGateway).TraceIDs()
 	if len(traces) != 1 {
 		t.Fatalf("gateway minted %d traces, want the run's one", len(traces))
@@ -238,20 +244,38 @@ func wantOrigin(sender ledgerSender, delegated bool) (userID, userSub, entrypoin
 
 func runLedgered(t *testing.T, scenarioPath string, sender ledgerSender, calls map[int64]ledgerCall) (rows []ledgerRow, gatewayTask string) {
 	t.Helper()
-	return runLedgeredAfter(t, scenarioPath, sender, calls, nil)
+	return runLedgeredWith(t, scenarioPath, sender, calls, ledgerRunOptions{})
 }
 
 func runLedgeredAfter(t *testing.T, scenarioPath string, sender ledgerSender, calls map[int64]ledgerCall,
 	beforeRun func(t *testing.T, db *platstore.DB, model platstore.ModelConfiguration)) (rows []ledgerRow, gatewayTask string) {
+	t.Helper()
+	return runLedgeredWith(t, scenarioPath, sender, calls, ledgerRunOptions{beforeRun: beforeRun})
+}
+
+type ledgerRunOptions struct {
+	beforeRun              func(t *testing.T, db *platstore.DB, model platstore.ModelConfiguration)
+	toolModel              *platstore.ModelConfiguration
+	toolPrice              pricing.ModelPrice
+	toolModelOnImageServer bool
+}
+
+func runLedgeredWith(t *testing.T, scenarioPath string, sender ledgerSender, calls map[int64]ledgerCall, opts ledgerRunOptions) (rows []ledgerRow, gatewayTask string) {
 	t.Helper()
 	db := platstore.TestDB(t)
 	model := seedPricedModel(t, db, "priced-model")
 	ledger := &SpendLedger{
 		DB: db, ModelAlias: model.Alias, ModelName: model.ModelName, ModelConfigID: model.ID, FlushInterval: governorFlushInterval,
 	}
+	var toolModel platstore.ModelConfiguration
+	if opts.toolModel != nil {
+		toolModel = createPricedModel(t, db, *opts.toolModel, opts.toolPrice)
+		ledger.ToolModel = &toolModel
+		ledger.ToolModelOnImageServer = opts.toolModelOnImageServer
+	}
 	var hook func()
-	if beforeRun != nil {
-		hook = func() { beforeRun(t, db, model) }
+	if opts.beforeRun != nil {
+		hook = func() { opts.beforeRun(t, db, model) }
 	}
 	traceID, gatewayTask := runLedgeredScenario(t, scenarioPath, sender, ledger, hook)
 	rows = waitForLedgerRows(t, db, len(calls))
@@ -274,7 +298,7 @@ func runLedgeredAfter(t *testing.T, scenarioPath string, sender ledgerSender, ca
 		wantUserID, wantUserSub, wantEntrypointID, wantEntrypointName := wantOrigin(sender, want.delegated)
 		if !pairIs(row.UserID, row.UserSub, wantUserID, wantUserSub) ||
 			!pairIs(row.EntrypointID, row.EntrypointName, wantEntrypointID, wantEntrypointName) ||
-			row.Surface != "agent" || !byName(row.AgentID, row.AgentName, want.agent) ||
+			row.Surface != string(cmp.Or(want.surface, spend.SurfaceAgent)) || !byName(row.AgentID, row.AgentName, want.agent) ||
 			!ptrEquals(row.RootKind, want.rootKind) || !byName(row.RootID, row.RootName, want.root) ||
 			!ptrEquals(row.TriggerKind, want.triggerKind) || !ptrEquals(row.TriggerID, want.triggerID) ||
 			!byName(row.WorkflowID, row.WorkflowName, want.workflow) {
@@ -283,14 +307,18 @@ func runLedgeredAfter(t *testing.T, scenarioPath string, sender ledgerSender, ca
 				deref(row.RootKind), deref(row.RootID), deref(row.RootName), deref(row.TriggerKind), deref(row.TriggerID),
 				deref(row.WorkflowID), deref(row.WorkflowName), deref(row.EntrypointID), deref(row.EntrypointName))
 		}
-		if !ptrEquals(row.ModelConfigID, model.ID) || row.ModelName != nil {
+		callModel := model
+		if want.onToolModel {
+			callModel = toolModel
+		}
+		if !ptrEquals(row.ModelConfigID, callModel.ID) || row.ModelName != nil {
 			t.Errorf("row of the %d-token call model = %s/%s, want configuration %s and no fallback name",
-				row.OutputTokens, deref(row.ModelConfigID), deref(row.ModelName), model.ID)
+				row.OutputTokens, deref(row.ModelConfigID), deref(row.ModelName), callModel.ID)
 		}
 		if !ptrEquals(row.TraceID, traceID) {
 			t.Errorf("row of the %d-token call trace = %s, want the gateway's trace %s", row.OutputTokens, deref(row.TraceID), traceID)
 		}
-		assertLedgerDetails(t, row, want, model, deref(rows[0].SessionID))
+		assertLedgerDetails(t, row, want, callModel, deref(rows[0].SessionID))
 		gotTokens := row.tokens()
 		if gotTokens != want.tokens {
 			t.Errorf("row of the %d-token call counts %+v tokens, want %+v", row.OutputTokens, gotTokens, want.tokens)
@@ -371,9 +399,9 @@ func assertLedgerDetails(t *testing.T, row ledgerRow, want ledgerCall, model pla
 			row.OutputTokens, deref(row.ModelKey), deref(row.SentModelName), deref(row.ResolvedModelName), deref(row.ResolvedProvider),
 			model.Alias, model.Provider+"/"+model.ModelName, model.ModelName, model.Provider)
 	}
-	if !ptrEquals(row.ToolName, "") || !ptrEquals(row.WorkflowNodeID, want.node) {
-		t.Errorf("row of the %d-token call details tool=%s node=%s, want no tool and node %q",
-			row.OutputTokens, deref(row.ToolName), deref(row.WorkflowNodeID), want.node)
+	if !ptrEquals(row.ToolName, want.tool) || !ptrEquals(row.WorkflowNodeID, want.node) {
+		t.Errorf("row of the %d-token call details tool=%s node=%s, want tool %q and node %q",
+			row.OutputTokens, deref(row.ToolName), deref(row.WorkflowNodeID), want.tool, want.node)
 	}
 	if (row.ParentTaskID != nil) != want.delegated {
 		t.Errorf("row of the %d-token call parent task = %s, want one only when delegated (%t)", row.OutputTokens, deref(row.ParentTaskID), want.delegated)

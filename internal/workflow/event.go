@@ -107,6 +107,13 @@ type EventRetryDue struct {
 func (*EventRetryDue) isWorkflowEvent() {
 }
 
+type EventLoopDelayElapsed struct {
+	NodeID string
+}
+
+func (*EventLoopDelayElapsed) isWorkflowEvent() {
+}
+
 type EventNodeTimeout struct {
 	NodeID     string
 	SubTaskID  string
@@ -135,4 +142,14 @@ func (*EventCancel) isWorkflowEvent() {
 type EventInstanceStopping struct{}
 
 func (*EventInstanceStopping) isWorkflowEvent() {
+}
+
+type EventDefinitionChanged struct{}
+
+func (*EventDefinitionChanged) isWorkflowEvent() {
+}
+
+type EventUndeployed struct{}
+
+func (*EventUndeployed) isWorkflowEvent() {
 }

@@ -17,16 +17,17 @@ type LinkAgentWakeRequest struct {
 }
 
 type CreateLinkAgentRequest struct {
-	Name             string                `json:"name"`
-	Description      string                `json:"description,omitempty"`
-	EntrypointID     string                `json:"entrypointId"`
-	TokenSHA256      string                `json:"tokenSha256,omitempty"`
-	Enabled          *bool                 `json:"enabled,omitempty"`
-	Owner            string                `json:"owner,omitempty"`
-	Team             string                `json:"team,omitempty"`
-	Peers            []string              `json:"peers,omitempty"`
-	ShareUserProfile bool                  `json:"shareUserProfile,omitempty"`
-	Wake             *LinkAgentWakeRequest `json:"wake,omitempty"`
+	Name              string                `json:"name"`
+	Description       string                `json:"description,omitempty"`
+	EntrypointID      string                `json:"entrypointId"`
+	TokenSHA256       string                `json:"tokenSha256,omitempty"`
+	Enabled           *bool                 `json:"enabled,omitempty"`
+	Owner             string                `json:"owner,omitempty"`
+	Team              string                `json:"team,omitempty"`
+	Peers             []string              `json:"peers,omitempty"`
+	ShareUserProfile  bool                  `json:"shareUserProfile,omitempty"`
+	Wake              *LinkAgentWakeRequest `json:"wake,omitempty"`
+	AllowedToolScopes []string              `json:"allowedToolScopes,omitempty"`
 }
 
 type UpdateLinkAgentRequest CreateLinkAgentRequest
@@ -59,41 +60,43 @@ type DeployedLinkAgentWake struct {
 }
 
 type DeployedLinkAgentInfo struct {
-	Name             string                 `json:"name"`
-	Description      string                 `json:"description,omitempty"`
-	EntrypointID     string                 `json:"entrypointId"`
-	TokenPrefix      string                 `json:"tokenPrefix"`
-	Enabled          bool                   `json:"enabled"`
-	Owner            string                 `json:"owner,omitempty"`
-	Team             string                 `json:"team,omitempty"`
-	Peers            []string               `json:"peers"`
-	ShareUserProfile bool                   `json:"shareUserProfile"`
-	Wake             *DeployedLinkAgentWake `json:"wake"`
-	DeployedAt       Timestamp              `json:"deployedAt"`
-	DeployedBy       string                 `json:"deployedBy"`
+	Name              string                 `json:"name"`
+	Description       string                 `json:"description,omitempty"`
+	EntrypointID      string                 `json:"entrypointId"`
+	TokenPrefix       string                 `json:"tokenPrefix"`
+	Enabled           bool                   `json:"enabled"`
+	Owner             string                 `json:"owner,omitempty"`
+	Team              string                 `json:"team,omitempty"`
+	Peers             []string               `json:"peers"`
+	ShareUserProfile  bool                   `json:"shareUserProfile"`
+	Wake              *DeployedLinkAgentWake `json:"wake"`
+	AllowedToolScopes []string               `json:"allowedToolScopes"`
+	DeployedAt        Timestamp              `json:"deployedAt"`
+	DeployedBy        string                 `json:"deployedBy"`
 }
 
 type LinkAgentResponse struct {
-	ID               string                 `json:"id"`
-	Name             string                 `json:"name"`
-	InstanceName     string                 `json:"instanceName"`
-	Description      string                 `json:"description"`
-	EntrypointID     string                 `json:"entrypointId"`
-	ConnectURL       string                 `json:"connectUrl,omitempty"`
-	ConnectPath      string                 `json:"connectPath"`
-	TokenPrefix      string                 `json:"tokenPrefix"`
-	Enabled          bool                   `json:"enabled"`
-	Owner            string                 `json:"owner"`
-	Team             string                 `json:"team"`
-	Peers            []string               `json:"peers"`
-	ShareUserProfile bool                   `json:"shareUserProfile"`
-	Wake             *LinkAgentWakeResponse `json:"wake"`
-	DeploymentStatus string                 `json:"deploymentStatus"`
-	SyncStatus       *string                `json:"syncStatus"`
-	RuntimeStatus    RuntimeStatus          `json:"runtimeStatus"`
-	Deployed         *DeployedLinkAgentInfo `json:"deployed"`
-	CreatedBy        string                 `json:"createdBy"`
-	UpdatedBy        string                 `json:"updatedBy"`
-	CreatedTime      Timestamp              `json:"createdAt"`
-	UpdatedTime      Timestamp              `json:"updatedAt"`
+	ID                string                 `json:"id"`
+	Name              string                 `json:"name"`
+	InstanceName      string                 `json:"instanceName"`
+	Description       string                 `json:"description"`
+	EntrypointID      string                 `json:"entrypointId"`
+	ConnectURL        string                 `json:"connectUrl,omitempty"`
+	ConnectPath       string                 `json:"connectPath"`
+	TokenPrefix       string                 `json:"tokenPrefix"`
+	Enabled           bool                   `json:"enabled"`
+	Owner             string                 `json:"owner"`
+	Team              string                 `json:"team"`
+	Peers             []string               `json:"peers"`
+	ShareUserProfile  bool                   `json:"shareUserProfile"`
+	Wake              *LinkAgentWakeResponse `json:"wake"`
+	AllowedToolScopes []string               `json:"allowedToolScopes"`
+	DeploymentStatus  string                 `json:"deploymentStatus"`
+	SyncStatus        *string                `json:"syncStatus"`
+	RuntimeStatus     RuntimeStatus          `json:"runtimeStatus"`
+	Deployed          *DeployedLinkAgentInfo `json:"deployed"`
+	CreatedBy         string                 `json:"createdBy"`
+	UpdatedBy         string                 `json:"updatedBy"`
+	CreatedTime       Timestamp              `json:"createdAt"`
+	UpdatedTime       Timestamp              `json:"updatedAt"`
 }

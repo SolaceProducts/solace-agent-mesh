@@ -31,6 +31,7 @@ func (b *blockingBroker) PublishGuaranteed(_ context.Context, _ string, _ *broke
 }
 
 func TestPausedStore_ConcurrentReleaseIsRaceFree(t *testing.T) {
+	t.Parallel()
 	e, _ := newLivePauseExecutor(t)
 	w := e.instance
 
@@ -63,6 +64,7 @@ func TestPausedStore_ConcurrentReleaseIsRaceFree(t *testing.T) {
 }
 
 func TestResumePausedNode_AfterReleaseWarnsInsteadOfCrashing(t *testing.T) {
+	t.Parallel()
 	e, _ := newLivePauseExecutor(t)
 	w := e.instance
 	requestID := pauseAndGetRequestID(t, e, map[string]any{"url": "https://example.test"})
@@ -79,6 +81,7 @@ func TestResumePausedNode_AfterReleaseWarnsInsteadOfCrashing(t *testing.T) {
 }
 
 func TestPauseWorkflowNode_CleanupUsesTheSnapshotItStoredWith(t *testing.T) {
+	t.Parallel()
 	e, _ := newLivePauseExecutor(t)
 	w := e.instance
 

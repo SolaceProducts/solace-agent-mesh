@@ -553,7 +553,7 @@ func TestValidateToolsetBindingValues_AuthValidatedWhenNoSchemaDeclared(t *testi
 		"auth": map[string]any{
 			"credential": map[string]any{"surprise": "shouldNotLeak"},
 		},
-	}, f.repo)
+	}, f.repo, nil)
 	var verr *ValidationError
 	if !errors.As(err, &verr) {
 		t.Fatalf("expected ValidationError even with no declared schema, got %T: %v", err, err)
@@ -568,7 +568,7 @@ func TestValidateToolsetBindingValues_AuthValidatedWhenNoSchemaDeclared(t *testi
 			"client_secret": "real-secret",
 		}},
 		"unknown_field": "tolerated when no schema declared",
-	}, f.repo); err != nil {
+	}, f.repo, nil); err != nil {
 		t.Errorf("legal auth + no-schema overlay should pass, got %v", err)
 	}
 }

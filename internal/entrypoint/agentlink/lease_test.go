@@ -50,6 +50,7 @@ func TestTheStopLeaseIsReadAtStartAndAppliedOnlyWhenSigned(t *testing.T) {
 }
 
 func TestAStopTheBrokerLostIsAppliedByTheNextSweep(t *testing.T) {
+	t.Parallel()
 	stoppedLease := make(chan struct{})
 	r, _ := newRigWithLease(t, func(int32) any {
 		select {
@@ -92,6 +93,7 @@ func TestASignedRunningLeaseReleasesAStoppedAgentAndAnUnsignedOneDoesNot(t *test
 }
 
 func TestALeaseReadInFlightWhenAReleaseArrivesIsDiscardedAndReadAgain(t *testing.T) {
+	t.Parallel()
 	inFlight, answer := make(chan struct{}), make(chan struct{})
 	r, reads := newRigWithLease(t, func(read int32) any {
 		switch read {

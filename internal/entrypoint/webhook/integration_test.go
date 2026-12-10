@@ -28,6 +28,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact/memory"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/observability"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/rbac"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/runtime"
 )
@@ -85,7 +86,7 @@ func newWebhookRigWithAppConfig(t *testing.T, adapterCfg, extraAppConfig map[str
 		inner = memory.New()
 	}
 	artSvc := &artifact.ScopedService{Inner: inner, Scope: "namespace", Namespace: "local-dev"}
-	rt := runtime.NewRuntime(brk, nil, runtime.WithArtifacts(artSvc))
+	rt := runtime.NewRuntime(observability.NewInstrumentedBroker(brk), nil, runtime.WithArtifacts(artSvc))
 	core.SetServices(rt.Services())
 
 	if err := core.Init(t.Context(), nil); err != nil {

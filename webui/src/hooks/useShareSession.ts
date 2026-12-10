@@ -7,6 +7,12 @@ import { useCallback, useEffect, useState } from "react";
 
 import type { Session } from "@/types";
 
+const OPEN_SHARE_SESSION_DIALOG = "open-share-session-dialog";
+
+export function openShareSessionDialog(session: Session): void {
+    globalThis.dispatchEvent(new CustomEvent(OPEN_SHARE_SESSION_DIALOG, { detail: { session } }));
+}
+
 export interface UseShareSessionReturn {
     isShareDialogOpen: boolean;
     sessionToShare: Session | null;
@@ -24,9 +30,9 @@ export function useShareSession(): UseShareSessionReturn {
     }, []);
 
     useEffect(() => {
-        globalThis.addEventListener("open-share-session-dialog", handleOpenShareDialog as EventListener);
+        globalThis.addEventListener(OPEN_SHARE_SESSION_DIALOG, handleOpenShareDialog as EventListener);
         return () => {
-            globalThis.removeEventListener("open-share-session-dialog", handleOpenShareDialog as EventListener);
+            globalThis.removeEventListener(OPEN_SHARE_SESSION_DIALOG, handleOpenShareDialog as EventListener);
         };
     }, [handleOpenShareDialog]);
 

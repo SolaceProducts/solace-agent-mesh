@@ -72,6 +72,12 @@ func (r *PromptRepo) ListByGroup(ctx context.Context, groupID string) ([]*Prompt
 		 FROM prompts WHERE group_id = ? ORDER BY created_at DESC`, groupID)
 }
 
+func (r *PromptRepo) ListByGroupPage(ctx context.Context, groupID string, limit, offset int) ([]*Prompt, int, error) {
+	return listPageWithDerivedTotal[Prompt](ctx, r.db,
+		`id, prompt_text, group_id, user_id, version, name, description, category, command, created_at, updated_at`,
+		"prompts", "WHERE group_id = ?", "version DESC, id DESC", []any{groupID}, limit, offset, "PromptRepo.ListByGroupPage")
+}
+
 func (r *PromptRepo) Update(ctx context.Context, p *Prompt) error {
 	p.UpdatedAt = time.Now().UnixMilli()
 	_, err := r.db.ExecContext(ctx,

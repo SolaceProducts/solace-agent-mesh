@@ -7,7 +7,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useQueryClient } from "@tanstack/react-query";
 
 import { artifactKeys } from "@/api/artifacts";
-import { getSharedArtifactContent } from "@/api/share";
+import { getSharedArtifactContent, sharedArtifactPath } from "@/api/share";
 
 import { BuilderProvider } from "@/providers/BuilderProvider";
 import { ChatMessageDataProvider } from "@/providers/ChatMessageDataProvider";
@@ -21,13 +21,25 @@ interface SharedChatProviderProps {
     ragData?: RAGSearchResult[];
     sessionId?: string;
     shareId: string;
+    previewInviteeId?: string | null;
     onOpenSidePanelTab?: (tab: string) => void;
     onSetTaskIdInSidePanel?: (taskId: string | null) => void;
     onSwitchSession?: (sessionId: string) => void;
     onNewSession?: () => void;
 }
 
-export function SharedChatProvider({ children, artifacts: initialArtifacts, ragData = [], sessionId = "", shareId, onOpenSidePanelTab, onSetTaskIdInSidePanel, onSwitchSession, onNewSession }: SharedChatProviderProps) {
+export function SharedChatProvider({
+    children,
+    artifacts: initialArtifacts,
+    ragData = [],
+    sessionId = "",
+    shareId,
+    previewInviteeId = null,
+    onOpenSidePanelTab,
+    onSetTaskIdInSidePanel,
+    onSwitchSession,
+    onNewSession,
+}: Readonly<SharedChatProviderProps>) {
     const queryClient = useQueryClient();
     const downloadAttemptedRef = useRef<Set<string>>(new Set());
     const [previewArtifact, setPreviewArtifact] = useState<ArtifactInfo | null>(null);
@@ -63,13 +75,7 @@ export function SharedChatProvider({ children, artifacts: initialArtifacts, ragD
         [onSetTaskIdInSidePanel]
     );
 
-    const getShareArtifactUrl = useCallback(
-        (filename: string): string => {
-            const encodedFilename = encodeURIComponent(filename);
-            return `/api/v1/share/${shareId}/artifacts/${encodedFilename}`;
-        },
-        [shareId]
-    );
+    const getShareArtifactUrl = useCallback((filename: string): string => sharedArtifactPath(shareId, filename, previewInviteeId), [shareId, previewInviteeId]);
 
     const openArtifactForPreview = useCallback(
         async (artifactFilename: string): Promise<FileAttachment | null> => {
@@ -79,7 +85,7 @@ export function SharedChatProvider({ children, artifacts: initialArtifacts, ragD
             if (!artifact) return null;
 
             try {
-                const content = await getSharedArtifactContent(shareId, artifactFilename);
+                const content = await getSharedArtifactContent(shareId, artifactFilename, previewInviteeId);
                 const fileAttachment: FileAttachment = {
                     name: artifact.filename,
                     mimeType: artifact.mimeType,
@@ -106,7 +112,7 @@ export function SharedChatProvider({ children, artifacts: initialArtifacts, ragD
                 return null;
             }
         },
-        [shareId, getArtifacts, getShareArtifactUrl]
+        [shareId, previewInviteeId, getArtifacts, getShareArtifactUrl]
     );
 
     const navigateArtifactVersion = useCallback(async (_artifactFilename: string, _targetVersion: number): Promise<FileAttachment | null> => {
@@ -128,7 +134,7 @@ export function SharedChatProvider({ children, artifacts: initialArtifacts, ragD
             downloadAttemptedRef.current.add(filename);
 
             try {
-                const content = await getSharedArtifactContent(shareId, filename);
+                const content = await getSharedArtifactContent(shareId, filename, previewInviteeId);
 
                 updateArtifacts(prev => prev.map(a => (a.filename === filename ? { ...a, needsEmbedResolution: false } : a)));
 
@@ -147,7 +153,7 @@ export function SharedChatProvider({ children, artifacts: initialArtifacts, ragD
                 return null;
             }
         },
-        [shareId, getArtifacts, getShareArtifactUrl, updateArtifacts]
+        [shareId, previewInviteeId, getArtifacts, getShareArtifactUrl, updateArtifacts]
     );
 
     const contextValue: ChatContextValue = useMemo(

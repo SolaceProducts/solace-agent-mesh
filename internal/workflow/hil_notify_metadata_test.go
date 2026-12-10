@@ -8,6 +8,7 @@ package workflow
 import "testing"
 
 func TestHILNotifyMetadata(t *testing.T) {
+	t.Parallel()
 	md := hilNotifyMetadata("trace-1", "web-session-1")
 	if md["trace_id"] != "trace-1" || md["session_id"] != "web-session-1" {
 		t.Errorf("metadata = %v, want trace_id trace-1 and session_id web-session-1", md)

@@ -28,9 +28,7 @@ const (
 	stagedNewDir    = "new"
 	stagedOldDir    = "old"
 
-	swapRetryBase        = 2 * time.Second
-	swapRetryMax         = 5 * time.Minute
-	swapRetryMaxAttempts = 8
+	skillLoadReportEvery = 5 * time.Minute
 )
 
 var (
@@ -43,10 +41,12 @@ func skillDirNotUpdated(err error) error {
 }
 
 type swapRetry struct {
+	version        bundleVersion
 	archiveModTime time.Time
 	archiveSize    int64
 	attempts       int
 	notBefore      time.Time
+	loadFailure    string
 }
 
 type SkillProcessor struct {
@@ -55,8 +55,86 @@ type SkillProcessor struct {
 	now       func() time.Time
 	swap      func(skillDir, incoming, replaced string) error
 
-	mu      sync.Mutex
-	retries map[string]swapRetry
+	loadable      func(skill string) bool
+	listedVersion func(skill string) bundleVersion
+	fetchPending  func(skill string) bool
+	onLoadFailed  LoadFailedFunc
+
+	mu            sync.Mutex
+	retries       map[string]swapRetry
+	reported      map[string]time.Time
+	markerVersion map[string]bundleVersion
+	notListed     map[string]notListedZip
+}
+
+type notListedZip struct {
+	modTime time.Time
+	size    int64
+	listed  bundleVersion
+}
+
+func (p *SkillProcessor) SetLoadable(fn func(skill string) bool) {
+	p.loadable = fn
+}
+
+func (p *SkillProcessor) SetLoadFailedHook(fn LoadFailedFunc) {
+	p.onLoadFailed = fn
+}
+
+func (p *SkillProcessor) SetListedVersion(fn func(skill string) bundleVersion) {
+	p.listedVersion = fn
+}
+
+func (p *SkillProcessor) SetFetchPending(fn func(skill string) bool) {
+	p.fetchPending = fn
+}
+
+func (p *SkillProcessor) listed(skill string) bundleVersion {
+	if p.listedVersion == nil {
+		return bundleVersion{}
+	}
+	return p.listedVersion(skill)
+}
+
+func (p *SkillProcessor) reportLoadFailed(skill string, version bundleVersion, reason string) {
+	if p.onLoadFailed == nil {
+		return
+	}
+	p.mu.Lock()
+	last, reportedBefore := p.reported[skill]
+	due := !reportedBefore || p.now().Sub(last) >= skillLoadReportEvery
+	if due {
+		p.reported[skill] = p.now()
+	}
+	p.mu.Unlock()
+	if due {
+		p.onLoadFailed(skill, version, reason)
+	}
+}
+
+func (p *SkillProcessor) failedMarkerVersion(skill string) (bundleVersion, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	version, ok := p.markerVersion[skill]
+	return version, ok
+}
+
+func (p *SkillProcessor) setMarkerVersion(skill string, version bundleVersion) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.markerVersion[skill] = version
+}
+
+func (p *SkillProcessor) clearMarkerVersion(skill string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.markerVersion, skill)
+}
+
+func (p *SkillProcessor) forgetLoadReport(skill string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.reported, skill)
 }
 
 func NewSkillProcessor(skillsDir string, logger *slog.Logger) *SkillProcessor {
@@ -66,27 +144,47 @@ func NewSkillProcessor(skillsDir string, logger *slog.Logger) *SkillProcessor {
 		now:       time.Now,
 		swap:      replaceSkillContents,
 		retries:   make(map[string]swapRetry),
+		reported:  make(map[string]time.Time),
+
+		markerVersion: make(map[string]bundleVersion),
+		notListed:     make(map[string]notListedZip),
 	}
 }
 
-func (p *SkillProcessor) waitingToRetry(skill string, archive os.FileInfo) bool {
+func (r swapRetry) sameTry(archive os.FileInfo, version bundleVersion) bool {
+	return r.version == version && r.archiveModTime.Equal(archive.ModTime()) && r.archiveSize == archive.Size()
+}
+
+func (p *SkillProcessor) waitingToRetry(skill string, archive os.FileInfo, version bundleVersion) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	r, ok := p.retries[skill]
-	return ok && r.archiveModTime.Equal(archive.ModTime()) && r.archiveSize == archive.Size() &&
-		p.now().Before(r.notBefore)
+	return ok && r.sameTry(archive, version) &&
+		(r.attempts >= packageLoadAttempts || p.now().Before(r.notBefore))
 }
 
-func (p *SkillProcessor) recordSwapFailure(skill string, archive os.FileInfo) {
+func (p *SkillProcessor) loadAttemptsUsedUp(skill string, archive os.FileInfo, version bundleVersion) (reason string, usedUp bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	r, ok := p.retries[skill]
+	if !ok || !r.sameTry(archive, version) {
+		return "", false
+	}
+	return r.loadFailure, r.attempts >= packageLoadAttempts && r.loadFailure != ""
+}
+
+func (p *SkillProcessor) recordSwapFailure(skill string, archive os.FileInfo, version bundleVersion, loadFailure string) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	r := p.retries[skill]
-	if !r.archiveModTime.Equal(archive.ModTime()) || r.archiveSize != archive.Size() {
-		r = swapRetry{archiveModTime: archive.ModTime(), archiveSize: archive.Size()}
+	if !r.sameTry(archive, version) {
+		r = swapRetry{version: version, archiveModTime: archive.ModTime(), archiveSize: archive.Size()}
 	}
-	r.notBefore = p.now().Add(min(swapRetryBase<<r.attempts, swapRetryMax))
-	r.attempts = min(r.attempts+1, swapRetryMaxAttempts)
+	r.notBefore = p.now().Add(packageLoadRetryDelay)
+	r.attempts++
+	r.loadFailure = loadFailure
 	p.retries[skill] = r
+	return r.attempts
 }
 
 func (p *SkillProcessor) clearSwapFailure(skill string) {
@@ -121,17 +219,31 @@ func (p *SkillProcessor) ProcessAll() (bool, error) {
 			continue
 		}
 
-		marker := zipPath + ".extract-error"
-		if markerInfo, markerErr := os.Stat(marker); markerErr == nil &&
-			!info.ModTime().After(markerInfo.ModTime()) {
+		if p.loadable != nil && !p.loadable(entry.Name()) {
 			continue
 		}
-		if p.waitingToRetry(entry.Name(), info) {
+		if p.fetchPending != nil && p.fetchPending(entry.Name()) {
+			continue
+		}
+
+		listed := p.listed(entry.Name())
+		if p.stillNotListed(entry.Name(), info, listed) {
+			continue
+		}
+		marker := zipPath + ".extract-error"
+		if p.markerStillApplies(entry.Name(), marker, info, listed) {
+			continue
+		}
+		if reason, usedUp := p.loadAttemptsUsedUp(entry.Name(), info, listed); usedUp {
+			p.reportLoadFailed(entry.Name(), listed, reason)
+			continue
+		}
+		if p.waitingToRetry(entry.Name(), info, listed) {
 			continue
 		}
 
 		p.logger.Debug("extracting skill ZIP", "skill", entry.Name(), "path", zipPath)
-		if p.unpackSkill(skillDir, entry.Name(), zipPath, marker) {
+		if p.unpackSkill(skillDir, entry.Name(), zipPath, marker, info, listed) {
 			changed = true
 		}
 	}
@@ -139,11 +251,50 @@ func (p *SkillProcessor) ProcessAll() (bool, error) {
 	return changed, nil
 }
 
-func (p *SkillProcessor) unpackSkill(skillDir, skill, zipPath, marker string) bool {
+func (p *SkillProcessor) stillNotListed(skill string, archive os.FileInfo, listed bundleVersion) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	seen, ok := p.notListed[skill]
+	if ok && seen.listed == listed && seen.size == archive.Size() && seen.modTime.Equal(archive.ModTime()) {
+		return true
+	}
+	delete(p.notListed, skill)
+	return false
+}
+
+func (p *SkillProcessor) rememberNotListed(skill string, archive os.FileInfo, listed bundleVersion) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.notListed[skill] = notListedZip{modTime: archive.ModTime(), size: archive.Size(), listed: listed}
+}
+
+func (p *SkillProcessor) markerStillApplies(skill, marker string, archive os.FileInfo, listed bundleVersion) bool {
+	markerInfo, err := os.Stat(marker)
+	if err != nil || archive.ModTime().After(markerInfo.ModTime()) {
+		return false
+	}
+	if version, known := p.failedMarkerVersion(skill); !known || version != listed {
+		_ = os.Remove(marker)
+		return false
+	}
+	if reason, readErr := os.ReadFile(marker); readErr == nil {
+		p.reportLoadFailed(skill, listed, string(reason))
+	}
+	return true
+}
+
+func (p *SkillProcessor) unpackSkill(skillDir, skill, zipPath, marker string, archive os.FileInfo, listed bundleVersion) bool {
 	record := filepath.Join(skillDir, skillruntime.BundleHashFile)
-	opened, digest, err := p.unpackArchiveAt(zipPath, skillDir)
+	opened, digest, err := p.unpackArchiveAt(zipPath, skillDir, listed.contentHash)
+	if errors.Is(err, errSkillNotListedUpload) {
+		p.rememberNotListed(skill, archive, listed)
+		p.logger.Info("the skill zip on disk is not the upload the platform lists; waiting for the listed upload", "skill", skill)
+		return false
+	}
 	if errors.Is(err, errSkillDirNotUpdated) {
-		p.recordSwapFailure(skill, opened)
+		if p.recordSwapFailure(skill, opened, listed, err.Error()) >= packageLoadAttempts {
+			p.reportLoadFailed(skill, listed, err.Error())
+		}
 		if errors.Is(err, errSkillDirDamaged) {
 			p.logger.Error("skill directory left partially updated; retrying later", "skill", skill, "error", err)
 		} else {
@@ -152,11 +303,13 @@ func (p *SkillProcessor) unpackSkill(skillDir, skill, zipPath, marker string) bo
 		return false
 	}
 	if err != nil {
-		p.failUnpack(skill, marker, err)
+		p.failUnpack(skill, marker, archive, listed, err)
 		return false
 	}
 	_ = os.Remove(marker)
-	if !p.keepUnpacked(zipPath, opened, skill) {
+	p.clearMarkerVersion(skill)
+	p.forgetLoadReport(skill)
+	if !p.keepUnpacked(zipPath, opened, skill, listed) {
 		return true
 	}
 	if err := skillruntime.RecordBundleHash(skillDir, digest); err != nil {
@@ -167,13 +320,19 @@ func (p *SkillProcessor) unpackSkill(skillDir, skill, zipPath, marker string) bo
 	return true
 }
 
-func (p *SkillProcessor) failUnpack(skill, marker string, err error) {
+func (p *SkillProcessor) failUnpack(skill, marker string, archive os.FileInfo, listed bundleVersion, err error) {
 	p.logger.Warn("skill ZIP extraction failed", "skill", skill, "error", err)
+	if p.recordSwapFailure(skill, archive, listed, err.Error()) < packageLoadAttempts {
+		return
+	}
 	_ = os.Remove(filepath.Join(filepath.Dir(marker), skillruntime.BundleHashFile))
 	_ = os.WriteFile(marker, []byte(err.Error()), 0o644)
+	p.setMarkerVersion(skill, listed)
+	p.forgetLoadReport(skill)
+	p.reportLoadFailed(skill, listed, err.Error())
 }
 
-func (p *SkillProcessor) keepUnpacked(zipPath string, opened os.FileInfo, skill string) bool {
+func (p *SkillProcessor) keepUnpacked(zipPath string, opened os.FileInfo, skill string, listed bundleVersion) bool {
 	if current, err := os.Stat(zipPath); err != nil || !os.SameFile(opened, current) {
 		p.clearSwapFailure(skill)
 		p.logger.Debug("skill ZIP replaced while extracting; extracting the new one next", "skill", skill)
@@ -181,7 +340,7 @@ func (p *SkillProcessor) keepUnpacked(zipPath string, opened os.FileInfo, skill 
 	}
 	kept := zipPath + ".extracted"
 	if err := os.Rename(zipPath, kept); err != nil {
-		p.recordSwapFailure(skill, opened)
+		p.recordSwapFailure(skill, opened, listed, "")
 		p.logger.Warn("failed to rename extracted skill ZIP; unpacking it again later", "path", zipPath, "error", err)
 		return true
 	}
@@ -196,7 +355,7 @@ func (p *SkillProcessor) keepUnpacked(zipPath string, opened os.FileInfo, skill 
 	return true
 }
 
-func (p *SkillProcessor) unpackArchiveAt(zipPath, skillDir string) (os.FileInfo, string, error) {
+func (p *SkillProcessor) unpackArchiveAt(zipPath, skillDir, listedHash string) (os.FileInfo, string, error) {
 	f, err := os.Open(zipPath)
 	if err != nil {
 		return nil, "", err
@@ -206,14 +365,19 @@ func (p *SkillProcessor) unpackArchiveAt(zipPath, skillDir string) (os.FileInfo,
 	if err != nil {
 		return nil, "", err
 	}
-	digest, err := p.unpackArchive(f, opened.Size(), skillDir)
+	digest, err := p.unpackArchive(f, opened.Size(), skillDir, listedHash)
 	return opened, digest, err
 }
 
-func (p *SkillProcessor) unpackArchive(f *os.File, size int64, skillDir string) (string, error) {
+var errSkillNotListedUpload = errors.New("the skill zip on disk is not the upload the platform lists")
+
+func (p *SkillProcessor) unpackArchive(f *os.File, size int64, skillDir, listedHash string) (string, error) {
 	h := sha256.New()
 	if _, err := io.Copy(h, io.NewSectionReader(f, 0, size)); err != nil {
 		return "", fmt.Errorf("digest: %w", err)
+	}
+	if listedHash != "" && hex.EncodeToString(h.Sum(nil)) != listedHash {
+		return "", skillDirNotUpdated(errSkillNotListedUpload)
 	}
 	zr, err := zip.NewReader(f, size)
 	if err != nil {

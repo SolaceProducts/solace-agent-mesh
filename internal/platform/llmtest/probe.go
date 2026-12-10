@@ -88,8 +88,9 @@ func ProbeError(ctx context.Context, raw map[string]any, logger *slog.Logger, re
 	defer cancel()
 
 	client, err := modelclient.Build(probeCtx, raw, modelclient.Options{
-		Logger:         logger,
-		ConnectionTest: &modelclient.ConnectionTest{TimeoutSeconds: probeRequestTimeoutSeconds},
+		Logger:          logger,
+		ConnectionTest:  &modelclient.ConnectionTest{TimeoutSeconds: probeRequestTimeoutSeconds},
+		PlatformManaged: true,
 	})
 	if err != nil {
 		return probeBuildError(logger, err)

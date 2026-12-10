@@ -26,4 +26,4 @@ var AppIdentifier = "com.solace.agentmesh"
 
 const MinClientVersion = "v2.561.0"
 
-const APIVersion = "2026-11-27"
+const APIVersion = "2026-12-10"

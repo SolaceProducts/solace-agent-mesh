@@ -22,6 +22,7 @@ func nodeCalling(tool string) string {
 }
 
 func TestUnknownToolNodeProblems_FlagsANameNoPinnedSourceRegisters(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name      string
 		appConfig string
@@ -156,6 +157,7 @@ workflow:
 }
 
 func TestUnknownToolNodeProblems_NamesEveryOffendingNode(t *testing.T) {
+	t.Parallel()
 	problems := UnknownToolNodeProblems(appConfigFromYAML(t, `
 tools:
   - tool_type: mcp
@@ -178,6 +180,7 @@ nodes:
 }
 
 func TestUnknownToolNodeProblems_NeverRefusesWhereTheNamesAreNotKnowable(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"an mcp entry with no filter lists whatever the server offers": `
 tools:
@@ -357,6 +360,7 @@ nodes:
 }
 
 func TestUnknownToolNodeProblems_AcceptsEveryNameAPinnedSourceRegisters(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"tool_name pin": `
 tools:
@@ -474,6 +478,7 @@ tools:
 `
 
 func TestUnknownToolNodeProblems_AdvisesWhenOnlyAnUnpinnedMCPEntryHidesTheNames(t *testing.T) {
+	t.Parallel()
 	problems := UnknownToolNodeProblems(appConfigFromYAML(t, unpinnedMCPEntryYAML+`
 nodes:
   - {id: forecast, type: tool, tool_name: get_forecast}
@@ -490,6 +495,7 @@ nodes:
 }
 
 func TestUnknownToolNodeProblems_AdvisoryNamesOnlyTheNodesNothingElseRegisters(t *testing.T) {
+	t.Parallel()
 	problems := UnknownToolNodeProblems(appConfigFromYAML(t, unpinnedMCPEntryYAML+`  - {tool_type: builtin, tool_name: get_current_time}
 nodes:
   - {id: clock, type: tool, tool_name: get_current_time}
@@ -501,6 +507,7 @@ nodes:
 }
 
 func TestUnknownToolNodeProblems_NoAdvisoryWhenAnythingElseOpensTheCatalog(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"toolsets":                             "toolsets: [Shipping]\n" + unpinnedMCPEntryYAML + "nodes:\n  - {id: n, type: tool, tool_name: x}\n",
 		"a node connector":                     unpinnedMCPEntryYAML + "nodes:\n  - {id: c, type: tool, connector: carrier}\n  - {id: n, type: tool, tool_name: x}\n",
@@ -525,6 +532,7 @@ func TestUnknownToolNodeProblems_NoAdvisoryWhenAnythingElseOpensTheCatalog(t *te
 }
 
 func TestUnknownToolNodeProblems_ReadsAConfigTheWayTheEngineWillRenderIt(t *testing.T) {
+	t.Parallel()
 	config := map[string]any{
 		"tools": []any{map[string]any{
 			"tool_type":         "mcp",
@@ -541,6 +549,7 @@ func TestUnknownToolNodeProblems_ReadsAConfigTheWayTheEngineWillRenderIt(t *test
 }
 
 func TestPinnedMCPToolNames(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		entry   map[string]any
@@ -573,6 +582,7 @@ func TestPinnedMCPToolNames(t *testing.T) {
 }
 
 func TestUnknownToolNodeProblems_RefusalNamesWhatTheSourcesRegister(t *testing.T) {
+	t.Parallel()
 	problems := UnknownToolNodeProblems(appConfigFromYAML(t, `
 tools:
   - tool_type: mcp

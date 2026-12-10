@@ -16,6 +16,7 @@ import (
 const otherAgentName = "billing-assistant"
 
 func TestTwoLinkAgentsThatChooseTheSameSubtaskIdTowardOnePeerDoNotCollide(t *testing.T) {
+	t.Parallel()
 	const otherToken = "s3cret-other-token"
 	r := newRigAgents(t, []any{
 		map[string]any{"name": agentName, "token_sha256": digest(token), "peers": []any{peerName}},

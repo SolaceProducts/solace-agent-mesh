@@ -23,6 +23,7 @@ func structureAppConfig(t *testing.T, doc string) map[string]any {
 }
 
 func TestStructureProblems(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		doc  string
@@ -383,6 +384,7 @@ nodes:
 }
 
 func TestStructureProblemsAgreeWithTheEngine(t *testing.T) {
+	t.Parallel()
 	const output = "output_mapping: {result: x}\n"
 	tests := []struct {
 		name          string

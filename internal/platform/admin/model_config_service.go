@@ -14,6 +14,7 @@ import (
 	"maps"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/dbutil"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/features"
@@ -35,15 +36,38 @@ const (
 	modelOutboxEventDeleted = modelOutboxPrefix + "deleted"
 )
 
+const (
+	msgModelSettingsIgnored = "model settings that would read from the server are ignored; enter the values on the model"
+	msgModelSettingsRemoved = "saving the model removed settings that would read from the server; enter the values on the model"
+)
+
 type ModelConfigService struct {
-	repo           *store.ModelConfigRepo
-	outboxRepo     *store.OutboxRepo
-	outboxNotifier platpkg.OutboxNotifier
-	features       *features.Registry
-	logger         *slog.Logger
-	workflows      workflowModelRefs
-	grants         llm.GrantTokens
-	oauthGrants    platpkg.OAuthGrantReader
+	repo                  *store.ModelConfigRepo
+	outboxRepo            *store.OutboxRepo
+	outboxNotifier        platpkg.OutboxNotifier
+	features              *features.Registry
+	logger                *slog.Logger
+	workflows             workflowModelRefs
+	grants                llm.GrantTokens
+	oauthGrants           platpkg.OAuthGrantReader
+	warnedIgnoredSettings sync.Map
+}
+
+func (s *ModelConfigService) runtimeConfig(mc *store.ModelConfiguration) map[string]any {
+	s.warnIgnoredSettings(mc)
+	return platpkg.ToRawLiteLLMConfig(mc)
+}
+
+func (s *ModelConfigService) warnIgnoredSettings(mc *store.ModelConfiguration) {
+	ignored := platpkg.ModelHostReadPaths(parseJSONMap(mc.ModelAuthConfig), parseJSONMap(mc.ModelParams))
+	if len(ignored) == 0 || s.logger == nil {
+		return
+	}
+	modelVersion := mc.ID + "@" + strconv.FormatInt(mc.UpdatedTime, 10)
+	if _, warned := s.warnedIgnoredSettings.LoadOrStore(modelVersion, struct{}{}); warned {
+		return
+	}
+	s.logger.Warn(msgModelSettingsIgnored, "modelID", mc.ID, "alias", mc.Alias, "settings", ignored)
 }
 
 func (s *ModelConfigService) SetGrantTokens(t llm.GrantTokens) {
@@ -55,6 +79,9 @@ func (s *ModelConfigService) SetOAuthGrants(g platpkg.OAuthGrantReader) {
 }
 
 func (s *ModelConfigService) validateRuntimeConfig(ctx context.Context, mc *store.ModelConfiguration) error {
+	if err := platpkg.RefuseModelHostReads(parseJSONMap(mc.ModelAuthConfig), parseJSONMap(mc.ModelParams)); err != nil {
+		return err
+	}
 	raw := platpkg.ToRawLiteLLMConfig(mc)
 	if err := platpkg.ValidateRuntimeModelConfig(raw); err != nil {
 		return err
@@ -260,7 +287,7 @@ func (s *ModelConfigService) GetByIDRaw(ctx context.Context, id string) (map[str
 	if !isConfigured(mc) {
 		return nil, nil
 	}
-	return toRawLiteLLMConfig(mc), nil
+	return s.runtimeConfig(mc), nil
 }
 
 func (s *ModelConfigService) GetByAliasRaw(ctx context.Context, alias string) (map[string]any, error) {
@@ -271,7 +298,7 @@ func (s *ModelConfigService) GetByAliasRaw(ctx context.Context, alias string) (m
 	if !isConfigured(mc) {
 		return nil, nil
 	}
-	return toRawLiteLLMConfig(mc), nil
+	return s.runtimeConfig(mc), nil
 }
 
 func (s *ModelConfigService) ListAllRaw(ctx context.Context) (map[string]map[string]any, error) {
@@ -284,7 +311,7 @@ func (s *ModelConfigService) ListAllRaw(ctx context.Context) (map[string]map[str
 		if mc == nil || mc.Alias == "" || !isConfigured(mc) {
 			continue
 		}
-		out[mc.Alias] = toRawLiteLLMConfig(mc)
+		out[mc.Alias] = s.runtimeConfig(mc)
 	}
 	return out, nil
 }
@@ -299,7 +326,7 @@ func (s *ModelConfigService) ListAllRawDualKey(ctx context.Context) (map[string]
 		if mc == nil || mc.Alias == "" || !isConfigured(mc) {
 			continue
 		}
-		raw := toRawLiteLLMConfig(mc)
+		raw := s.runtimeConfig(mc)
 		out[mc.Alias] = raw
 		if mc.ID != "" {
 			out[mc.ID] = raw
@@ -316,7 +343,7 @@ func (s *ModelConfigService) GetByAliasOrIDRaw(ctx context.Context, aliasOrID st
 	if !isConfigured(mc) {
 		return nil, nil
 	}
-	return toRawLiteLLMConfig(mc), nil
+	return s.runtimeConfig(mc), nil
 }
 
 func (s *ModelConfigService) GetForSnapshot(ctx context.Context, aliasOrID string) (map[string]any, map[string]any, error) {
@@ -327,7 +354,7 @@ func (s *ModelConfigService) GetForSnapshot(ctx context.Context, aliasOrID strin
 	if !isConfigured(mc) {
 		return nil, nil, nil
 	}
-	raw := toRawLiteLLMConfig(mc)
+	raw := s.runtimeConfig(mc)
 	resp := toModelConfigResponse(mc, true)
 	var provider, modelName any
 	if resp.Provider != nil {
@@ -342,7 +369,7 @@ func (s *ModelConfigService) GetForSnapshot(ctx context.Context, aliasOrID strin
 		"provider":       provider,
 		"modelName":      modelName,
 		"apiBase":        resp.APIBase,
-		"modelParams":    resp.ModelParams,
+		"modelParams":    platpkg.ModelSettingsWithoutHostReads(resp.ModelParams),
 		"maxInputTokens": resp.MaxInputTokens,
 		"description":    resp.Description,
 		"modelType":      resp.ModelType,
@@ -512,9 +539,23 @@ func (s *ModelConfigService) applyAliasChange(ctx context.Context, mc *store.Mod
 		if err := s.workflowReferenceConflict(ctx, mc.Alias); err != nil {
 			return err
 		}
+		if err := s.toolReferenceConflict(ctx, mc.Alias); err != nil {
+			return err
+		}
 	}
 	mc.Alias = alias
 	return nil
+}
+
+func (s *ModelConfigService) toolReferenceConflict(ctx context.Context, alias string) error {
+	users, err := findToolModelAliasUsers(ctx, store.NewToolConfigRefRepo(s.repo.DB()), alias, s.logger)
+	if err != nil {
+		return fmt.Errorf("check tools referencing model %q: %w", alias, err)
+	}
+	if users.empty() {
+		return nil
+	}
+	return toolModelAliasRenameConflict(alias, users)
 }
 
 func updatedAPIBase(mc *store.ModelConfiguration, req *UpdateModelConfigRequest) (string, error) {
@@ -588,6 +629,10 @@ func (s *ModelConfigService) Update(ctx context.Context, modelID string, req *Up
 	if mc == nil {
 		return nil, &NotFoundError{Resource: resourceModelConfig, ID: modelID}
 	}
+	if err := platpkg.RefuseNewModelHostReads(req.AuthConfig, req.ModelParams,
+		parseJSONMap(mc.ModelAuthConfig), parseJSONMap(mc.ModelParams)); err != nil {
+		return nil, err
+	}
 
 	storedAlias := mc.Alias
 
@@ -630,6 +675,9 @@ func (s *ModelConfigService) Update(ctx context.Context, modelID string, req *Up
 		}
 		mc.ModelParams = string(b)
 	}
+	removed := platpkg.ModelHostReadPaths(parseJSONMap(mc.ModelAuthConfig), parseJSONMap(mc.ModelParams))
+	mc.ModelAuthConfig = platpkg.WithoutModelHostReads(mc.ModelAuthConfig)
+	mc.ModelParams = platpkg.WithoutModelHostReads(mc.ModelParams)
 
 	if err := requireDecisionAPIKey(mc); err != nil {
 		return nil, err
@@ -649,6 +697,9 @@ func (s *ModelConfigService) Update(ctx context.Context, modelID string, req *Up
 		return s.repo.UpdateInTx(ctx, tx, mc)
 	}); err != nil {
 		return nil, fmt.Errorf("update model config: %w", err)
+	}
+	if len(removed) > 0 && s.logger != nil {
+		s.logger.Warn(msgModelSettingsRemoved, withCallerIdentity(ctx, []any{"modelID", mc.ID, "alias", mc.Alias, "settings", removed})...)
 	}
 
 	resp := s.toResponse(ctx, mc)
@@ -735,31 +786,6 @@ func stripPlaceholder(s string) *string {
 	return &s
 }
 
-func toRawLiteLLMConfig(mc *store.ModelConfiguration) map[string]any {
-	raw := map[string]any{
-		"model": platpkg.ResolveLiteLLMModelName(mc.Provider, mc.ModelType, mc.ModelName),
-	}
-	if mc.APIBase != nil {
-		raw["api_base"] = *mc.APIBase
-	}
-
-	platpkg.WriteAuthConfigToRaw(raw, parseJSONMap(mc.ModelAuthConfig))
-
-	modelParams := parseJSONMap(mc.ModelParams)
-	for k, v := range modelParams {
-		raw[k] = v
-	}
-	samapp.WithModelParams(raw, modelParams)
-
-	if mc.MaxInputTokens != nil {
-		raw["max_input_tokens"] = *mc.MaxInputTokens
-	}
-	platpkg.AddModelTypeToRaw(raw, mc.ModelType, mc.Provider)
-	raw[samapp.ModelConfigIDKey] = mc.ID
-
-	return raw
-}
-
 func (s *ModelConfigService) GetModelsFromProviderByID(
 	ctx context.Context,
 	modelID string,
@@ -790,10 +816,6 @@ func (s *ModelConfigService) GetModelsFromProviderByID(
 
 	provider := cmp.Or(providerOverride, storedProvider)
 	authConfig := storedAuthConfig
-	apiBase := ""
-	if mc.APIBase != nil {
-		apiBase = *mc.APIBase
-	}
 
 	if len(authConfigOverrides) > 0 {
 		overrideAuthType, _ := authConfigOverrides["type"].(string)
@@ -811,16 +833,30 @@ func (s *ModelConfigService) GetModelsFromProviderByID(
 		}
 	}
 
-	if apiBaseOverride != "" {
-		apiBase = apiBaseOverride
+	savedAPIBase := derefOrEmpty(mc.APIBase)
+	req := BuildSupportedModelsRequest(provider, listingAPIBase(provider, cmp.Or(apiBaseOverride, savedAPIBase), authConfig), authConfig)
+	saved := BuildSupportedModelsRequest(provider, listingAPIBase(provider, savedAPIBase, storedAuthConfig), storedAuthConfig)
+	check := storedModelSecretsCheck{
+		modelID:            mc.ID,
+		operation:          operationListProviderModels,
+		savedDestination:   saved.destination(),
+		sendingDestination: req.destination(),
+		storedAuth:         storedAuthConfig,
+		sendingAuth:        authConfig,
+		sentAuth:           authConfigOverrides,
 	}
-	if !platpkg.ValidAPIBaseStructure(apiBase) {
-		apiBase = platpkg.DefaultAPIBase(provider, authConfig)
+	if refused := check.refusal(ctx, s.logger); refused != nil {
+		return nil, refused
 	}
-
-	req := BuildSupportedModelsRequest(provider, apiBase, authConfig)
 	req.ModelType = mc.ModelType
 	return listProviderModels(ctx, listSvc, req)
+}
+
+func listingAPIBase(provider, apiBase string, authConfig map[string]any) string {
+	if platpkg.ValidAPIBaseStructure(apiBase) {
+		return apiBase
+	}
+	return platpkg.DefaultAPIBase(provider, authConfig)
 }
 
 type ProviderListError struct{ Err error }

@@ -163,7 +163,7 @@ func (d *ToolDescriber) connectorCandidates(ctx context.Context) ([]string, erro
 	if d.connectorPool.loaded {
 		return d.connectorPool.names, nil
 	}
-	rows, _, err := d.connectors.ListPaginated(ctx, 1, describeCandidateRows, store.ConnectorFilter{ExcludeTypes: hiddenConnectorTypes(d.flags)}, store.ConnectorOrder{})
+	rows, _, err := d.connectors.ListPaginated(ctx, 1, describeCandidateRows, store.ConnectorFilter{ExcludeTypes: hiddenConnectorTypes(d.flags), ExcludeSubtypes: HiddenConnectorSubtypes(d.flags)}, store.ConnectorOrder{})
 	if err != nil {
 		return nil, fmt.Errorf("describe tools: list connectors: %w", err)
 	}
@@ -179,7 +179,7 @@ func (d *ToolDescriber) connectorNamesOfType(ctx context.Context, connType strin
 	if !d.access.connectors || d.connectors == nil {
 		return nil, nil
 	}
-	rows, _, err := d.connectors.ListPaginated(ctx, 1, describeMaxSuggestions, store.ConnectorFilter{Type: connType}, store.ConnectorOrder{})
+	rows, _, err := d.connectors.ListPaginated(ctx, 1, describeMaxSuggestions, store.ConnectorFilter{Type: connType, ExcludeSubtypes: HiddenConnectorSubtypes(d.flags)}, store.ConnectorOrder{})
 	if err != nil {
 		return nil, fmt.Errorf("describe tools: list connectors: %w", err)
 	}

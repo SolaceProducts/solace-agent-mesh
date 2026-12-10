@@ -15,13 +15,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/SolaceProducts/solace-agent-mesh/internal/agent/session"
+
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/awe/bindings"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/config"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/control"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/runtime"
-	"github.com/SolaceProducts/solace-agent-mesh/internal/volume"
 )
 
 const (
@@ -117,6 +118,8 @@ type Executor struct {
 	logger    *slog.Logger
 	nameLocks sync.Map
 	platform  platformAgents
+
+	endedSessionCursor session.SessionCursor
 }
 
 var ErrExecutorStopping = errors.New("executor is stopping")
@@ -269,10 +272,7 @@ func (e *Executor) Start(ctx context.Context) error {
 	}
 
 	go e.checkpointPurgeLoop(ctx)
-
-	if volSvc := e.svc.Volumes(); volSvc != nil {
-		go e.volumeCleanupLoop(ctx, volSvc)
-	}
+	go e.holderSweepLoop(ctx)
 
 	e.publishLifecycleEvent(ctx, "started")
 
@@ -287,11 +287,17 @@ func (e *Executor) deprovisionAgentQueueByName(instanceName string) error {
 	if brk == nil {
 		return nil
 	}
-	queueName := a2a.QueueName(e.resolveNamespace(), "a2a", instanceName)
-	if err := brk.DeprovisionQueue(queueName); err != nil {
-		return fmt.Errorf("deprovision queue %q: %w", queueName, err)
+	namespace := e.resolveNamespace()
+	var errs []error
+	for _, queueName := range []string{
+		a2a.QueueName(namespace, "a2a", instanceName),
+		a2a.WorkflowStepReplyQueueName(namespace, instanceName),
+	} {
+		if err := brk.DeprovisionQueue(queueName); err != nil {
+			errs = append(errs, fmt.Errorf("deprovision queue %q: %w", queueName, err))
+		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (e *Executor) resolveNamespace() string {
@@ -567,12 +573,17 @@ func (e *Executor) addAndStart(ctx context.Context, cfg config.Config, deploymen
 	l.lock()
 	defer l.unlock()
 
+	var retired Replacer
+	var firstCard <-chan struct{}
+	defer func() { e.retireCard(ctx, retired, firstCard) }()
+
 	if deploymentID != "" && deploymentID != e.runningDeployment(name) {
 		e.mu.RLock()
 		running := e.findInstance(name)
 		e.mu.RUnlock()
 		if running != nil {
-			if err := e.removeInstanceLocked(ctx, name, removeForReplace); err != nil {
+			var err error
+			if retired, err = e.removeInstanceLocked(ctx, name, removeForReplace); err != nil {
 				return nil, fmt.Errorf("replace %s %q: %w", kind, name, err)
 			}
 		}
@@ -644,6 +655,9 @@ func (e *Executor) addAndStart(ctx context.Context, cfg config.Config, deploymen
 	}
 
 	mi.setStatus(StatusRunning)
+	if w, ok := inst.(FirstCardWaiter); ok {
+		firstCard = w.FirstCardAttempted()
+	}
 	info := &InstanceInfo{Name: name, DisplayName: inst.DisplayName(), Kind: kind, Enabled: true, Status: StatusRunning}
 	e.logger.Info("instance added and started", "name", name, "kind", kind)
 	return info, nil
@@ -669,6 +683,7 @@ type removal int
 const (
 	removeForReplace removal = iota
 	removeForUndeploy
+	removeAbsent
 	removeWithQueues
 )
 
@@ -683,10 +698,33 @@ func (e *Executor) removeInstance(ctx context.Context, name string, how removal)
 	l := e.lockForName(name)
 	l.lock()
 	defer l.unlock()
-	return e.removeInstanceLocked(ctx, name, how)
+	retired, err := e.removeInstanceLocked(ctx, name, how)
+	e.retireCard(ctx, retired, nil)
+	return err
 }
 
-func (e *Executor) removeInstanceLocked(ctx context.Context, name string, how removal) error {
+const removalCardTimeout = 2 * time.Second
+
+func (e *Executor) retireCard(ctx context.Context, old Replacer, firstCard <-chan struct{}) {
+	if old == nil {
+		return
+	}
+	publish := func() {
+		pubCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), removalCardTimeout)
+		defer cancel()
+		old.PublishRemovalCard(pubCtx)
+	}
+	if firstCard == nil {
+		publish()
+		return
+	}
+	go func() {
+		<-firstCard
+		publish()
+	}()
+}
+
+func (e *Executor) removeInstanceLocked(ctx context.Context, name string, how removal) (Replacer, error) {
 	deprovisionQueues := how == removeWithQueues
 	e.mu.RLock()
 	target := e.findInstance(name)
@@ -694,20 +732,21 @@ func (e *Executor) removeInstanceLocked(ctx context.Context, name string, how re
 
 	if target == nil {
 		if !deprovisionQueues {
-			if how == removeForUndeploy {
+			if how == removeForUndeploy || how == removeAbsent {
 				e.purgeAgentCheckpoints(ctx, name)
 			}
 			e.logger.Info("cold-cache remove with queue preservation; nothing to do", "name", name)
-			return nil
+			return nil, nil
 		}
 		if err := e.deprovisionAgentQueueByName(name); err != nil {
-			return fmt.Errorf("remove cold-cache instance %q: %w", name, err)
+			return nil, fmt.Errorf("remove cold-cache instance %q: %w", name, err)
 		}
 		e.purgeAgentCheckpoints(ctx, name)
 		e.logger.Info("removed cold-cache instance broker artifacts", "name", name)
-		return nil
+		return nil, nil
 	}
 
+	var retired Replacer
 	if s := target.getStatus(); s == StatusRunning || s == StatusStarting {
 		target.setStatus(StatusStopping)
 		e.logger.Info("removing instance", "name", name, "deprovisionQueues", deprovisionQueues, "undeploy", how == removeForUndeploy)
@@ -715,14 +754,17 @@ func (e *Executor) removeInstanceLocked(ctx context.Context, name string, how re
 		if r, ok := target.inst.(Remover); ok && deprovisionQueues {
 			removeErr = r.Remove(ctx)
 		} else if r, ok := target.inst.(Replacer); ok && how == removeForReplace {
+			retired = r
 			removeErr = r.StopForReplace(ctx)
+		} else if u, ok := target.inst.(Undeployer); ok && how == removeForUndeploy {
+			removeErr = u.StopForUndeploy(ctx)
 		} else {
 			removeErr = target.inst.Stop(ctx)
 		}
 		if removeErr != nil {
 			target.setFailed(fmt.Errorf("remove: %w", removeErr))
 			e.logger.Error("instance removal failed", "name", name, "error", removeErr)
-			return fmt.Errorf("remove %s %q: %w", target.kind, name, removeErr)
+			return retired, fmt.Errorf("remove %s %q: %w", target.kind, name, removeErr)
 		}
 	} else if r, ok := target.inst.(Remover); ok && deprovisionQueues {
 		if err := r.Remove(ctx); err != nil {
@@ -748,7 +790,7 @@ func (e *Executor) removeInstanceLocked(ctx context.Context, name string, how re
 		e.purgeAgentCheckpoints(ctx, name)
 	}
 	e.logger.Info("instance removed", "name", name)
-	return nil
+	return retired, nil
 }
 
 func (e *Executor) purgeAgentCheckpoints(ctx context.Context, agentName string) {
@@ -842,32 +884,4 @@ func (e *Executor) findInstance(name string) *managedInstance {
 		}
 	}
 	return nil
-}
-
-func (e *Executor) volumeCleanupLoop(ctx context.Context, volSvc volume.Service) {
-	tickOnce := func() {
-		if n, err := volSvc.CleanupExpired(ctx); err != nil {
-			e.logger.Warn("volume cleanup failed", "error", err)
-		} else if n > 0 {
-			e.logger.Info("cleaned up expired volumes", "count", n)
-		}
-		if n, err := volSvc.RefreshAllSizes(ctx); err != nil {
-			e.logger.Warn("volume size refresh failed", "error", err)
-		} else if n > 0 {
-			e.logger.Debug("refreshed managed-volume sizes", "count", n)
-		}
-	}
-	tickOnce()
-
-	ticker := time.NewTicker(1 * time.Hour)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			tickOnce()
-		}
-	}
 }

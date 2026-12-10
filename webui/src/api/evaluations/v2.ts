@@ -191,6 +191,13 @@ interface RunV2 {
     createdBy: string;
     createdTime: string | null;
     completedTime: string | null;
+    cost: RunCostV2 | null;
+}
+
+interface RunCostV2 {
+    total: string | null;
+    trials: number;
+    pricedTrials: number;
 }
 
 interface JudgeTokenUsageV2 {
@@ -219,6 +226,7 @@ interface RunGroupV2 {
     completedTime: string | null;
     runs: RunV2[];
     configOutdated: boolean;
+    cost: RunCostV2 | null;
 }
 
 interface RunGroupSummaryV2 {
@@ -233,6 +241,7 @@ interface RunGroupSummaryV2 {
     completedTime: string | null;
     durationSeconds: number | null;
     runCount: number;
+    cost: RunCostV2 | null;
 }
 
 interface RunResultArtifactV2 {
@@ -545,6 +554,7 @@ function toRun(r: RunV2): EvalRun {
         startedBy: r.createdBy,
         startedAt: instantToIso(r.createdTime),
         completedAt: optionalIso(r.completedTime),
+        cost: r.cost,
     });
 }
 
@@ -560,6 +570,7 @@ function toRunGroup(g: RunGroupV2): EvalRunGroup {
         completedAt: optionalIso(g.completedTime),
         runs: g.runs.map(toRun),
         configOutdated: g.configOutdated,
+        cost: g.cost,
     });
 }
 
@@ -576,6 +587,7 @@ function toRunGroupSummary(s: RunGroupSummaryV2): EvalRunGroupSummary {
         completedAt: optionalIso(s.completedTime),
         durationSeconds: s.durationSeconds,
         runCount: s.runCount,
+        cost: s.cost,
     });
 }
 

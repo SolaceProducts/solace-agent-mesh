@@ -1,7 +1,7 @@
 # OpenTelemetry
 
 Two separate things: reading a framework's OpenTelemetry GenAI spans to report its steps (for a framework with no
-adapter), and exporting the agent's own metrics under SAM's names. Both need the `otel` extra:
+adapter), and exporting the agent's own metrics under Solace Agent Mesh's names. Both need the `otel` extra:
 
 ```bash
 pip install "sam-link-sdk[otel]"
@@ -72,9 +72,9 @@ Strands' own spans: `uv run --extra strands --extra otel python examples/claims_
 
 ## The agent's metrics
 
-SAM agents export metrics from their own process, and SAM derives none from an agent's step events, so an SDK
+Agent Mesh agents export metrics from their own process, and Agent Mesh derives none from an agent's step events, so an SDK
 agent's model calls are missing from those dashboards unless it exports them too. `AgentConfig(metrics=OtelMetrics())`
-(`sam_link_sdk.metrics`) records the agent-side metrics under SAM's names, units, attributes and histogram buckets:
+(`sam_link_sdk.metrics`) records the agent-side metrics under Agent Mesh's names, units, attributes and histogram buckets:
 
 - `sam.gen_ai.tokens.used` (by model, input/output, `component.name` = `agent-<display name>`);
 - `sam.gen_ai.client.operation.duration` (by model and `error.type`);
@@ -83,6 +83,6 @@ agent's model calls are missing from those dashboards unless it exports them too
 
 `otlp_meter_provider()` sets up OTLP/HTTP export with the standard `OTEL_EXPORTER_OTLP_*` and
 `OTEL_RESOURCE_ATTRIBUTES` settings; any other OpenTelemetry meter provider works too. Labels are names and categories
-only. SAM's `owner.id` label is off by default there and is not sent. `OTEL_SDK_DISABLED=true`, which
+only. Agent Mesh's `owner.id` label is off by default there and is not sent. `OTEL_SDK_DISABLED=true`, which
 `claims_triage_crewai.py` sets to keep CrewAI's own telemetry off, turns these metrics off too;
-`CREWAI_DISABLE_TELEMETRY=true` alone is enough for CrewAI. (SAM exports metrics and logs over OTLP, no traces.)
+`CREWAI_DISABLE_TELEMETRY=true` alone is enough for CrewAI. (Agent Mesh exports metrics and logs over OTLP, no traces.)

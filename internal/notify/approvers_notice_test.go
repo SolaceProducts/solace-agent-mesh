@@ -593,7 +593,7 @@ func TestApproverSet_AnApproverListedByLoginSeesTheOutcomeOnTheirPlatformKeyedRo
 	}
 }
 
-func TestHILRouter_AResolvedSingleRecipientPromptCarriesNoOutcomeLabel(t *testing.T) {
+func TestHILRouter_AResolvedSingleRecipientPromptCarriesItsOutcome(t *testing.T) {
 	h := newApproverHarness(t, false)
 	const requestID = "hil-single-outcome-label"
 	requesterSink(t, h.brk, "single-label-sink", a2a.NotifyResponseTopic(h.ns, "ops-agent", requestID))
@@ -612,8 +612,8 @@ func TestHILRouter_AResolvedSingleRecipientPromptCarriesNoOutcomeLabel(t *testin
 	for deadline := time.Now().Add(3 * time.Second); row.PromptState != promptStateResolved && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 		row = h.promptRow(t, aliceLogin, requestID)
 	}
-	if row.PromptState != promptStateResolved || row.PromptOutcome != "" || row.PromptAnsweredBy != "" {
-		t.Errorf("a resolved single-recipient prompt = state %q, outcome %q, answered by %q, want it resolved with no outcome so the badge reads as on main",
+	if row.PromptState != promptStateResolved || row.PromptOutcome != a2a.NotifyOutcomeCancelled || row.PromptAnsweredBy != "" {
+		t.Errorf("a resolved single-recipient prompt = state %q, outcome %q, answered by %q, want it resolved as cancelled with no answerer name",
 			row.PromptState, row.PromptOutcome, row.PromptAnsweredBy)
 	}
 }
@@ -650,7 +650,7 @@ func TestApproverSet_AnApproverWhoseAliasWasRecordedAfterTheRequestStillSeesTheO
 	t.Cleanup(func() { delete(approverCallers, caller) })
 	sink := requesterSink(t, h.brk, "alias-after-sink", a2a.NotifyResponseTopic(h.ns, "ops-agent", requestID))
 	publishApproverRequest(t, h, newApproverSetRequest(h.ns, requestID, &a2a.NotifyApprovers{UserIDs: []string{aliceLogin, bobLogin}}))
-	waitPending(t, h.core, requestID)
+	h.promptRow(t, aliceLogin, requestID)
 
 	row := h.promptRow(t, caller, requestID)
 	if rr := h.respond(caller, row.ID, `{"status":"answered","data":{"approved":true}}`); rr.Code != http.StatusNoContent {
@@ -714,4 +714,100 @@ func TestApproverSet_EachRefusedRequestIsAuditedOnItsOwn(t *testing.T) {
 		}
 		h.auditor.outcome(t, requestID, sysauth.HILApprovalRequestDenied)
 	}
+}
+
+func TestHILRouter_TheRequesterClosesAQuestionAnsweredElsewhere(t *testing.T) {
+	h := newApproverHarness(t, false)
+	const requestID = "hil-single-closed-elsewhere"
+	sink := requesterSink(t, h.brk, "closed-elsewhere-sink", a2a.NotifyResponseTopic(h.ns, "ops-agent", requestID))
+	req := newApproverSetRequest(h.ns, requestID, &a2a.NotifyApprovers{UserIDs: []string{aliceLogin}})
+	req.Approvers = nil
+	publishApproverRequest(t, h, req)
+	if row := h.promptRow(t, aliceLogin, requestID); row.PromptState != promptStatePending {
+		t.Fatalf("an open prompt reads %+v, want pending", row)
+	}
+
+	payload, err := json.Marshal(a2a.UserInputResponseData{Type: "user_input_response", RequestID: requestID, Status: "answered", Data: map[string]any{"approved": true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeNotice := &broker.Message{Payload: payload, UserProperties: map[string]string{a2a.PropReplyTo: req.RequesterAddr}}
+	if err := h.brk.PublishGuaranteed(t.Context(), a2a.NotifyReplyTopic(h.ns, requestID), closeNotice); err != nil {
+		t.Fatalf("publish close notice: %v", err)
+	}
+
+	row := h.promptRow(t, aliceLogin, requestID)
+	for deadline := time.Now().Add(3 * time.Second); row.PromptState != promptStateResolved && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		row = h.promptRow(t, aliceLogin, requestID)
+	}
+	if row.PromptState != promptStateResolved || row.PromptOutcome != a2a.NotifyOutcomeApproved {
+		t.Fatalf("a question its requester closed reads %q with outcome %q, want resolved as approved", row.PromptState, row.PromptOutcome)
+	}
+	if routed := sink(500 * time.Millisecond); routed != nil {
+		t.Errorf("the close notice was routed back to its requester: %+v", routed)
+	}
+}
+
+func closeNoticeFrom(t *testing.T, h *approverHarness, requestID, replyTo string, pr *store.PendingRequest, approved bool) *deliveredReply {
+	t.Helper()
+	d := &deliveredReply{}
+	msg := broker.NewDeliveredMessage("close-1", a2a.NotifyReplyTopic(h.ns, requestID), nil, func() { d.acked.Store(true) }, func() { d.nacked.Store(true) })
+	msg.UserProperties = map[string]string{a2a.PropReplyTo: replyTo}
+	h.core.dispatchReply(t.Context(), msg, a2a.UserInputResponseData{Type: "user_input_response", RequestID: requestID, Status: "answered", Data: map[string]any{"approved": approved}}, pr)
+	return d
+}
+
+func TestHILRouter_ACloseNoticeTheGuardRefusesLeavesTheRequestAsItWas(t *testing.T) {
+	cases := []struct {
+		name            string
+		approverSet     bool
+		foreignReplyTo  bool
+		resolvedAlready bool
+	}{
+		{name: "a close notice from another address", foreignReplyTo: true},
+		{name: "a close notice for an approver-set question", approverSet: true},
+		{name: "a close notice for a question already resolved", resolvedAlready: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newApproverHarness(t, tc.approverSet)
+			const requestID = "hil-close-refused"
+			req := newApproverSetRequest(h.ns, requestID, &a2a.NotifyApprovers{UserIDs: []string{aliceLogin}})
+			if !tc.approverSet {
+				req.Approvers = nil
+			}
+			publishApproverRequest(t, h, req)
+			waitPending(t, h.core, requestID)
+			if tc.resolvedAlready {
+				if d := closeNoticeFrom(t, h, requestID, req.RequesterAddr, mustPending(t, h, requestID), false); !d.acked.Load() {
+					t.Fatal("setup: the requester's own close notice was not acknowledged")
+				}
+			}
+			before := mustPending(t, h, requestID)
+			if tc.resolvedAlready && before.Status == "pending" {
+				t.Fatal("setup: the request must be resolved before the second close notice")
+			}
+			replyTo := req.RequesterAddr
+			if tc.foreignReplyTo {
+				replyTo = a2a.NotifyResponseTopic(h.ns, "other-agent", requestID)
+			}
+
+			d := closeNoticeFrom(t, h, requestID, replyTo, before, true)
+
+			after := mustPending(t, h, requestID)
+			if !d.acked.Load() || d.nacked.Load() {
+				t.Errorf("a refused close notice must be acknowledged once: acked %v, nacked %v", d.acked.Load(), d.nacked.Load())
+			}
+			if after.Status != before.Status || derefOr(after.Decision) != derefOr(before.Decision) {
+				t.Fatalf("the request changed from %s/%q to %s/%q, want it left as it was", before.Status, derefOr(before.Decision), after.Status, derefOr(after.Decision))
+			}
+		})
+	}
+}
+
+func derefOr(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }

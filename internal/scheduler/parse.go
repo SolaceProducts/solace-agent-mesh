@@ -6,6 +6,7 @@
 package scheduler
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -18,6 +19,8 @@ import (
 const unknownScheduleTypeFormat = "unknown schedule type %q"
 
 var cronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
+
+var ErrInvalidTimezone = errors.New("invalid timezone")
 
 var embeddedTimezonePrefixes = []string{"CRON_TZ=", "TZ="}
 
@@ -224,7 +227,7 @@ func loadTimezone(tz string) (*time.Location, error) {
 	}
 	loc, err := time.LoadLocation(tz)
 	if err != nil {
-		return nil, fmt.Errorf("invalid timezone %q: %w", tz, err)
+		return nil, fmt.Errorf("%w %q: %w", ErrInvalidTimezone, tz, err)
 	}
 	return loc, nil
 }

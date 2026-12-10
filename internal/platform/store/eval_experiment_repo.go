@@ -399,3 +399,17 @@ const evalExperimentSelect = `SELECT id, name, description, dataset_id, target_a
 	runs_per_example, max_workers, primary_evaluator_id, is_default, run_as,
 	created_by, updated_by, created_time, updated_time
 	FROM eval_experiments`
+
+type EvalExperimentRunAs struct {
+	ID    string  `db:"id"`
+	Name  string  `db:"name"`
+	RunAs *string `db:"run_as"`
+}
+
+func (r *EvalExperimentRepo) ListRunAs(ctx context.Context) ([]EvalExperimentRunAs, error) {
+	rows, err := dbutil.QueryRows[EvalExperimentRunAs](ctx, r.db, `SELECT id, name, run_as FROM eval_experiments ORDER BY name`)
+	if err != nil {
+		return nil, fmt.Errorf("EvalExperimentRepo.ListRunAs: %w", err)
+	}
+	return rows, nil
+}

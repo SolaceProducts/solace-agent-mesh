@@ -10,6 +10,8 @@ import { BookOpen, Bot, Globe, Plug, Workflow, X } from "lucide-react";
 
 import { useAgents } from "@/api/agents";
 
+import { useIsVolumesEnabled } from "@/hooks/useIsVolumesEnabled";
+
 import { workflowBody } from "@/utils/agentUtils";
 
 import { Button } from "@/ui/button";
@@ -78,6 +80,8 @@ function extractConfig(data: ComponentCanvasData): Record<string, unknown> | nul
     }
 }
 
+const VOLUMES_SECTION_ID = "volumes";
+
 interface ResolvedSection extends SectionMapEntry {
     hasData: boolean;
 }
@@ -108,6 +112,7 @@ export function ComponentDetailDialog({ data, isOpen, onClose, manifest, compone
         if (isOpen) openerRef.current = document.activeElement as HTMLElement | null;
     }, [isOpen]);
 
+    const volumesEnabled = useIsVolumesEnabled();
     const isAgent = data.type === "agent";
     const { data: userAgents = [], isLoading: agentsLoading } = useAgents({ enabled: isAgent && !config });
     const matchedAgent = useMemo(() => {
@@ -207,6 +212,11 @@ export function ComponentDetailDialog({ data, isOpen, onClose, manifest, compone
                                                 <SIcon className="h-4 w-4 shrink-0" />
                                                 <h3 className="text-sm font-semibold">{s.label}</h3>
                                             </div>
+                                            {s.id === VOLUMES_SECTION_ID && !volumesEnabled && (
+                                                <p className="mb-3 text-xs text-(--secondary-text-wMain)" data-testid="volumesOffNote">
+                                                    Volumes are turned off on this deployment. These settings take effect once an administrator turns Volumes on.
+                                                </p>
+                                            )}
                                             <YamlSectionRenderer data={config} keys={s.keys} />
                                         </section>
                                         {insertConnectorsAfter && (

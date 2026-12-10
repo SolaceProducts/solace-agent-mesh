@@ -100,7 +100,7 @@ func (t *WebRequestTool) ResultSchema() *tool.JSONSchema {
 	return resultSchema(
 		resultField{name: "filename", typ: "string",
 			description: "Name of the saved artifact holding the fetched content. Bind downstream nodes to this."},
-		resultField{name: "response_status_code", typ: "integer",
+		resultField{name: tool.ResponseStatusCodeKey, typ: "integer",
 			description: "HTTP status code of the response."},
 		resultField{name: "original_content_type", typ: "string",
 			description: "Content-Type reported by the server before any conversion."},
@@ -193,7 +193,7 @@ func (t *WebRequestTool) Execute(ctx context.Context, args map[string]any, toolC
 	if err != nil {
 		failure := lastErr
 		if failure == nil || ctx.Err() != nil {
-			failure = err
+			failure = contextCauseOnly(ctx, err)
 		}
 		if ctx.Err() == nil {
 			if targetErr, isTarget := errors.AsType[*dialTargetError](failure); isTarget {
@@ -207,6 +207,19 @@ func (t *WebRequestTool) Execute(ctx context.Context, args map[string]any, toolC
 	}
 
 	return result, nil
+}
+
+func contextCauseOnly(ctx context.Context, err error) error {
+	cause := context.Cause(ctx)
+	if cause == nil {
+		return err
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		if errs := joined.Unwrap(); len(errs) > 0 && errors.Is(errs[0], cause) {
+			return cause
+		}
+	}
+	return err
 }
 
 func dialTargetResult(targetErr *dialTargetError) *tool.Result {
@@ -232,6 +245,18 @@ func proxyUnreachableResult(urlStr string, attempts int) *tool.Result {
 	), tool.WithErrorCode(tool.DispatchErrorCode(taxonomy.DispatchClassNetworkUnreachable)))
 }
 
+func errorStatusHint(status int) string {
+	switch status {
+	case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden, http.StatusUnavailableForLegalReasons:
+		return " The site refuses requests from this tool, so fetching more pages from the same site will fail the same way. Use a different source, such as a web search."
+	case http.StatusNotFound, http.StatusGone:
+		return " No page exists at this address. Do not guess other addresses on the site; take the address from a search result or from a link on a page you already fetched."
+	case http.StatusTooManyRequests:
+		return " The site is limiting how often it answers. Fetch fewer pages, or use a different source."
+	}
+	return ""
+}
+
 func attemptsNoun(attempts int) string {
 	if attempts == 1 {
 		return "attempt"
@@ -246,9 +271,13 @@ func requestFailedResult(urlStr string, attempts int, err error) *tool.Result {
 		return tool.Error(fmt.Sprintf("Request to %s was not sent: %v.", urlWithoutUserinfo(urlStr), err),
 			tool.WithErrorCode(requestFailureCode(err)))
 	}
+	advice := "The website may be unreachable or blocking requests."
+	if isRequestTimeout(err) {
+		advice = "The website did not answer in time. Calling the same site again is unlikely to help; use a different source."
+	}
 	return tool.Error(fmt.Sprintf(
-		"Request error while fetching %s after %d %s: %v. The website may be unreachable or blocking requests.",
-		urlWithoutUserinfo(urlStr), attempts, attemptsNoun(attempts), err,
+		"Request error while fetching %s after %d %s: %v. %s",
+		urlWithoutUserinfo(urlStr), attempts, attemptsNoun(attempts), err, advice,
 	), tool.WithErrorCode(requestFailureCode(err)))
 }
 
@@ -419,13 +448,13 @@ func (t *WebRequestTool) doRequest(
 	recordedURL := urlWithoutUserinfo(urlStr)
 
 	metadata := map[string]any{
-		"url":                    recordedURL,
-		"method":                 method,
-		"response_status_code":   resp.StatusCode,
-		"original_content_type":  contentType,
-		"processed_content_type": processedContentType,
-		"generation_tool":        "web_request",
-		"timestamp":              time.Now().UTC().Format(time.RFC3339),
+		"url":                      recordedURL,
+		"method":                   method,
+		tool.ResponseStatusCodeKey: resp.StatusCode,
+		"original_content_type":    contentType,
+		"processed_content_type":   processedContentType,
+		"generation_tool":          "web_request",
+		"timestamp":                time.Now().UTC().Format(time.RFC3339),
 	}
 	if truncated {
 		metadata["truncated"] = true
@@ -452,15 +481,15 @@ func (t *WebRequestTool) doRequest(
 		statusMsg = fmt.Sprintf(
 			"Fetched %s but the server answered with an error (status: %d). Artifact '%s' holds its error page, not the requested content.",
 			recordedURL, resp.StatusCode, filename,
-		)
+		) + errorStatusHint(resp.StatusCode)
 	}
 
 	data := map[string]any{
-		"response_status_code":   resp.StatusCode,
-		"original_content_type":  contentType,
-		"processed_content_type": processedContentType,
-		"filename":               filename,
-		"size_bytes":             len(processedBody),
+		tool.ResponseStatusCodeKey: resp.StatusCode,
+		"original_content_type":    contentType,
+		"processed_content_type":   processedContentType,
+		"filename":                 filename,
+		"size_bytes":               len(processedBody),
 	}
 	if truncated {
 		data["truncated"] = true

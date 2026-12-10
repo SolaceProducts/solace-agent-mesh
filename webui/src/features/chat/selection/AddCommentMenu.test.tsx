@@ -25,10 +25,10 @@ describe("AddCommentMenu", () => {
         expect(container).toBeEmptyDOMElement();
     });
 
-    test("shows the 'Add Comment' label and the message-square-plus icon when open", () => {
+    test("shows the 'Add Comment' label and the message-circle-plus icon when open", () => {
         const { container } = render(<AddCommentMenu isOpen position={pos} onAddComment={vi.fn()} onClose={vi.fn()} />);
         expect(screen.getByRole("button", { name: /add comment/i })).toBeInTheDocument();
-        expect(container.querySelector("svg.lucide-message-square-plus")).toBeInTheDocument();
+        expect(container.querySelector("svg.lucide-message-circle-plus")).toBeInTheDocument();
     });
 
     test("moves focus into the popover on open and restores it to the opener on close", () => {

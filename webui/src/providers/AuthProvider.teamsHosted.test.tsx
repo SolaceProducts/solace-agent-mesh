@@ -12,7 +12,6 @@ import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { AuthContext } from "@/providers/contexts/AuthContext";
-import { CsrfContext, type CsrfContextValue } from "@/providers/contexts/CsrfContext";
 
 import { FRAMED_LOGIN_BLOCKED_EVENT } from "@/utils/loginRedirect";
 
@@ -53,19 +52,12 @@ const LOGIN_URL = `${ORIGIN}/api/v1/auth/login`;
 
 const server = setupServer();
 
-const csrfValue: CsrfContextValue = {
-    fetchCsrfToken: vi.fn().mockResolvedValue("test-csrf"),
-    clearCsrfToken: vi.fn(),
-};
-
 function TestWrapper({ children }: { children: ReactNode }) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     return (
         <QueryClientProvider client={client}>
             <MockConfigProvider mockValues={{ configUseAuthorization: true, configAuthLoginUrl: LOGIN_URL, webuiServerUrl: ORIGIN }}>
-                <CsrfContext.Provider value={csrfValue}>
-                    <AuthProvider>{children}</AuthProvider>
-                </CsrfContext.Provider>
+                <AuthProvider>{children}</AuthProvider>
             </MockConfigProvider>
         </QueryClientProvider>
     );

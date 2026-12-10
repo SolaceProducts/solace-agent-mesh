@@ -466,7 +466,7 @@ func (s *Service) activityFeedbackLimit() int {
 
 func (s *Service) ActivityFeedback(ctx context.Context, q Query) (*Paginated[ActivityFeedbackRow], error) {
 	limit := s.activityFeedbackLimit()
-	rows, err := s.feedbackRepo.Search(ctx, q.OwnerUserID, q.StartDate, q.EndDate, "", "", "", limit, 0)
+	rows, err := s.feedbackRepo.Search(ctx, store.FeedbackFilter{UserID: q.OwnerUserID, StartDate: q.StartDate, EndDate: q.EndDate}, limit, 0)
 	if err != nil {
 		return nil, err
 	}

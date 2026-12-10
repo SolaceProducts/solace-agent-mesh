@@ -13,7 +13,7 @@ CrewAI's `LLM` needs the provider extra for native providers (for Anthropic: `cr
 
 ## Minimal agent
 
-This is the whole agent, `examples/minimal_crewai.py`. Set `OPENAI_API_KEY` (and `OPENAI_BASE_URL` for an OpenAI-compatible endpoint) and the SAM variables from the [quick start](../../README.md#quick-start), then run it with `python minimal_crewai.py`:
+This is the whole agent, `examples/minimal_crewai.py`. Set `OPENAI_API_KEY` (and `OPENAI_BASE_URL` for an OpenAI-compatible endpoint) and the Solace Agent Mesh variables from the [quick start](../../README.md#quick-start), then run it with `python minimal_crewai.py`:
 
 ```python
 import asyncio
@@ -123,7 +123,7 @@ separate. There is no `step_reporter` to attach.
 
 - **Per-tool scopes:** a call to a tool the user lacks the scopes for is refused by a before-tool-call hook, which
   CrewAI runs in every crew agent on both of its tool-calling paths (native and text); the tool does not run, and the
-  model gets SAM's refusal (an after-tool-call hook puts it in place of CrewAI's "blocked by hook" text). CrewAI emits
+  model gets Agent Mesh's refusal (an after-tool-call hook puts it in place of CrewAI's "blocked by hook" text). CrewAI emits
   tool events for a blocked call on one path and none on the other, so the hook reports the refusal with an event of
   its own, the same steps as in every adapter. With native tool calling the model is not offered the tool either:
   each crew agent's LLM call leaves it out of the tools it sends ([security.md](../security.md#required-scopes-rbac)).
@@ -232,7 +232,7 @@ CrewAI's own before-LLM-call hook cannot do this: it ends a kickoff only with Cr
 other exception a hook raises and makes the call anyway, so `AgentStopped` or `TaskHalted` could not come out of it.
 
 For crews run outside the mesh, `stop_guard(agent, crew)` patches the crew (CrewAI has no hook object to attach) so it
-raises `AgentStopped` at kickoff and at its next model call while SAM has stopped the agent, and returns it:
+raises `AgentStopped` at kickoff and at its next model call while Agent Mesh has stopped the agent, and returns it:
 `stop_guard(mesh_agent, Crew(...)).kickoff()`.
 
 ## Files

@@ -7,7 +7,6 @@ package httpsse
 
 import (
 	"archive/zip"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -51,6 +50,9 @@ type projectHandler struct {
 	artSvc          *artifact.ScopedService
 	logger          *slog.Logger
 	indexer         *projectIndexer
+	memoryTimeout   time.Duration
+
+	softDeleteProject func(ctx context.Context, projectID, userID string) error
 }
 
 func countUserText(s string) int {
@@ -113,36 +115,6 @@ type ProjectResponse struct {
 	UpdatedTime    *string `json:"updatedAt"`
 }
 
-func (h *projectHandler) requireProjectViewAccess(w http.ResponseWriter, r *http.Request, projectID, userID string) (*store.Project, bool) {
-	project, err := h.projectRepo.GetByID(r.Context(), projectID)
-	if err != nil {
-		h.logger.Error("get project error", "projectID", projectID, "error", err)
-		writeError(w, http.StatusInternalServerError, errInternal)
-		return nil, false
-	}
-	if project == nil {
-		writeError(w, http.StatusNotFound, errProjectNotFound)
-		return nil, false
-	}
-	if !strings.EqualFold(project.UserID, userID) {
-		allowed := false
-		if svc := h.core.ProjectSharing(); svc != nil {
-			hasAccess, accessErr := svc.HasViewAccess(r.Context(), projectID, userID)
-			if accessErr != nil {
-				h.logger.Error("check shared access error", "projectID", projectID, "userID", userID, "error", accessErr)
-				writeError(w, http.StatusInternalServerError, errInternal)
-				return nil, false
-			}
-			allowed = hasAccess
-		}
-		if !allowed {
-			writeError(w, http.StatusNotFound, errProjectNotFound)
-			return nil, false
-		}
-	}
-	return project, true
-}
-
 var (
 	errOwnerNotFound  = errors.New("project not found")
 	errOwnerForbidden = errors.New("forbidden")
@@ -157,7 +129,7 @@ func checkProjectOwnership(ctx context.Context, repo *store.ProjectRepo, logger 
 	if project == nil {
 		return nil, errOwnerNotFound
 	}
-	if !strings.EqualFold(project.UserID, userID) {
+	if !artifact.SameOwner(project.UserID, userID) {
 		return nil, errOwnerForbidden
 	}
 	return project, nil
@@ -172,15 +144,6 @@ func writeOwnershipError(w http.ResponseWriter, err error, forbiddenMsg string) 
 	default:
 		writeError(w, http.StatusInternalServerError, errInternal)
 	}
-}
-
-func (h *projectHandler) requireProjectOwnership(w http.ResponseWriter, r *http.Request, projectID, userID, action string) (*store.Project, bool) {
-	project, err := checkProjectOwnership(r.Context(), h.projectRepo, h.logger, projectID, userID)
-	if err != nil {
-		writeOwnershipError(w, err, "not authorized to "+action+" this project")
-		return nil, false
-	}
-	return project, true
 }
 
 func (h *projectHandler) createProjectWithOwner(ctx context.Context, project *store.Project) error {
@@ -226,44 +189,9 @@ func (h *projectHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	req.Name = strings.TrimSpace(req.Name)
-	if req.Name == "" || countUserText(req.Name) > maxProjectNameLength {
-		writeError(w, http.StatusBadRequest, errProjectNameInvalid)
-		return
-	}
-	if err := h.checkDescriptionLength(req.Description); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if err := h.checkInstructionsLength(req.SystemPrompt); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	userID := resolveUserID(r, h.core)
-
-	exists, err := h.projectRepo.NameExistsForUser(r.Context(), req.Name, userID, "")
-	if err != nil {
-		h.logger.Error("check project name uniqueness error", "userID", userID, "error", err)
-		writeError(w, http.StatusInternalServerError, errInternal)
-		return
-	}
-	if exists {
-		writeError(w, http.StatusConflict, errProjectNameExists)
-		return
-	}
-
-	project := &store.Project{
-		Name:           req.Name,
-		UserID:         userID,
-		Description:    req.Description,
-		SystemPrompt:   req.SystemPrompt,
-		DefaultAgentID: req.DefaultAgentID,
-	}
-
-	if err := h.createProjectWithOwner(r.Context(), project); err != nil {
-		h.logger.Error("create project error", "userID", userID, "error", err)
-		writeError(w, http.StatusInternalServerError, errInternal)
+	project, fail := h.createProject(r.Context(), resolveUserID(r, h.core), projectFields(req))
+	if fail != nil {
+		fail.write(w)
 		return
 	}
 
@@ -273,23 +201,9 @@ func (h *projectHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 func (h *projectHandler) handleList(w http.ResponseWriter, r *http.Request) {
 	userID := resolveUserID(r, h.core)
 
-	var projects []*store.Project
-	var err error
-
-	if svc := h.core.ProjectSharing(); svc != nil {
-		sharedIDs, sharedErr := svc.GetSharedProjectIDs(r.Context(), userID)
-		if sharedErr != nil {
-			h.logger.Error("get shared project IDs error", "userID", userID, "error", sharedErr)
-			projects, err = h.projectRepo.ListByUser(r.Context(), userID)
-		} else {
-			projects, err = h.projectRepo.ListAccessible(r.Context(), userID, sharedIDs)
-		}
-	} else {
-		projects, err = h.projectRepo.ListByUser(r.Context(), userID)
-	}
-	if err != nil {
-		h.logger.Error("list projects error", "error", err)
-		writeError(w, http.StatusInternalServerError, errInternal)
+	projects, fail := h.accessibleProjects(r.Context(), userID)
+	if fail != nil {
+		fail.write(w)
 		return
 	}
 
@@ -317,16 +231,13 @@ func (h *projectHandler) handleGet(w http.ResponseWriter, r *http.Request) {
 	}
 	userID := resolveUserID(r, h.core)
 
-	project, ok := h.requireProjectViewAccess(w, r, projectID, userID)
-	if !ok {
+	project, fail := h.viewableProject(r.Context(), projectID, userID)
+	if fail != nil {
+		fail.write(w)
 		return
 	}
 
-	resp := projectToResponse(project)
-	if h.artSvc != nil {
-		count := countProjectArtifacts(r.Context(), h.artSvc, userID, project.UserID, project.ID)
-		resp.ArtifactCount = &count
-	}
+	resp := h.withArtifactCount(r.Context(), projectToResponse(project), project, userID)
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -338,8 +249,9 @@ func (h *projectHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	userID := resolveUserID(r, h.core)
 
-	project, ok := h.requireProjectOwnership(w, r, projectID, userID, "update")
-	if !ok {
+	project, fail := h.ownedProject(r.Context(), projectID, userID, "update")
+	if fail != nil {
+		fail.write(w)
 		return
 	}
 
@@ -349,53 +261,13 @@ func (h *projectHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.Name != nil {
-		trimmed := strings.TrimSpace(*req.Name)
-		if trimmed == "" || countUserText(trimmed) > maxProjectNameLength {
-			writeError(w, http.StatusBadRequest, errProjectNameInvalid)
-			return
-		}
-		*req.Name = trimmed
-	}
-
-	if err := h.checkDescriptionLength(req.Description); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if err := h.checkInstructionsLength(req.SystemPrompt); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	if req.Name != nil {
-		exists, err := h.projectRepo.NameExistsForUser(r.Context(), *req.Name, userID, projectID)
-		if err != nil {
-			h.logger.Error("check project name uniqueness error", "projectID", projectID, "userID", userID, "error", err)
-			writeError(w, http.StatusInternalServerError, errInternal)
-			return
-		}
-		if exists {
-			writeError(w, http.StatusConflict, errProjectNameExists)
-			return
-		}
-	}
-
-	if req.Name != nil {
-		project.Name = *req.Name
-	}
-	if req.Description != nil {
-		project.Description = req.Description
-	}
-	if req.SystemPrompt != nil {
-		project.SystemPrompt = req.SystemPrompt
-	}
-	if req.DefaultAgentID != nil {
-		project.DefaultAgentID = req.DefaultAgentID
-	}
-
-	if err := h.projectRepo.Update(r.Context(), project); err != nil {
-		h.logger.Error("update project error", "projectID", projectID, "userID", userID, "error", err)
-		writeError(w, http.StatusInternalServerError, errInternal)
+	if fail := h.updateProject(r.Context(), project, userID, projectChanges{
+		Name:           req.Name,
+		Description:    changeTo(req.Description),
+		SystemPrompt:   changeTo(req.SystemPrompt),
+		DefaultAgentID: changeTo(req.DefaultAgentID),
+	}); fail != nil {
+		fail.write(w)
 		return
 	}
 
@@ -410,19 +282,34 @@ func (h *projectHandler) handlePin(w http.ResponseWriter, r *http.Request) {
 	}
 	userID := resolveUserID(r, h.core)
 
-	project, ok := h.requireProjectOwnership(w, r, projectID, userID, "pin")
-	if !ok {
+	project, fail := h.ownedProject(r.Context(), projectID, userID, "pin")
+	if fail != nil {
+		fail.write(w)
 		return
 	}
 
-	project.IsPinned = !project.IsPinned
-	if err := h.projectRepo.Update(r.Context(), project); err != nil {
-		h.logger.Error("toggle project pin error", "projectID", projectID, "userID", userID, "error", err)
-		writeError(w, http.StatusInternalServerError, errInternal)
+	pinned := !project.IsPinned
+	if fail := h.updateProject(r.Context(), project, userID, projectChanges{IsPinned: &pinned}); fail != nil {
+		fail.write(w)
 		return
 	}
 
 	writeJSON(w, http.StatusOK, projectToResponse(project))
+}
+
+func (h *projectHandler) softDelete(ctx context.Context, projectID, userID string) error {
+	if h.softDeleteProject != nil {
+		return h.softDeleteProject(ctx, projectID, userID)
+	}
+	return h.projectRepo.SoftDelete(ctx, projectID, userID)
+}
+
+func (h *projectHandler) abandonedByClient(ctx context.Context, projectID string) bool {
+	if ctx.Err() == nil {
+		return false
+	}
+	h.logger.Debug("project delete abandoned by the client", "projectID", projectID)
+	return true
 }
 
 func (h *projectHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
@@ -433,24 +320,13 @@ func (h *projectHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	userID := resolveUserID(r, h.core)
 
-	if _, ok := h.requireProjectOwnership(w, r, projectID, userID, "delete"); !ok {
+	if _, fail := h.ownedProject(r.Context(), projectID, userID, "delete"); fail != nil {
+		fail.write(w)
 		return
 	}
-
-	if err := h.projectRepo.SoftDelete(r.Context(), projectID, userID); err != nil {
-		h.logger.Error("soft delete project error", "projectID", projectID, "userID", userID, "error", err)
-		writeError(w, http.StatusInternalServerError, errInternal)
+	if fail := h.deleteProject(r.Context(), projectID, userID); fail != nil {
+		fail.write(w)
 		return
-	}
-
-	if err := h.projectRepo.SoftDeleteSessionsByProject(r.Context(), projectID, userID); err != nil {
-		h.logger.Error("cascade delete sessions error", "projectID", projectID, "error", err)
-	}
-
-	if svc := h.core.ProjectSharing(); svc != nil {
-		if err := svc.DeleteAllShares(r.Context(), projectID); err != nil {
-			h.logger.Error("cascade delete shares error", "projectID", projectID, "error", err)
-		}
 	}
 
 	w.WriteHeader(http.StatusNoContent)
@@ -464,8 +340,9 @@ func (h *projectHandler) handleListArtifacts(w http.ResponseWriter, r *http.Requ
 	}
 	userID := resolveUserID(r, h.core)
 
-	project, ok := h.requireProjectViewAccess(w, r, projectID, userID)
-	if !ok {
+	project, fail := h.viewableProject(r.Context(), projectID, userID)
+	if fail != nil {
+		fail.write(w)
 		return
 	}
 
@@ -522,114 +399,33 @@ func (h *projectHandler) handleExport(w http.ResponseWriter, r *http.Request) {
 	}
 	userID := resolveUserID(r, h.core)
 
-	project, ok := h.requireProjectOwnership(w, r, projectID, userID, "export")
-	if !ok {
+	project, fail := h.ownedProject(r.Context(), projectID, userID, "export")
+	if fail != nil {
+		fail.write(w)
 		return
 	}
 
-	ctx := r.Context()
-	storageSessionID := projectSessionPrefix + projectID
-
-	var infos []ArtifactInfoResponse
-	if h.artSvc != nil {
-		var err error
-		infos, err = listScopeArtifactInfos(ctx, h.artSvc, userID, storageSessionID)
-		if err != nil {
-			h.logger.Error("list project artifacts for export error", "error", err)
-			writeError(w, http.StatusInternalServerError, "internal error")
-			return
-		}
+	exp, fail := h.collectProjectExport(r.Context(), project, userID)
+	if fail != nil {
+		fail.write(w)
+		return
 	}
-
-	manifest := make([]artifactManifestEntry, 0, len(infos))
-	var totalSize int64
-	for _, info := range infos {
-		entry := artifactManifestEntry{
-			Filename: info.Filename,
-			MIMEType: "application/octet-stream",
-			Size:     info.Size,
-			Metadata: map[string]any{},
-		}
-		if info.MIMEType != nil && *info.MIMEType != "" {
-			entry.MIMEType = *info.MIMEType
-		}
-		if info.Description != nil {
-			entry.Metadata["description"] = *info.Description
-		}
-		if info.Source != nil {
-			entry.Metadata["source"] = *info.Source
-		}
-		entry.Tags = info.Tags
-		manifest = append(manifest, entry)
-		totalSize += info.Size
-	}
-
-	exportData := projectExportData{
-		Version:    "1.0",
-		ExportedAt: time.Now().UnixMilli(),
-		Project: projectExportMeta{
-			Name:           project.Name,
-			Description:    project.Description,
-			SystemPrompt:   project.SystemPrompt,
-			DefaultAgentID: project.DefaultAgentID,
-			Metadata: projectExportMetaSummary{
-				OriginalCreatedAt: project.CreatedAt,
-				ArtifactCount:     len(manifest),
-				TotalSizeBytes:    totalSize,
-			},
-		},
-		Artifacts: manifest,
-	}
-
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
-
-	jsonData, err := json.MarshalIndent(exportData, "", "  ")
+	manifestJSON, err := json.MarshalIndent(h.epochExportData(exp, time.Now().UnixMilli()), "", "  ")
 	if err != nil {
 		h.logger.Error("marshal project export error", "error", err)
 		writeError(w, http.StatusInternalServerError, errInternal)
 		return
 	}
-	pw, err := zw.Create("project.json")
-	if err != nil {
-		h.logger.Error("create zip entry error", "error", err)
-		writeError(w, http.StatusInternalServerError, errInternal)
-		return
-	}
-	if _, err := pw.Write(jsonData); err != nil {
-		h.logger.Error("write zip entry error", "error", err)
-		writeError(w, http.StatusInternalServerError, errInternal)
+	archive, fail := h.zipProjectExport(r.Context(), userID, exp, manifestJSON)
+	if fail != nil {
+		fail.write(w)
 		return
 	}
 
-	if h.artSvc != nil {
-		for _, entry := range manifest {
-			loc := h.artSvc.Resolve("", userID, storageSessionID, entry.Filename)
-			content, _, err := h.artSvc.Inner.Load(ctx, loc, nil)
-			if err != nil {
-				h.logger.Warn("load artifact for export error", "key", entry.Filename, "error", err)
-				continue
-			}
-			aw, err := zw.Create(zipArtifactDir + entry.Filename)
-			if err != nil {
-				h.logger.Warn("create zip artifact entry error", "key", entry.Filename, "error", err)
-				continue
-			}
-			_, _ = aw.Write(content)
-		}
-	}
-
-	if err := zw.Close(); err != nil {
-		h.logger.Error("close zip error", "error", err)
-		writeError(w, http.StatusInternalServerError, errInternal)
-		return
-	}
-
-	safeName := strings.ReplaceAll(project.Name, " ", "_")
 	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="project_%s.zip"`, safeName))
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, exportFilename(project.Name)))
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(buf.Bytes())
+	_, _ = w.Write(archive)
 }
 
 func (h *projectHandler) handleImport(w http.ResponseWriter, r *http.Request) {
@@ -651,133 +447,27 @@ func (h *projectHandler) handleImport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "failed to read file")
 		return
 	}
-	if int64(len(fileBytes)) > maxZipUploadBytes {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("ZIP file exceeds maximum allowed size of %d MB", maxZipUploadBytes>>20))
-		return
-	}
 
-	zr, err := zip.NewReader(bytes.NewReader(fileBytes), int64(len(fileBytes)))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid ZIP file")
+	imported, fail := h.importProject(r.Context(), projectImportRequest{
+		Archive: fileBytes, OptionsJSON: r.FormValue("options"), UserID: resolveUserID(r, h.core),
+		Versions: []string{exportVersionEpoch, exportVersionInstant},
+	})
+	if fail != nil {
+		fail.write(w)
 		return
 	}
-
-	var exportData projectExportData
-	foundProjectJSON := false
-	for _, f := range zr.File {
-		if f.Name == "project.json" {
-			rc, err := f.Open()
-			if err != nil {
-				writeError(w, http.StatusBadRequest, "cannot read project.json")
-				return
-			}
-			data, _ := io.ReadAll(rc)
-			_ = rc.Close()
-			if err := json.Unmarshal(data, &exportData); err != nil {
-				writeError(w, http.StatusBadRequest, "invalid project.json format")
-				return
-			}
-			foundProjectJSON = true
-			break
-		}
-	}
-	if !foundProjectJSON {
-		writeError(w, http.StatusBadRequest, "ZIP must contain project.json")
-		return
-	}
-	if exportData.Version != "1.0" {
-		writeError(w, http.StatusBadRequest, "unsupported export version: "+exportData.Version)
-		return
-	}
-
-	ctx := r.Context()
-	userID := resolveUserID(r, h.core)
-
-	projectName := exportData.Project.Name
-	if optStr := r.FormValue("options"); optStr != "" {
-		var opts struct {
-			PreserveName bool   `json:"preserveName"`
-			CustomName   string `json:"customName"`
-		}
-		dec := json.NewDecoder(strings.NewReader(optStr))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&opts); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid options: "+err.Error())
-			return
-		}
-		if name := strings.TrimSpace(opts.CustomName); name != "" {
-			projectName = name
-		}
-	}
-	projectName = strings.TrimSpace(projectName)
-	if projectName == "" || countUserText(projectName) > maxProjectNameLength {
-		writeError(w, http.StatusBadRequest, errProjectNameInvalid)
-		return
-	}
-	if err := h.checkDescriptionLength(exportData.Project.Description); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if err := h.checkInstructionsLength(exportData.Project.SystemPrompt); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	var totalArtifactBytes int64
-	for _, f := range zr.File {
-		if !strings.HasPrefix(f.Name, zipArtifactDir) || f.FileInfo().IsDir() {
-			continue
-		}
-		if f.UncompressedSize64 > maxPerFileUploadBytes {
-			continue
-		}
-		totalArtifactBytes += int64(f.UncompressedSize64)
-	}
-	if totalArtifactBytes > maxProjectSizeBytes {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("project size exceeds maximum allowed of %d MB", maxProjectSizeBytes>>20))
-		return
-	}
-	project := &store.Project{
-		Name:           projectName,
-		UserID:         userID,
-		Description:    exportData.Project.Description,
-		SystemPrompt:   exportData.Project.SystemPrompt,
-		DefaultAgentID: exportData.Project.DefaultAgentID,
-	}
-	if err := h.createProjectWithOwner(ctx, project); err != nil {
-		h.logger.Error("create imported project error", "error", err)
-		writeError(w, http.StatusInternalServerError, errInternal)
-		return
-	}
-
-	pu := &store.ProjectUser{
-		ProjectID:     project.ID,
-		UserID:        userID,
-		Role:          "owner",
-		AddedByUserID: userID,
-	}
-	if err := h.projectUserRepo.AddUser(ctx, pu); err != nil {
-		h.logger.Warn("add owner to imported project", "error", err, "projectID", project.ID, "userID", userID)
-	}
-
-	manifestByName := make(map[string]artifactManifestEntry, len(exportData.Artifacts))
-	for _, entry := range exportData.Artifacts {
-		manifestByName[entry.Filename] = entry
-	}
-
-	artifactsImported, needsProcessing := h.importArtifacts(ctx, zr, manifestByName, project.ID, userID)
 
 	resStatus := http.StatusCreated
-	if needsProcessing && h.indexer != nil {
-		if taskID := h.indexer.startIndexRebuild(w, r, project.ID, userID); taskID != "" {
+	if imported.NeedsProcessing && h.indexer != nil {
+		if taskID := h.indexer.startIndexRebuild(w, r, imported.Project.ID, imported.Project.UserID); taskID != "" {
 			resStatus = http.StatusAccepted
 		}
 	}
 
 	writeJSON(w, resStatus, map[string]any{
-		"projectId":         project.ID,
-		"name":              project.Name,
-		"artifactsImported": artifactsImported,
+		"projectId":         imported.Project.ID,
+		"name":              imported.Project.Name,
+		"artifactsImported": imported.ArtifactsImported,
 	})
 }
 

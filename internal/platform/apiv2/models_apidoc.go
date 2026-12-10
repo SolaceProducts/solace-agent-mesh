@@ -86,6 +86,7 @@ that nothing is running.`},
 deployed or its latest deployment was a successful undeploy. A deploy in progress counts as
 running. After a failed model delete, read this field rather than deploymentStatus, which
 shows a failed undeploy as not_deployed.`},
+			"OwnedByLiveAgent": {Doc: "OwnedByLiveAgent is true when the dependent is an agent that belongs to another resource the platform manages. The agent has no page of its own, so show its name without a link. A caller who cannot read that resource is not shown the agent at all."},
 		},
 	}
 }
@@ -104,8 +105,14 @@ aws_iam, gcp_service_account, azure_workload_identity, or oauth2_delegated. Any 
 fails with 422, with the error on authConfig.type. Matching is exact, so APIKey fails. Optional, and read only when
 authConfig carries no type.`},
 			"AuthConfig": {Doc: `AuthConfig holds the credential fields the auth type defines. A value of <REDACTED> fails with
-422, because reads send it in place of a stored secret.`},
-			"ModelParams":    {Doc: "ModelParams are the generation parameters forwarded to the provider."},
+422, because reads send it in place of a stored secret. Send each value itself, such as api_key.
+A key ending in _file, or a value that names an environment variable or a vault secret on the
+server, fails with 422. So does a vertex_credentials or auth_credentials value that is not a
+service-account key, which has "type": "service_account". api_ca_cert and oauth_ca_cert are the
+exception: each names a certificate authority (CA) certificate file on the server, which
+Agent Mesh reads. A model that needs a key carries it here.`},
+			"ModelParams": {Doc: `ModelParams are the generation parameters forwarded to the provider. The authConfig rules for
+_file keys, environment variable and vault references, and Vertex credentials apply here too. Put a credential in authConfig: reads return modelParams as saved, without redaction.`},
 			"ModelType":      {Doc: "ModelType is the kind of model: chat or decision. Defaults to chat."},
 			"Description":    {Doc: "Description says what the model is for."},
 			"MaxInputTokens": {Doc: "MaxInputTokens caps the prompt, in tokens. Leave it out to use the provider's own limit."},
@@ -140,8 +147,15 @@ A field sent as <REDACTED>, the value reads return for a secret, keeps its store
 request also changes provider, authConfig replaces the stored credentials instead and a secret
 sent as <REDACTED> is dropped, so send the new provider's credentials in the same request. A type,
 when sent and not null, must be a string naming a supported auth type. Anything else fails with
-422, with the error on authConfig.type.`},
-			"ModelParams": {Doc: "ModelParams replaces every generation parameter. Leave it out to keep them. Null fails with 422."},
+422, with the error on authConfig.type. A key ending in _file, a value that names an environment variable or a
+vault secret on the server, and a Vertex credential that is not a service-account key fail with
+422, as on create, unless the model already holds that setting and you send it back unchanged. Saving the
+model removes such a setting that it already holds, so send the value itself in its place. api_ca_cert
+and oauth_ca_cert are the exception: each names a certificate authority (CA) certificate file on the
+server, which Agent Mesh reads.`},
+			"ModelParams": {Doc: `ModelParams replaces every generation parameter. Leave it out to keep them. Null fails with 422.
+The authConfig rules for _file keys, environment variable and vault references, and Vertex
+credentials apply here too. Saving the model removes such a parameter that it already holds.`},
 			"Description": {Doc: "Description says what the model is for. Leave it out to keep it, or send null to clear it."},
 			"MaxInputTokens": {Doc: `MaxInputTokens caps the prompt, in tokens. Leave it out to keep it, or send null to use the
 provider's limit.`},

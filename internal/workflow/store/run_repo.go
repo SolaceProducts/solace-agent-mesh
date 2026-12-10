@@ -103,6 +103,26 @@ func NewRunRepo(db *DB) *RunRepo { return &RunRepo{db: db} }
 
 func (r *PausedRepo) Runs() *RunRepo { return &RunRepo{db: r.db} }
 
+var ErrReadOnly = errors.New("workflow store is read-only")
+
+func (r *RunRepo) AcceptsWrites(ctx context.Context) error {
+	if r.db.Dialect() != "postgres" {
+		var one int
+		if err := r.db.QueryRowContext(ctx, `SELECT 1`).Scan(&one); err != nil {
+			return fmt.Errorf("reach workflow store: %w", err)
+		}
+		return nil
+	}
+	var readOnly string
+	if err := r.db.QueryRowContext(ctx, `SHOW transaction_read_only`).Scan(&readOnly); err != nil {
+		return fmt.Errorf("reach workflow store: %w", err)
+	}
+	if readOnly != "off" {
+		return ErrReadOnly
+	}
+	return nil
+}
+
 func (r *RunRepo) lockRun(ctx context.Context, tx *dbutil.Tx, executionID string) (*WorkflowRun, error) {
 	q := `SELECT ` + runColumns + ` FROM workflow_checkpoint WHERE execution_id = ?`
 	if r.db.Dialect() == "postgres" {
@@ -387,6 +407,15 @@ func (r *RunRepo) Fence(ctx context.Context, executionID string, h Holder) (bool
 		return false, fmt.Errorf("fence workflow run: %w", err)
 	}
 	return run == nil || h.holds(run), nil
+}
+
+func (r *RunRepo) ParkedBy(ctx context.Context, executionID string, h Holder) (bool, error) {
+	run, err := dbutil.QueryRow[WorkflowRun](ctx, r.db,
+		`SELECT status, held_by, holder_epoch FROM workflow_checkpoint WHERE execution_id = ?`, executionID)
+	if err != nil {
+		return false, fmt.Errorf("check workflow run is parked: %w", err)
+	}
+	return run != nil && run.Status == RunParked && run.HolderEpoch == h.stored(), nil
 }
 
 func (r *RunRepo) LiveRunForTask(ctx context.Context, workflowName, taskID string) (*WorkflowRun, error) {
@@ -855,6 +884,27 @@ func (r *RunRepo) ParkedDueToWake(ctx context.Context, workflowName string, cuto
 		after = WakeCursor{WakeAt: last.WakeAt, ExecutionID: last.ExecutionID}
 	}
 	return ids, after, nil
+}
+
+func (r *RunRepo) ParkedRuns(ctx context.Context, workflowName, afterExecutionID, beforeExecutionID string, limit int) ([]string, error) {
+	type idRow struct {
+		ExecutionID string `db:"execution_id"`
+	}
+	if afterExecutionID == "" {
+		afterExecutionID = uuidBeforeEveryExecutionID
+	}
+	rows, err := dbutil.QueryRows[idRow](ctx, r.db,
+		`SELECT execution_id FROM workflow_checkpoint
+		 WHERE workflow_name = ? AND status = 'parked' AND ended_at IS NULL AND execution_id > ? AND execution_id < ?
+		 ORDER BY execution_id ASC LIMIT ?`, workflowName, afterExecutionID, beforeExecutionID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("parked workflow runs: %w", err)
+	}
+	ids := make([]string, len(rows))
+	for i := range rows {
+		ids[i] = rows[i].ExecutionID
+	}
+	return ids, nil
 }
 
 func (r *RunRepo) DeleteHeldPastDeadline(ctx context.Context, cutoff int64, limit int) (int64, error) {

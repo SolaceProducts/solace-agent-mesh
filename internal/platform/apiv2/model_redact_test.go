@@ -8,8 +8,6 @@ package apiv2
 import (
 	"reflect"
 	"testing"
-
-	platpkg "github.com/SolaceProducts/solace-agent-mesh/internal/platform"
 )
 
 func TestRedactModelAuthConfig(t *testing.T) {
@@ -168,13 +166,5 @@ func TestRedactModelAuthConfigDoesNotAliasNestedValues(t *testing.T) {
 
 	if nested["x"] != "original" {
 		t.Errorf("mutating the result changed the stored nested map: %v", nested)
-	}
-}
-
-func TestModelAuthSecretKeysCoverSupportedAuthTypes(t *testing.T) {
-	for _, authType := range platpkg.SupportedModelAuthTypes {
-		if _, ok := modelAuthSecretKeys[authType]; !ok {
-			t.Errorf("auth type %q has no entry in modelAuthSecretKeys; add it (an empty list if it has no secrets)", authType)
-		}
 	}
 }

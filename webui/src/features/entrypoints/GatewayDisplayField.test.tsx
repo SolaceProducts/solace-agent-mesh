@@ -33,6 +33,19 @@ describe("GatewayDisplayField", () => {
         expect(screen.queryByText("—")).not.toBeInTheDocument();
     });
 
+    test("shows the empty label instead of the dash for a blank value", () => {
+        render(<GatewayDisplayField label="Run As Service Account" value="" fieldType="system_user_select" emptyLabel="default (not set)" />);
+
+        expect(screen.getByText("default (not set)")).toBeInTheDocument();
+        expect(screen.queryByText("—")).not.toBeInTheDocument();
+    });
+
+    test("shows a set value rather than the empty label", () => {
+        render(<GatewayDisplayField label="Run As Service Account" value="helpdesk" fieldType="system_user_select" emptyLabel="default (not set)" />);
+
+        expect(screen.getByText("helpdesk")).toBeInTheDocument();
+    });
+
     test("lists every entry of a list value", () => {
         render(<GatewayDisplayField label="Allowed email domains" value={["example.com", "example.org"]} fieldType="text" />);
 

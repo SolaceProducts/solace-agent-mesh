@@ -28,8 +28,8 @@ func TestSkillService_DeleteWithCleanup(t *testing.T) {
 		storeFails  bool
 		wantZIPGone bool
 	}{
-		{name: "removes the record, runtime ZIP and directory", wantZIPGone: true},
-		{name: "a storage failure leaves the delete done", storeFails: true},
+		{name: "removes the record and directory and leaves the runtime ZIP to the outbox step"},
+		{name: "a storage that cannot delete does not stop the delete", storeFails: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

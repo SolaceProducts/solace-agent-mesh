@@ -36,7 +36,7 @@ func TestListSharedArtifacts_ListErrorReturnsEmpty(t *testing.T) {
 	}
 
 	link := &store.SharedLink{UserID: "user-1", SessionID: "sess-1"}
-	got := h.listSharedArtifacts(t.Context(), link, h.scopeFromLoadedTasks("user-1", link, nil))
+	got := h.listSharedArtifacts(t.Context(), link, h.scopeFromLoadedTasks("user-1", link, nil), noShareCutoff)
 	if len(got) != 0 {
 		t.Fatalf("expected empty slice on list error, got %d entries", len(got))
 	}
@@ -45,7 +45,7 @@ func TestListSharedArtifacts_ListErrorReturnsEmpty(t *testing.T) {
 func TestListSharedArtifacts_NilServiceReturnsEmpty(t *testing.T) {
 	h := &shareLinkHandler{logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	link := &store.SharedLink{UserID: "user-1", SessionID: "sess-1"}
-	if got := h.listSharedArtifacts(t.Context(), link, h.scopeFromLoadedTasks("user-1", link, nil)); len(got) != 0 {
+	if got := h.listSharedArtifacts(t.Context(), link, h.scopeFromLoadedTasks("user-1", link, nil), noShareCutoff); len(got) != 0 {
 		t.Fatalf("expected empty slice with nil artSvc, got %d entries", len(got))
 	}
 }

@@ -12,13 +12,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent/extensions/sessioncontrol"
-	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/a2arpc"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/auth"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/store"
@@ -48,55 +46,9 @@ func compactSetup(t *testing.T, agentName string, reply fakeAgentReply) (
 	}
 
 	if reply != nil {
-		brk := broker.NewDevBroker()
-		if err := brk.Connect(t.Context()); err != nil {
-			t.Fatalf("dev broker connect: %v", err)
-		}
-		t.Cleanup(func() { _ = brk.Disconnect(context.Background()) })
-
-		const ns = "test-ns"
-		const gw = "test-gw"
-
-		agentQ, qErr := brk.CreateQueue("agent-req", broker.QueueOptions{Named: true})
-		if qErr != nil {
-			t.Fatalf("create agent queue: %v", qErr)
-		}
-		if subErr := brk.Subscribe(agentQ, a2a.AgentRequestTopic(ns, agentName)); subErr != nil {
-			t.Fatalf("subscribe agent topic: %v", subErr)
-		}
-		client := a2arpc.New(a2arpc.Config{Broker: brk, Namespace: ns, GatewayID: gw, Timeout: 2 * time.Second})
-		core.SetRPCClient(client)
-
-		loopCtx, cancelLoops := context.WithCancel(t.Context())
-
-		var wg sync.WaitGroup
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for {
-				msg, err := brk.Receive(loopCtx, agentQ)
-				if err != nil {
-					return
-				}
-				if msg == nil {
-					continue
-				}
-				var req a2a.Request
-				if jErr := json.Unmarshal(msg.Payload, &req); jErr != nil {
-					msg.Ack()
-					continue
-				}
-				props := a2a.DecodeUserProperties(msg.UserProperties)
-				resp := reply(&req)
-				resp.JSONRPC = "2.0"
-				resp.ID = req.ID
-				payload, _ := json.Marshal(resp)
-				_ = brk.Publish(loopCtx, props.ReplyTo, &broker.Message{Payload: payload})
-				msg.Ack()
-			}
-		}()
-		t.Cleanup(wg.Wait)
-		t.Cleanup(cancelLoops)
+		startFakeRPCAgent(t, core, agentName, func(req *a2a.Request, _ a2a.UserProperties) *a2a.Response {
+			return reply(req)
+		})
 	}
 
 	h := &sessionHandler{

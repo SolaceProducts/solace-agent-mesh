@@ -13,4 +13,5 @@ export const shareKeys = {
     sharedWithMeAll: () => [...shareKeys.all, "shared-with-me"] as const,
     sharedWithMe: (userId: string) => [...shareKeys.all, "shared-with-me", userId] as const,
     view: (shareId: string) => [...shareKeys.all, "view", shareId] as const,
+    viewAs: (shareId: string, previewInviteeId: string | null) => [...shareKeys.view(shareId), previewInviteeId] as const,
 };

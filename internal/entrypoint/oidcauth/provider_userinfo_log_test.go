@@ -134,8 +134,8 @@ func TestMintFromOIDCResponse_UserInfoFailureLogSaysWhy(t *testing.T) {
 			p.oidcClient = client
 			p.logger = slog.New(slog.NewJSONHandler(&buf, nil))
 
-			_, _, _, fail := p.mintFromOIDCResponse(t.Context(), httptest.NewRecorder(),
-				&TokenResponse{AccessToken: userInfoTestAccessToken}, "webui_login", "")
+			_, _, _, fail := p.mintFromOIDCResponse(t.Context(),
+				&TokenResponse{AccessToken: userInfoTestAccessToken}, "webui_login", "", "")
 			if fail == nil || fail.reason != authReasonOIDCUserinfoFail {
 				t.Fatalf("fail = %+v, want the userinfo failure", fail)
 			}
@@ -168,8 +168,8 @@ func TestMintFromOIDCResponse_UserInfoFailureLogForUnclassifiedError(t *testing.
 	p := newTestProvider(t, &fakeOIDCClient{})
 	p.logger = slog.New(slog.NewJSONHandler(&buf, nil))
 
-	_, _, _, fail := p.mintFromOIDCResponse(t.Context(), httptest.NewRecorder(),
-		&TokenResponse{AccessToken: userInfoTestAccessToken}, "", "")
+	_, _, _, fail := p.mintFromOIDCResponse(t.Context(),
+		&TokenResponse{AccessToken: userInfoTestAccessToken}, "", "", "")
 	if fail == nil {
 		t.Fatal("expected the userinfo failure")
 	}

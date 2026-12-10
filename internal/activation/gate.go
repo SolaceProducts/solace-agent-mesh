@@ -24,7 +24,6 @@ var pathsOpenBeforeActivation = map[string]bool{
 	"/api/v1/config":                   true,
 	"/api/v1/config/features":          true,
 	"/api/v1/config/capabilities":      true,
-	"/api/v1/csrf-token":               true,
 	"/api/v2/chat/config":              true,
 	"/api/v2/chat/config/login":        true,
 	"/api/v1/version":                  true,

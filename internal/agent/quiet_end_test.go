@@ -131,6 +131,15 @@ func TestQuietEnd_NotOfferedOutsideAnAllowedScheduledRoot(t *testing.T) {
 			if offersQuietEnd(calls[0]) {
 				t.Fatal("end_run_quietly offered to a task the scheduler did not allow to end quietly")
 			}
+			var toolReply string
+			for _, m := range calls[1].Messages {
+				if m.Role == "tool" && m.ToolCallID == "call-quiet" {
+					toolReply = m.Content
+				}
+			}
+			if !strings.Contains(toolReply, tool.AgentUnknownToolHint) {
+				t.Fatalf("tool reply = %q, want the agent-facing unknown tool guidance", toolReply)
+			}
 			if _, set := task.Metadata["runOutcome"]; set {
 				t.Fatalf("runOutcome set on a task that was not offered the quiet end: %v", task.Metadata)
 			}
@@ -288,11 +297,11 @@ func TestQuietEnd_PodKilledBeforePublishingStillEndsQuietlyOnRedelivery(t *testi
 		ToolCalls:    []llm.ToolCall{quietCall("call-quiet", `{"summary": "No new tickets."}`)},
 		FinishReason: "tool_calls",
 	})
-	if _, err := agent.handleTask(t.Context(), continuedTaskID, quietAllowedMessage("Check the queue."), scheduledProps(), taskDelivery{}); err != nil {
+	if _, _, err := agent.handleTask(t.Context(), continuedTaskID, quietAllowedMessage("Check the queue."), scheduledProps(), taskDelivery{}); err != nil {
 		t.Fatalf("first delivery: %v", err)
 	}
 
-	resp, err := agent.handleTask(t.Context(), continuedTaskID, quietAllowedMessage("Check the queue."), scheduledProps(), taskDelivery{redelivered: true})
+	resp, _, err := agent.handleTask(t.Context(), continuedTaskID, quietAllowedMessage("Check the queue."), scheduledProps(), taskDelivery{redelivered: true})
 
 	if err != nil {
 		t.Fatalf("redelivery: %v", err)
@@ -402,12 +411,12 @@ func TestQuietEnd_RedeliveredFinalStillListsTheFilesAPeerSaved(t *testing.T) {
 	)
 	registerDeckPeer(t, agent)
 	msg := quietAllowedMessage("Check on the analyst.")
-	first, err := agent.handleTask(t.Context(), continuedTaskID, msg, scheduledProps(), taskDelivery{})
+	first, _, err := agent.handleTask(t.Context(), continuedTaskID, msg, scheduledProps(), taskDelivery{})
 	if err != nil {
 		t.Fatalf("first delivery: %v", err)
 	}
 
-	again, err := agent.handleTask(t.Context(), continuedTaskID, msg, scheduledProps(), taskDelivery{redelivered: true})
+	again, _, err := agent.handleTask(t.Context(), continuedTaskID, msg, scheduledProps(), taskDelivery{redelivered: true})
 
 	if err != nil {
 		t.Fatalf("redelivery: %v", err)

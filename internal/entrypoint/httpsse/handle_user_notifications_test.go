@@ -178,3 +178,30 @@ func userNotifQueueCount(m *SSEManager, userID string) int {
 	defer m.userNotif.mu.Unlock()
 	return len(m.userNotif.queues[userID])
 }
+
+func TestUserNotificationsEndpoint_EveryStreamHearsOrganizationWideRevokes(t *testing.T) {
+	adapter, _, _ := setupTestAdapter(t)
+	srv := httptest.NewServer(adapter.Handler())
+	t.Cleanup(srv.Close)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/api/v1/sse/notifications", nil)
+	if err != nil {
+		t.Fatalf("NewRequest(GET /api/v1/sse/notifications): %v", err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET /api/v1/sse/notifications: %v", err)
+	}
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	reader := newStreamReader(resp)
+	reader.wait(t, "notification stream established", 2*time.Second)
+
+	if err := adapter.sseManager.broadcastShareRevocation(shareEventChatShared, chatSharedEvent{RevocationID: "rev-org-1", Reason: shareReasonRevoked}); err != nil {
+		t.Fatalf("broadcastShareRevocation(rev-org-1): %v", err)
+	}
+
+	got := reader.wait(t, "rev-org-1", 2*time.Second)
+	if !strings.Contains(got, "event: "+shareEventChatShared) || !strings.Contains(got, `{"revocationId":"rev-org-1","reason":"revoked"}`) {
+		t.Errorf("stream after an organization-wide revoke = %q, want a chat_shared frame naming only rev-org-1 and the reason", got)
+	}
+}

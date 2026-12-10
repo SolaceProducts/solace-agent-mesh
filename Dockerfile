@@ -119,7 +119,7 @@ LABEL org.opencontainers.image.licenses="LicenseRef-Solace-Proprietary" \
 # busts the apt-layer cache and forces a fresh pull the next time a chromium CVE
 # is disclosed — replacing the base-image-date bump used when a newer Debian
 # snapshot is available.
-ARG CHROMIUM_MIN_VERSION=156.0.8078.47-1~deb12u1
+ARG CHROMIUM_MIN_VERSION=156.0.8078.129-1~deb12u1
 # libgbm1 comes from the mesa source package (a chromium dependency) and is the
 # CVE surface Prisma flags for mesa (CVE-2026-40393). It is
 # floored the same way as chromium: the version floor asserts the patched build
@@ -176,6 +176,37 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && installed="$(dpkg-query -W ca-certificates | cut -f2)" \
     && dpkg --compare-versions "$installed" ge "$CA_CERTIFICATES_MIN_VERSION" \
        || { echo "ca-certificates $installed is below required floor $CA_CERTIFICATES_MIN_VERSION" >&2; exit 1; }
+
+# Remove when the base image ships pam >= 1.5.2-6+deb12u3 (CVE-2024-22365, CVE-2025-6020)
+ARG PAM_MIN_VERSION=1.5.2-6+deb12u3
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends --only-upgrade \
+        libpam-modules \
+        libpam-modules-bin \
+        libpam-runtime \
+        libpam0g \
+    && rm -rf /var/lib/apt/lists/* \
+    && for pkg in libpam-modules libpam-modules-bin libpam-runtime libpam0g; do \
+         dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$pkg")" ge "$PAM_MIN_VERSION" || exit 1; \
+       done
+
+# Remove when the base image ships zlib >= 1:1.2.13.dfsg-1+deb12u1 (CVE-2026-27171, CVE-2026-85091)
+ARG ZLIB_MIN_VERSION=1:1.2.13.dfsg-1+deb12u1
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends --only-upgrade zlib1g \
+    && rm -rf /var/lib/apt/lists/* \
+    && for pkg in zlib1g; do \
+         dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$pkg")" ge "$ZLIB_MIN_VERSION" || exit 1; \
+       done
+
+# Remove when the base image ships libzstd >= 1.5.4+dfsg2-5+deb12u1 (CVE-2026-124851)
+ARG LIBZSTD_MIN_VERSION=1.5.4+dfsg2-5+deb12u1
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends --only-upgrade libzstd1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && for pkg in libzstd1; do \
+         dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$pkg")" ge "$LIBZSTD_MIN_VERSION" || exit 1; \
+       done
 
 RUN useradd -r -u 10001 -g nogroup samuser
 

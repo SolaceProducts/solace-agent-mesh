@@ -9,9 +9,12 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/configapply/reconcile"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/configapply/translate"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/configapply/wire"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/apiv2"
 )
 
 func pullExperiments(ctx context.Context, c *reconcile.Client, opts Options, res *Result) ([]fileEntry, []string, error) {
@@ -31,6 +34,11 @@ func pullExperiments(ctx context.Context, c *reconcile.Client, opts Options, res
 		return nil, nil, err
 	}
 
+	modelRefs, err := experimentModelRefNamer(ctx, c, rows, res)
+	if err != nil {
+		return nil, nil, err
+	}
+
 	var entries []fileEntry
 	var names []string
 	for _, row := range rows {
@@ -45,6 +53,9 @@ func pullExperiments(ctx context.Context, c *reconcile.Client, opts Options, res
 			return nil, nil, rerr
 		}
 		dropEmptyModelKeys(spec)
+		for _, ref := range nameExperimentModels(spec, modelRefs) {
+			modelRefs.noteUse("experiment", row.Name, ref, res)
+		}
 		name, _ := takeString(spec, "name")
 		if name == "" {
 			name = row.Name
@@ -70,6 +81,7 @@ func pullExperiments(ctx context.Context, c *reconcile.Client, opts Options, res
 		})
 		names = append(names, name)
 	}
+	modelRefs.warnOfModelsLeftOut(res)
 	return entries, names, nil
 }
 
@@ -136,6 +148,36 @@ func buildExperimentHooks(ctx context.Context, c *reconcile.Client) (translate.E
 			return "", fmt.Errorf("evaluator ID %q not found on platform", id)
 		},
 	}, nil
+}
+
+func experimentModelRefNamer(ctx context.Context, c *reconcile.Client, rows []wire.ExperimentResponse, res *Result) (*pulledModelRefs, error) {
+	storesModelID := slices.ContainsFunc(rows, func(row wire.ExperimentResponse) bool {
+		return slices.ContainsFunc(row.Models, func(m apiv2.ExperimentModel) bool { return m.ModelConfigID != nil })
+	})
+	if !storesModelID {
+		return nil, nil
+	}
+	return modelRefNamer(ctx, c, "experiments", res)
+}
+
+func nameExperimentModels(spec map[string]any, modelRefs *pulledModelRefs) []string {
+	models, _ := spec["models"].([]any)
+	var named []string
+	for _, m := range models {
+		entry, _ := m.(map[string]any)
+		id, ok := entry["modelConfigId"].(string)
+		if !ok {
+			continue
+		}
+		name := modelRefs.Name(id)
+		if name != id {
+			delete(entry, "model")
+			delete(entry, "alias")
+		}
+		entry["modelConfigId"] = name
+		named = append(named, name)
+	}
+	return named
 }
 
 func dropEmptyModelKeys(spec map[string]any) {

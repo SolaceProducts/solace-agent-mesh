@@ -17,6 +17,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/config"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/idgen"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/observability"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/observability/tracing"
 )
 
 func CreateBrokerFromConfig(brokerCfg map[string]any, logger *slog.Logger, clientName string) (broker.Broker, error) {
@@ -34,17 +35,22 @@ func CreateBrokerFromConfig(brokerCfg map[string]any, logger *slog.Logger, clien
 	}
 
 	logger.Info("using Solace broker", "url", brokerURL)
+	solace := broker.NewSolaceBroker(solaceBrokerConfig(brokerCfg, logger), logger)
+	return observability.NewInstrumentedBroker(solace), nil
+}
+
+func solaceBrokerConfig(brokerCfg map[string]any, logger *slog.Logger) broker.SolaceBrokerConfig {
 	solaceCfg := broker.SolaceBrokerConfig{
-		BrokerURL:      brokerURL,
-		VPN:            getStringDefault(brokerCfg, "broker_vpn", "default"),
-		Username:       getStringDefault(brokerCfg, "broker_username", "default"),
-		Password:       getString(brokerCfg, "broker_password"),
-		TrustStorePath: getString(brokerCfg, "trust_store_path"),
-		TLSSkipVerify:  getBool(brokerCfg, "tls_skip_verify"),
+		BrokerURL:                   getString(brokerCfg, "broker_url"),
+		VPN:                         getStringDefault(brokerCfg, "broker_vpn", "default"),
+		Username:                    getStringDefault(brokerCfg, "broker_username", "default"),
+		Password:                    getString(brokerCfg, "broker_password"),
+		TrustStorePath:              getString(brokerCfg, "trust_store_path"),
+		TLSSkipVerify:               getBool(brokerCfg, "tls_skip_verify"),
+		PreferTransportTraceContext: tracing.PrefersBrokerTraceContext,
 	}
 	applyReconnectionConfig(&solaceCfg, brokerCfg, logger)
-	solace := broker.NewSolaceBroker(solaceCfg, logger)
-	return observability.NewInstrumentedBroker(solace), nil
+	return solaceCfg
 }
 
 func CreateBroker(logger *slog.Logger, clientName string) (broker.Broker, error) {

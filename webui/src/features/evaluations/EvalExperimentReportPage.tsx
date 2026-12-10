@@ -16,6 +16,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import type { EvalExperiment, EvalRunGroup, EvaluatorSnapshotEntry } from "@/types/eval";
 
 import { ConfirmationDialog, EmptyState, Header, PageLayout } from "@/common";
+import { useUsageDashboardEnabled } from "@/hooks";
 
 import {
     aggregateEvaluatorStatsForModels,
@@ -153,6 +154,7 @@ function ReportTitle({ title, experiment }: { readonly title: string; readonly e
 export function EvalExperimentReportPage() {
     const { groupId } = useLoaderData() as { groupId?: string };
     const navigate = useNavigate();
+    const showCost = useUsageDashboardEnabled();
 
     const { group, loading, isActive } = useEvalRunGroup(groupId);
     const deleteRunGroupMutation = useDeleteRunGroup();
@@ -304,6 +306,7 @@ export function EvalExperimentReportPage() {
                                         setSelectedRow({ row, exampleNumber });
                                     }}
                                     selectedRowKey={selectedRow?.row.key ?? null}
+                                    showCost={showCost}
                                 />
                             )}
                         </div>
@@ -321,6 +324,7 @@ export function EvalExperimentReportPage() {
                             evaluators={evaluatorInfo}
                             onClose={() => setSelectedRow(null)}
                             onOpenFullDetails={handleOpenFullDetails}
+                            showCost={showCost}
                         />
                     )}
                 </ResizableSidePanel>

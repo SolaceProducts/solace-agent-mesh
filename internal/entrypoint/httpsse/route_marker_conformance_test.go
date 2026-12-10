@@ -60,11 +60,12 @@ var markersForbiddingIdentity = map[string]bool{
 }
 
 var markersDeliberatelyUnclassified = map[string]string{
-	"publicReasonAuthenticatedOnly":    "grandfather: declares no route scope and claims nothing about the handler",
-	"publicReasonGetNoScopeDeclared":   "grandfather: declares no route scope and claims nothing about the handler",
-	"publicReasonTelemetryIngest":      "authenticated ingest of the caller's own events; no per-resource claim",
-	"publicReasonTelemetryConsentRead": "install-wide decision, deliberately readable by every authenticated caller",
-	"publicReasonAgentInvokeChecked":   "carried only by the /api/v2/chat route table, which TestChatV2PerCallerMarkersMatchTheGatewayFunction verifies",
+	"publicReasonAuthenticatedOnly":       "grandfather: declares no route scope and claims nothing about the handler",
+	"publicReasonGetNoScopeDeclared":      "grandfather: declares no route scope and claims nothing about the handler",
+	"publicReasonTelemetryIngest":         "authenticated ingest of the caller's own events; no per-resource claim",
+	"publicReasonTelemetryConsentRead":    "install-wide decision, deliberately readable by every authenticated caller",
+	"publicReasonDirectoryOpenToSignedIn": "install-wide directory, deliberately readable by every authenticated caller; carried only by the /api/v2/chat people route",
+	"publicReasonAgentInvokeChecked":      "carried only by the /api/v2/chat route table, which TestChatV2PerCallerMarkersMatchTheGatewayFunction verifies",
 }
 
 var routesAppendedOutsideWireRoute = map[string]bool{

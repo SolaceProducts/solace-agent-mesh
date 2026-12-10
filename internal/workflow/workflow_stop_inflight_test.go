@@ -110,6 +110,7 @@ func deliverSubTaskResult(t *testing.T, w *WorkflowInstance, subTaskID string, s
 }
 
 func TestStop_FailsInFlightMapExecution(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{
 		Name:      "stop-inflight-map",
 		Namespace: "test-ns",
@@ -178,6 +179,7 @@ func onExitWorkflowConfig(name string) *WorkflowConfig {
 }
 
 func TestStop_SkipsOnExitHandlers(t *testing.T) {
+	t.Parallel()
 	w, brk := startedWorkflowInstance(t, onExitWorkflowConfig("stop-skips-on-exit"))
 
 	req, bmsg := authzTaskMessage("019e0000-0000-7000-8000-00000000440b", a2a.UserProperties{UserID: "alice", ReplyTo: stopInflightReplyTo})
@@ -200,6 +202,7 @@ func TestStop_SkipsOnExitHandlers(t *testing.T) {
 }
 
 func TestStop_DuringExitChainKeepsReachedOutcome(t *testing.T) {
+	t.Parallel()
 	w, brk := startedWorkflowInstance(t, onExitWorkflowConfig("stop-during-exit-chain"))
 
 	req, bmsg := authzTaskMessage("019e0000-0000-7000-8000-00000000440c", a2a.UserProperties{UserID: "alice", ReplyTo: stopInflightReplyTo})
@@ -251,6 +254,7 @@ func stoppedErrorResponseFor(msgs []capturedMessage, taskID string) bool {
 }
 
 func TestStop_RequestArrivingDuringStopGetsTerminalError(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{
 		Name:      "stop-admission",
 		Namespace: "test-ns",
@@ -259,7 +263,7 @@ func TestStop_RequestArrivingDuringStopGetsTerminalError(t *testing.T) {
 	w, brk := startedWorkflowInstance(t, cfg)
 	stepTopic := a2a.AgentRequestTopic("test-ns", "stepAgent")
 
-	w.failInFlightExecutions()
+	w.failInFlightExecutions(false)
 
 	const rejectedTaskID = "019e0000-0000-7000-8000-00000000440d"
 	var rejected settleRecorder

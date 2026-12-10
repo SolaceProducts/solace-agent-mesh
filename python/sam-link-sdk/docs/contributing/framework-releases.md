@@ -15,7 +15,11 @@ maintenance bot in sam-dev-automation follows this page; so does a person fixing
   change must keep working with every supported SDK release.
 
 The [framework table](../frameworks/README.md) shows the lowest supported release, the bound in `pyproject.toml`.
-The newest tested is the release in `uv.lock` on main. `tests/test_compat_record.py` holds the docs, each adapter's
+The versions in `uv.lock` are the versions the full suite tests on the development branch. The generated
+compatibility table on each [PyPI release page](https://pypi.org/project/sam-link-sdk/#history) reports the published
+wheel's own validation where the release workflow covers a framework. The workflow checks that the candidate wheel
+installs and tests the same framework versions listed in its README.
+`tests/test_compat_record.py` holds the docs, each adapter's
 `TESTED_VERSION` and the Hermes pin to those sources.
 
 ## How breaks are found
@@ -28,13 +32,13 @@ Most of it happens on pull requests, in `Link SDK CI`:
 | the SDK's code or its dependencies | the same, plus `floor-cells`: each framework installed alone at its lowest supported release, unit and end to end; and `sam-releases`: the contract tests on the oldest supported and the newest SAM release |
 | SAM code a link agent depends on | the contract and end-to-end tests, and `released-contract`: the newest SDK release's own contract tests, from its tag, against the pull request's SAM |
 
-Every lock change passes the full suite before it merges, so `uv.lock` on main is the newest tested.
+Every lock change passes the full suite before it merges. The versions in `uv.lock` can lag the scheduled checks.
 
 One thing a pull request cannot catch: a user who installs `sam-link-sdk[<extra>]` gets a framework release the day it
 ships, a week before Dependabot proposes it. `.github/workflows/python-link-sdk-compat.yml` covers that week. Every
 day, each framework that published a release in the last seven days is installed alone at that release and runs its
-unit and end-to-end tests on the SAM of main. On Mondays it does the same with pre-releases (never a support claim),
-and runs Hermes at the head of its main branch.
+unit and end-to-end tests on the SAM of main. On Mondays it does the same with the framework's own pre-releases, its
+other dependencies staying on releases (never a support claim), and runs Hermes at the head of its main branch.
 
 A cell, on a pull request or on the schedule, is defined in `compat/frameworks.json` (`cells`): the extras it installs,
 the modules they provide, its unit test modules and its end-to-end framework. The same file maps each framework to its

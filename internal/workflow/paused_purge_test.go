@@ -14,6 +14,7 @@ import (
 )
 
 func TestPurgeRemovesDayOldResolvedPausedRowsInBatches(t *testing.T) {
+	t.Parallel()
 	w, _ := newHILInstance(t)
 	ctx := t.Context()
 	insert := func(id string) {

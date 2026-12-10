@@ -102,9 +102,19 @@ func checkpointRequest(taskID string, acks *ackCounter, redelivered bool) (*a2a.
 
 func (a *checkpointAWE) answer(t *testing.T, agentName, text string) string {
 	t.Helper()
-	subTaskID := lastRequestIDSentTo(t, a.brk.snapshot(), a2a.AgentRequestTopic("test-ns", agentName))
-	deliverSubTaskText(t, a.w, subTaskID, a2a.TaskStateCompleted, text)
+	subTaskID := a.lastSubTaskTo(t, agentName)
+	a.answerSubTask(t, subTaskID, text)
 	return subTaskID
+}
+
+func (a *checkpointAWE) lastSubTaskTo(t *testing.T, agentName string) string {
+	t.Helper()
+	return lastRequestIDSentTo(t, a.brk.snapshot(), a2a.AgentRequestTopic("test-ns", agentName))
+}
+
+func (a *checkpointAWE) answerSubTask(t *testing.T, subTaskID, text string) {
+	t.Helper()
+	deliverSubTaskText(t, a.w, subTaskID, a2a.TaskStateCompleted, text)
 }
 
 func (a *checkpointAWE) sendsTo(agentName string) int {
@@ -128,30 +138,6 @@ func lastRequestIDSentTo(t *testing.T, msgs []capturedMessage, topic string) str
 		t.Fatalf("no message/send published to %q", topic)
 	}
 	return id
-}
-
-func lastRetryIdentitySentTo(t *testing.T, msgs []capturedMessage, topic string) (string, int) {
-	t.Helper()
-	var group string
-	attempt := -1
-	for _, m := range msgs {
-		if m.Topic != topic || !strings.Contains(string(m.Payload), `"message/send"`) {
-			continue
-		}
-		var req struct {
-			Params struct {
-				Message a2a.Message `json:"message"`
-			} `json:"params"`
-		}
-		if err := json.Unmarshal(m.Payload, &req); err != nil {
-			t.Fatalf("unmarshal agent request: %v", err)
-		}
-		group, _ = req.Params.Message.Metadata["retry_group_id"].(string)
-		if n, ok := req.Params.Message.Metadata["retry_attempt"].(float64); ok {
-			attempt = int(n)
-		}
-	}
-	return group, attempt
 }
 
 func lastInputSentTo(t *testing.T, msgs []capturedMessage, topic string) string {
@@ -245,10 +231,12 @@ func fourStepWorkflow() *WorkflowConfig {
 }
 
 func TestCheckpointResume_SequenceContinuesAfterAKill(t *testing.T) {
+	t.Parallel()
 	checkSequenceContinues(t, func(_ *testing.T, a *checkpointAWE) { a.kill() })
 }
 
 func TestCheckpointResume_SequenceContinuesAfterAnUpgradeStop(t *testing.T) {
+	t.Parallel()
 	checkSequenceContinues(t, func(t *testing.T, a *checkpointAWE) { a.stopForUpgrade(t) })
 }
 
@@ -263,7 +251,7 @@ func checkSequenceContinues(t *testing.T, stop func(*testing.T, *checkpointAWE))
 	first.deliver(t, taskID, &firstAcks, false)
 	first.answer(t, "agent1", "output-of-n1")
 	first.answer(t, "agent2", "output-of-n2")
-	lostSubTask := lastRequestIDSentTo(t, first.brk.snapshot(), a2a.AgentRequestTopic("test-ns", "agent3"))
+	runningSubTask := first.lastSubTaskTo(t, "agent3")
 	stop(t, first)
 
 	second := startCheckpointAWE(t, fourStepWorkflow(), dbURL, reg)
@@ -272,34 +260,23 @@ func checkSequenceContinues(t *testing.T, stop func(*testing.T, *checkpointAWE))
 	if got := second.sendsTo("agent1") + second.sendsTo("agent2"); got != 0 {
 		t.Fatalf("completed nodes dispatched %d times after the restart, want 0", got)
 	}
-	if got := second.sendsTo("agent3"); got != 1 {
-		t.Fatalf("node in flight at the restart dispatched %d times, want 1", got)
-	}
-	n3Request := lastInputSentTo(t, second.brk.snapshot(), a2a.AgentRequestTopic("test-ns", "agent3"))
-	if !strings.Contains(n3Request, "output-of-n1") || !strings.Contains(n3Request, "output-of-n2") {
-		t.Errorf("restored n3 request does not carry the outputs of n1 and n2: %s", n3Request)
+	if got := second.sendsTo("agent3"); got != 0 {
+		t.Fatalf("node still running on its agent at the restart dispatched %d times, want 0", got)
 	}
 	if got := workflowStartEvents(second.brk.snapshot()); got != 0 {
 		t.Errorf("restored run published %d workflow start events, want 0", got)
 	}
 	exec := executionFor(second.w, taskID)
-	if got := exec.State.RetryCounts["n3"]; got != 0 {
-		t.Errorf("n3 retry count after the restart = %d, want 0", got)
-	}
-	lostGroup, lostAttempt := lastRetryIdentitySentTo(t, first.brk.snapshot(), a2a.AgentRequestTopic("test-ns", "agent3"))
-	restoredGroup, restoredAttempt := lastRetryIdentitySentTo(t, second.brk.snapshot(), a2a.AgentRequestTopic("test-ns", "agent3"))
-	if restoredGroup != lostGroup || lostAttempt != 0 || restoredAttempt != 1 {
-		t.Errorf("n3 retry identity: dead attempt %s/%d, restored %s/%d; want the same group, attempts 0 then 1",
-			lostGroup, lostAttempt, restoredGroup, restoredAttempt)
-	}
-
-	assertSubTaskSuperseded(t, second, exec, lostSubTask, "agent3")
-	restoredSubTask := lastRequestIDSentTo(t, second.brk.snapshot(), a2a.AgentRequestTopic("test-ns", "agent3"))
-	if !nodeStartPublishedFor(second.brk.snapshot(), restoredSubTask) {
-		t.Error("restored n3 published no node start event for its new attempt")
+	assertSubTaskReattached(t, second, exec, runningSubTask, "agent3")
+	assertNodeTimerKept(t, exec, runningSubTask)
+	exec.Executor.mu.Lock()
+	retries, restoredAttempts := exec.State.RetryCounts["n3"], len(exec.State.RestoredAttempts)
+	exec.Executor.mu.Unlock()
+	if retries != 0 || restoredAttempts != 0 {
+		t.Errorf("n3 after the restart: retry count %d, restored attempts %d; want 0 and 0", retries, restoredAttempts)
 	}
 
-	second.answer(t, "agent3", "output-of-n3")
+	second.answerSubTask(t, runningSubTask, "output-of-n3")
 	n4Request := lastInputSentTo(t, second.brk.snapshot(), a2a.AgentRequestTopic("test-ns", "agent4"))
 	if !strings.Contains(n4Request, "output-of-n1") || !strings.Contains(n4Request, "output-of-n3") {
 		t.Errorf("n4 request does not carry the outputs of n1 and n3: %s", n4Request)

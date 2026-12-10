@@ -14,6 +14,8 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,6 +28,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"golang.org/x/sync/errgroup"
+	"google.golang.org/api/googleapi"
 
 	gcsstorage "cloud.google.com/go/storage"
 )
@@ -108,6 +111,35 @@ func (r *Store) Delete(ctx context.Context, key string) error {
 	default:
 		return r.unsupportedTypeErr()
 	}
+}
+
+func (r *Store) Copy(ctx context.Context, from, to string, metadata map[string]string) error {
+	switch r.client.storageType {
+	case "s3":
+		return r.copyS3(ctx, from, to, metadata)
+	case "gcs":
+		return r.copyGCS(ctx, from, to, metadata)
+	case "azure", "filesystem", "memory":
+		return r.copyThroughClient(ctx, from, to, metadata)
+	default:
+		return r.unsupportedTypeErr()
+	}
+}
+
+func (r *Store) copyThroughClient(ctx context.Context, from, to string, metadata map[string]string) error {
+	rc, err := r.Get(ctx, from)
+	if err != nil {
+		return err
+	}
+	putErr := r.PutWithMetadata(ctx, to, rc, metadata)
+	if closeErr := rc.Close(); putErr == nil && closeErr != nil {
+		return fmt.Errorf("close %q after copying it: %w", from, closeErr)
+	}
+	return putErr
+}
+
+func (r *Store) IsFilesystem() bool {
+	return r.client.storageType == "filesystem"
 }
 
 func (r *Store) List(ctx context.Context, prefix string) ([]string, error) {
@@ -330,6 +362,34 @@ func (r *Store) deleteS3(ctx context.Context, key string) error {
 	return nil
 }
 
+func (r *Store) copyS3(ctx context.Context, from, to string, metadata map[string]string) error {
+	input := &s3.CopyObjectInput{
+		Bucket:            aws.String(r.client.bucketName),
+		Key:               aws.String(to),
+		CopySource:        aws.String(s3CopySource(r.client.bucketName, from)),
+		ContentType:       aws.String(detectContentType(to)),
+		MetadataDirective: s3types.MetadataDirectiveReplace,
+	}
+	if len(metadata) > 0 {
+		input.Metadata = metadata
+	}
+	if _, err := r.client.s3Client.CopyObject(ctx, input); err != nil {
+		if isS3NotFound(err) {
+			return &NotFoundError{Key: from}
+		}
+		return fmt.Errorf("copy S3 object %q to %q: %w", from, to, err)
+	}
+	return nil
+}
+
+func s3CopySource(bucket, key string) string {
+	segments := strings.Split(bucket+"/"+key, "/")
+	for i, segment := range segments {
+		segments[i] = url.PathEscape(segment)
+	}
+	return strings.Join(segments, "/")
+}
+
 func isS3NotFound(err error) bool {
 	if err == nil {
 		return false
@@ -395,6 +455,29 @@ func (r *Store) deleteGCS(ctx context.Context, key string) error {
 		return fmt.Errorf("delete GCS object %q: %w", key, err)
 	}
 	return nil
+}
+
+func (r *Store) copyGCS(ctx context.Context, from, to string, metadata map[string]string) error {
+	copier := r.client.gcsBucket.Object(to).CopierFrom(r.client.gcsBucket.Object(from))
+	copier.ContentType = detectContentType(to)
+	if len(metadata) > 0 {
+		copier.Metadata = metadata
+	}
+	if _, err := copier.Run(ctx); err != nil {
+		if isGCSNotFound(err) {
+			return &NotFoundError{Key: from}
+		}
+		return fmt.Errorf("copy GCS object %q to %q: %w", from, to, err)
+	}
+	return nil
+}
+
+func isGCSNotFound(err error) bool {
+	if errors.Is(err, gcsstorage.ErrObjectNotExist) {
+		return true
+	}
+	apiErr, ok := errors.AsType[*googleapi.Error](err)
+	return ok && apiErr.Code == http.StatusNotFound
 }
 
 func (r *Store) putAzure(ctx context.Context, key string, rd io.Reader, metadata map[string]string) error {
@@ -477,8 +560,10 @@ func (r *Store) fsSafePath(key string) (string, error) {
 	}
 	base := filepath.Clean(r.client.fsPath)
 	p := filepath.Join(base, filepath.FromSlash(key))
-	p = filepath.Clean(p)
-	if p != base && !strings.HasPrefix(p, base+string(filepath.Separator)) {
+	if p == base {
+		return "", fmt.Errorf("object key %q resolves to the store root", key)
+	}
+	if !strings.HasPrefix(p, base+string(filepath.Separator)) {
 		return "", fmt.Errorf("path traversal rejected: %s", key)
 	}
 	return p, nil
@@ -513,8 +598,7 @@ func (r *Store) putFilesystem(key string, rd io.Reader, metadata map[string]stri
 
 func writeFileAtomic(finalPath string, rd io.Reader, mode os.FileMode) (err error) {
 	dir := filepath.Dir(finalPath)
-	hiddenTempPattern := "." + filepath.Base(finalPath) + ".tmp.*"
-	tmp, err := os.CreateTemp(dir, hiddenTempPattern)
+	tmp, err := os.CreateTemp(dir, filesystemTempPattern(finalPath))
 	if err != nil {
 		return err
 	}
@@ -535,6 +619,10 @@ func writeFileAtomic(finalPath string, rd io.Reader, mode os.FileMode) (err erro
 		return chmodErr
 	}
 	return os.Rename(tmpPath, finalPath)
+}
+
+func filesystemTempPattern(path string) string {
+	return "." + filepath.Base(path) + ".tmp.*" + fsMetadataSuffix
 }
 
 func (r *Store) headFilesystem(key string) (map[string]string, error) {

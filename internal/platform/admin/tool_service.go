@@ -130,6 +130,16 @@ func (s *ToolService) UpsertFromInit(ctx context.Context, params remotetool.Init
 	}
 }
 
+func (s *ToolService) RecordOwner(ctx context.Context, params remotetool.InitParams) {
+	owner := store.BundleOwner{Kind: params.Kind, Name: params.Bundle}
+	if owner.Kind == "" || owner.Name == "" {
+		return
+	}
+	if err := s.toolRepo.RecordOwnedNames(ctx, owner, []string{params.ToolName}); err != nil {
+		s.logger.Warn("record the owner of an announced tool", "tool", params.ToolName, "kind", owner.Kind, "error", err)
+	}
+}
+
 func (s *ToolService) refreshAnnounced(ctx context.Context, existing *store.Tool) {
 	now := s.now()
 	if now.Sub(time.UnixMilli(existing.UpdatedTime)) < toolAnnouncedRefresh {

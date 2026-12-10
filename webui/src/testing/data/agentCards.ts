@@ -143,8 +143,20 @@ export const weatherExpertAgent: AgentCard = {
 
 export const mockAgentCards: AgentCard[] = [orchestratorAgent, comedyCompanionAgent, weatherExpertAgent];
 
-export const makeAgentCard = ({ name, isWorkflow = false, isInternal = false, inputSchema }: { name: string; isWorkflow?: boolean; isInternal?: boolean; inputSchema?: Record<string, unknown> }): AgentCard => {
-    const extensions: Array<{ uri: string; params: Record<string, unknown> }> = [{ uri: "https://solace.com/a2a/extensions/display-name", params: { display_name: name } }];
+export const makeAgentCard = ({
+    name,
+    displayName = name,
+    isWorkflow = false,
+    isInternal = false,
+    inputSchema,
+}: {
+    name: string;
+    displayName?: string;
+    isWorkflow?: boolean;
+    isInternal?: boolean;
+    inputSchema?: Record<string, unknown>;
+}): AgentCard => {
+    const extensions: Array<{ uri: string; params: Record<string, unknown> }> = [{ uri: "https://solace.com/a2a/extensions/display-name", params: { display_name: displayName } }];
     if (isWorkflow) {
         extensions.push({ uri: "https://solace.com/a2a/extensions/agent-type", params: { type: "workflow" } });
     }
@@ -166,6 +178,8 @@ export const makeAgentCard = ({ name, isWorkflow = false, isInternal = false, in
         protocolVersion: "0.3.0",
     };
 };
+
+export const activityMonitorAgentCard = makeAgentCard({ name: "0192f1a0-7c21-7d4e-9b1a-3f5e2c8d9a10", displayName: "Activity Monitor" });
 
 export const createAgentCards = (count: number): AgentCard[] => {
     const agentCards: AgentCard[] = [];

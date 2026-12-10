@@ -33,7 +33,7 @@ func TestUpsertSkillFromInit_PersistsToolsets(t *testing.T) {
 
 	svc := NewSkillService(db, skillRepo, slog.New(slog.DiscardHandler))
 
-	svc.UpsertFromInit(ctx, remotetool.SkillInitParams{
+	initCurrentSkill(ctx, t, svc, remotetool.SkillInitParams{
 		SkillName:   "fixture-skill",
 		Description: "test skill",
 		Toolsets:    []string{"toolset-a", "toolset-b"},
@@ -77,7 +77,7 @@ func TestUpsertSkillFromInit_DoesNotClearToolsetsWhenEmpty(t *testing.T) {
 
 	svc := NewSkillService(db, skillRepo, slog.New(slog.DiscardHandler))
 
-	svc.UpsertFromInit(ctx, remotetool.SkillInitParams{
+	initCurrentSkill(ctx, t, svc, remotetool.SkillInitParams{
 		SkillName:   "fixture-skill",
 		Description: "changed description",
 	})

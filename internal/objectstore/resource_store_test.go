@@ -63,7 +63,7 @@ func runHeadPutMetadataSuite(t *testing.T, rs *Store) {
 	t.Helper()
 	ctx := context.Background()
 	key := "skills/test/skill.zip"
-	md := map[string]string{"sam-builtin-hash": "abcdef"}
+	md := map[string]string{"samtesthash": "abcdef"}
 
 	if err := rs.PutWithMetadata(ctx, key, strings.NewReader("payload"), md); err != nil {
 		t.Fatalf("PutWithMetadata: %v", err)
@@ -72,8 +72,8 @@ func runHeadPutMetadataSuite(t *testing.T, rs *Store) {
 	if err != nil {
 		t.Fatalf("Head: %v", err)
 	}
-	if got["sam-builtin-hash"] != "abcdef" {
-		t.Errorf("metadata sam-builtin-hash = %q, want %q", got["sam-builtin-hash"], "abcdef")
+	if got["samtesthash"] != "abcdef" {
+		t.Errorf("metadata samtesthash = %q, want %q", got["samtesthash"], "abcdef")
 	}
 
 	if putErr := rs.Put(ctx, key, strings.NewReader("payload2")); putErr != nil {

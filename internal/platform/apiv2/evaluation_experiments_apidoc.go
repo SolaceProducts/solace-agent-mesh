@@ -64,7 +64,7 @@ func (CreateExperimentRequest) APIDoc() apidoc.Doc {
 			"MaxWorkers":         {Doc: "MaxWorkers is how many examples run at once, 1 to 20. Defaults to 4."},
 			"EvaluatorIDs":       {Doc: "EvaluatorIDs are the UUIDs of 1 to 5 evaluators to score each answer with."},
 			"PrimaryEvaluatorID": {Doc: "PrimaryEvaluatorID is the UUID of the evaluator whose score is the headline result. Must be one of evaluatorIds."},
-			"RunAs":              {Doc: "RunAs names the service account the runs execute as. A bare name becomes system:<name>. Leave it out for the built-in evaluation service account. Built-in service accounts other than the evaluation one are not allowed, because the experiment would share their tool credentials with the Agent Mesh features that run as them."},
+			"RunAs":              {Doc: "RunAs names the service account the runs execute as. A bare name becomes system:<name>. Leave it out for the built-in evaluation service account. Built-in service accounts other than the evaluation one are not allowed, because the experiment would share their tool credentials with the Agent Mesh features that run as them. The caller must hold every scope of the service account, including the built-in evaluation one when RunAs is left out."},
 		},
 	}
 }
@@ -84,7 +84,7 @@ func (UpdateExperimentRequest) APIDoc() apidoc.Doc {
 			"MaxWorkers":         {Doc: "MaxWorkers is how many examples run at once, 1 to 20. Leave it out to keep it. Null fails with 422."},
 			"EvaluatorIDs":       {Doc: "EvaluatorIDs replaces the evaluators, 1 to 5 UUIDs. Leave it out to keep them. Null fails with 422."},
 			"PrimaryEvaluatorID": {Doc: "PrimaryEvaluatorID is the UUID of the headline evaluator, one of the evaluators. Leave it out to keep it, or send null to clear it."},
-			"RunAs":              {Doc: "RunAs names the service account the runs execute as. Leave it out to keep it, or send null for the built-in evaluation service account."},
+			"RunAs":              {Doc: "RunAs names the service account the runs execute as. Leave it out to keep it, or send null for the built-in evaluation service account. Changing it, including to null, requires every scope of the new service account."},
 		},
 	}
 }

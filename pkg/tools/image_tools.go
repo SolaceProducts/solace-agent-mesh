@@ -7,6 +7,7 @@ package tools
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -143,110 +144,19 @@ func (t *CreateImageFromDescriptionTool) Execute(ctx context.Context, args map[s
 
 	outputFilename, _ := args["output_filename"].(string)
 
-	cfg := t.config
-	modelName := configString(cfg, "model")
-	apiKey := configString(cfg, "api_key")
-	apiBase := configString(cfg, "api_base")
-
+	modelName := configString(t.config, "model")
 	if modelName == "" {
 		return tool.Error("'model' configuration is missing in tool_config."), nil
 	}
-	if apiKey == "" {
-		return tool.Error("'api_key' configuration is missing in tool_config."), nil
-	}
-	if apiBase == "" {
-		return tool.Error("'api_base' configuration is missing in tool_config."), nil
-	}
+	extraParams, _ := t.config["extra_params"].(map[string]any)
 
-	modelName = stripProviderPrefix(modelName)
-
-	apiURL := strings.TrimRight(apiBase, "/") + "/v1/images/generations"
-	payload := map[string]any{
-		"model":  modelName,
-		"prompt": description,
+	generated, failure := t.generate(ctx, toolCtx, modelName, description, extraParams)
+	if failure != nil {
+		return failure, nil
 	}
-	if extra, ok := cfg["extra_params"].(map[string]any); ok {
-		for k, v := range extra {
-			payload[k] = v
-		}
-	}
-
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return tool.Error(fmt.Sprintf("failed to marshal request: %v", err)), nil
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(body))
-	if err != nil {
-		return tool.Error(fmt.Sprintf("failed to create request: %v", err)), nil
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+apiKey)
-
-	client := &http.Client{Timeout: 60 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return tool.Error(fmt.Sprintf("Request error generating image: %v", err)), nil
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 50*1024*1024))
-	if err != nil {
-		return tool.Error(fmt.Sprintf("failed to read image API response: %v", err)), nil
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		msg := fmt.Sprintf("API error generating image: HTTP %d", resp.StatusCode)
-		if text := providerErrorText(respBody); text != "" {
-			msg += ": " + text
-		}
-		return tool.Error(msg, tool.WithErrorCode(imageAPIErrorCode(resp.StatusCode, respBody))), nil
-	}
-
-	var respData struct {
-		Data []struct {
-			B64JSON string `json:"b64_json"`
-			URL     string `json:"url"`
-		} `json:"data"`
-	}
-	if unmarshalErr := json.Unmarshal(respBody, &respData); unmarshalErr != nil || len(respData.Data) == 0 {
-		return tool.Error("Image generation API did not return valid image data."), nil
-	}
-
-	var imageBytes []byte
-	if respData.Data[0].B64JSON != "" {
-		var decodeErr error
-		imageBytes, decodeErr = base64.StdEncoding.DecodeString(respData.Data[0].B64JSON)
-		if decodeErr != nil {
-			return tool.Error(fmt.Sprintf("Failed to decode base64 image data: %v", decodeErr)), nil
-		}
-	} else if respData.Data[0].URL != "" {
-		if !IsSafeURL(respData.Data[0].URL, false) {
-			return tool.Error("image URL returned by API points to a non-public address"), nil
-		}
-		imgReq, err := http.NewRequestWithContext(ctx, http.MethodGet, respData.Data[0].URL, nil)
-		if err != nil {
-			return tool.Error(fmt.Sprintf("failed to create image fetch request: %v", err)), nil
-		}
-		imgResp, err := newSSRFSafeClient(client.Timeout, false).Do(imgReq)
-		if err != nil {
-			return tool.Error(fmt.Sprintf("Request error fetching image: %v", err)), nil
-		}
-		defer func() { _ = imgResp.Body.Close() }()
-		if imgResp.StatusCode != http.StatusOK {
-			return tool.Error(fmt.Sprintf("HTTP error fetching image: %d", imgResp.StatusCode),
-				tool.WithErrorCode(tool.HTTPFailureCode(imgResp.StatusCode))), nil
-		}
-		imageBytes, err = io.ReadAll(io.LimitReader(imgResp.Body, 50*1024*1024))
-		if err != nil {
-			return tool.Error(fmt.Sprintf("failed to read image response body: %v", err)), nil
-		}
-	} else {
-		return tool.Error("No valid image data (URL or b64_json) found in response."), nil
-	}
-
-	if len(imageBytes) == 0 {
-		return tool.Error("Failed to retrieve image bytes."), nil
+	imageBytes, failure := generated.bytes(ctx)
+	if failure != nil {
+		return failure, nil
 	}
 
 	finalFilename := outputFilename
@@ -260,8 +170,8 @@ func (t *CreateImageFromDescriptionTool) Execute(ctx context.Context, args map[s
 	metadata := map[string]any{
 		"description":       artifactDescription,
 		"source_prompt":     description,
-		"generation_tool":   "direct_api",
-		"generation_model":  modelName,
+		"generation_tool":   generated.via,
+		"generation_model":  generated.model,
 		"request_timestamp": time.Now().UTC().Format("2006-01-02T15:04:05.000000-07:00"),
 	}
 
@@ -359,7 +269,7 @@ func (t *DescribeImageTool) Execute(ctx context.Context, args map[string]any, to
 	}
 
 	systemPrompt := "You are an image analysis assistant. Describe the provided image."
-	description, err := toolCtx.InternalLLMCallMultimodal(ctx, systemPrompt, parts, tool.InternalLLMCallMultimodalOpts{})
+	description, err := toolCtx.InternalLLMCallMultimodal(ctx, systemPrompt, parts, tool.InternalLLMCallMultimodalOpts{ModelConfigIfBound: configString(t.config, "model")})
 	if err != nil {
 		return tool.Error(fmt.Sprintf("Vision API error: %s", llm.SanitizeErrorText(err)), llmErrorCode(err)), nil
 	}
@@ -454,7 +364,7 @@ func (t *DescribeAudioTool) Execute(ctx context.Context, args map[string]any, to
 	}
 
 	systemPrompt := "You are an audio analysis assistant. Describe the provided audio."
-	description, err := toolCtx.InternalLLMCallMultimodal(ctx, systemPrompt, parts, tool.InternalLLMCallMultimodalOpts{})
+	description, err := toolCtx.InternalLLMCallMultimodal(ctx, systemPrompt, parts, tool.InternalLLMCallMultimodalOpts{ModelConfigIfBound: configString(t.config, "model")})
 	if err != nil {
 		return tool.Error(fmt.Sprintf("Audio API error: %s", llm.SanitizeErrorText(err)), llmErrorCode(err)), nil
 	}
@@ -471,32 +381,92 @@ func (t *DescribeAudioTool) Execute(ctx context.Context, args map[string]any, to
 }
 
 type geminiConfig struct {
-	apiKey       string
-	apiBase      string
-	defaultModel string
-	proModel     string
+	apiKey   string
+	apiBase  string
+	model    geminiModel
+	proModel geminiModel
 }
 
-func resolveGeminiConfig(cfg map[string]any) (*geminiConfig, error) {
-	gc := &geminiConfig{
-		apiKey:       configString(cfg, "gemini_api_key"),
-		apiBase:      configString(cfg, "gemini_api_base"),
-		defaultModel: configString(cfg, "model"),
-		proModel:     configString(cfg, "pro_model"),
+type geminiModel struct {
+	name       string
+	configured bool
+}
+
+func resolveGeminiConfig(cfg map[string]any) *geminiConfig {
+	return &geminiConfig{
+		apiKey:   configString(cfg, "gemini_api_key"),
+		apiBase:  configString(cfg, "gemini_api_base"),
+		model:    configuredGeminiModel(cfg, "model", "gemini-3.1-flash-image-preview"),
+		proModel: configuredGeminiModel(cfg, "pro_model", "gemini-3-pro-image-preview"),
 	}
-	if gc.apiKey == "" {
-		return nil, fmt.Errorf("'gemini_api_key' configuration is missing in tool_config")
+}
+
+func configuredGeminiModel(cfg map[string]any, key, fallback string) geminiModel {
+	if name := configString(cfg, key); name != "" {
+		return geminiModel{name: name, configured: true}
 	}
-	if gc.defaultModel == "" {
-		gc.defaultModel = "gemini-3.1-flash-image-preview"
+	return geminiModel{name: fallback}
+}
+
+func (gc *geminiConfig) pick(usePro bool) geminiModel {
+	if usePro {
+		return gc.proModel
 	}
-	if gc.proModel == "" {
-		gc.proModel = "gemini-3-pro-image-preview"
+	return gc.model
+}
+
+func (gc *geminiConfig) generate(ctx context.Context, toolCtx *tool.Context, toolName string, model geminiModel, prompt string, input *tool.InputImage) (*geminiResult, *tool.Result) {
+	if model.configured {
+		images, err := internalGeminiImage(ctx, toolCtx, model.name, prompt, input)
+		if err == nil {
+			return geminiResultFrom(ctx, images)
+		}
+		if !fallsBackToDirectAPI(toolCtx, toolName, model.name, err, gc.apiKey != "") {
+			return nil, tool.Error(ucFirst(llm.SanitizeErrorText(err)), llmErrorCode(err))
+		}
 	}
-	if gc.apiBase == "" {
-		return nil, fmt.Errorf("'gemini_api_base' configuration is missing in tool_config")
+	if refused := directAPIRefusal(toolCtx, directCredential{"gemini_api_key", gc.apiKey}, directCredential{"gemini_api_base", gc.apiBase}); refused != nil {
+		return nil, refused
 	}
-	return gc, nil
+	var image *geminiImagePart
+	if input != nil {
+		image = &geminiImagePart{MIMEType: input.MIMEType, Data: base64.StdEncoding.EncodeToString(input.Data)}
+	}
+	res, err := geminiGenerateContent(ctx, gc.apiBase, gc.apiKey, model.name, prompt, image)
+	if err != nil {
+		return nil, tool.Error(ucFirst(err.Error()), geminiErrorCode(err))
+	}
+	return res, nil
+}
+
+func internalGeminiImage(ctx context.Context, toolCtx *tool.Context, modelName, prompt string, input *tool.InputImage) (*tool.GeneratedImages, error) {
+	switch {
+	case toolCtx == nil:
+		return nil, tool.ErrNoModelConfiguration
+	case input == nil && toolCtx.InternalGenerateImage != nil:
+		return toolCtx.InternalGenerateImage(ctx, modelName, tool.ImageGenerationRequest{Prompt: prompt})
+	case input != nil && toolCtx.InternalEditImage != nil:
+		return toolCtx.InternalEditImage(ctx, modelName, tool.ImageEditRequest{Prompt: prompt, Images: []tool.InputImage{*input}})
+	}
+	return nil, tool.ErrNoModelConfiguration
+}
+
+func geminiResultFrom(ctx context.Context, images *tool.GeneratedImages) (*geminiResult, *tool.Result) {
+	res := &geminiResult{Model: images.Model}
+	if len(images.Images) == 0 {
+		return res, nil
+	}
+	first := images.Images[0]
+	res.ImageMIME = first.MIMEType
+	if len(first.Data) == 0 && first.URL == "" {
+		return res, nil
+	}
+	data, failure := (&generatedImage{data: first.Data, url: first.URL}).bytes(ctx)
+	if failure != nil {
+		return nil, failure
+	}
+	res.ImageData = data
+	return res, nil
 }
 
 type geminiImagePart struct {
@@ -508,6 +478,7 @@ type geminiResult struct {
 	Text      string
 	ImageData []byte
 	ImageMIME string
+	Model     string
 }
 
 var geminiHTTPClient = &http.Client{Timeout: 120 * time.Second}
@@ -810,29 +781,17 @@ func (t *EditImageWithGeminiTool) Execute(ctx context.Context, args map[string]a
 	outputFilename, _ := args["output_filename"].(string)
 	useProModel, _ := args["use_pro_model"].(bool)
 
-	gc, err := resolveGeminiConfig(t.config)
-	if err != nil {
-		return tool.Error(err.Error() + "."), nil
-	}
-
-	modelName := gc.defaultModel
-	if useProModel {
-		modelName = gc.proModel
-	}
+	gc := resolveGeminiConfig(t.config)
+	model := gc.pick(useProModel)
 
 	if !isSupportedImageFormat(art.Filename) {
 		return tool.Error("Unsupported image format. Supported formats: .png, .jpg, .jpeg, .webp, .gif"), nil
 	}
 
-	res, err := geminiGenerateContent(
-		ctx, gc.apiBase, gc.apiKey, modelName, editPrompt,
-		&geminiImagePart{
-			MIMEType: imageMIMEType(art.Filename),
-			Data:     base64.StdEncoding.EncodeToString(art.Content),
-		},
-	)
-	if err != nil {
-		return tool.Error(ucFirst(err.Error()), geminiErrorCode(err)), nil
+	res, failure := gc.generate(ctx, toolCtx, t.Name(), model, editPrompt,
+		&tool.InputImage{Data: art.Content, MIMEType: imageMIMEType(art.Filename)})
+	if failure != nil {
+		return failure, nil
 	}
 	if len(res.ImageData) == 0 {
 		return tool.Error("No edited image data received from Gemini API."), nil
@@ -854,7 +813,7 @@ func (t *EditImageWithGeminiTool) Execute(ctx context.Context, args map[string]a
 		"original_version":  art.Version,
 		"edit_prompt":       editPrompt,
 		"editing_tool":      "gemini",
-		"editing_model":     modelName,
+		"editing_model":     cmp.Or(res.Model, model.name),
 		"request_timestamp": time.Now().UTC().Format("2006-01-02T15:04:05.000000-07:00"),
 	}
 	if outputFilename != "" {
@@ -948,25 +907,17 @@ func (t *GenerateImageWithGeminiTool) Execute(ctx context.Context, args map[stri
 	outputFilename, _ := args["output_filename"].(string)
 	useProModel, _ := args["use_pro_model"].(bool)
 
-	gc, err := resolveGeminiConfig(t.config)
-	if err != nil {
-		return tool.Error(err.Error() + "."), nil
-	}
+	gc := resolveGeminiConfig(t.config)
+	model := gc.pick(useProModel)
 
-	modelName := gc.defaultModel
-	if useProModel {
-		modelName = gc.proModel
-	}
-
-	res, err := geminiGenerateContent(
-		ctx, gc.apiBase, gc.apiKey, modelName, imageDescription, nil,
-	)
-	if err != nil {
-		return tool.Error(ucFirst(err.Error()), geminiErrorCode(err)), nil
+	res, failure := gc.generate(ctx, toolCtx, t.Name(), model, imageDescription, nil)
+	if failure != nil {
+		return failure, nil
 	}
 	if len(res.ImageData) == 0 {
 		return tool.Error("No image data received from Gemini API."), nil
 	}
+	usedModel := cmp.Or(res.Model, model.name)
 
 	decoded, _, decodeErr := image.Decode(bytes.NewReader(res.ImageData))
 	if decodeErr != nil {
@@ -998,7 +949,7 @@ func (t *GenerateImageWithGeminiTool) Execute(ctx context.Context, args map[stri
 	custom := map[string]any{
 		"source_prompt":               imageDescription,
 		"generation_tool":             "gemini",
-		"generation_model":            modelName,
+		"generation_model":            usedModel,
 		"used_pro_model":              useProModel,
 		"request_timestamp":           requestTimestamp,
 		"original_requested_filename": originalRequested,
@@ -1029,7 +980,7 @@ func (t *GenerateImageWithGeminiTool) Execute(ctx context.Context, args map[stri
 			"output_filename": finalFilename,
 			"output_version":  saveResult.DataVersion,
 			"result_preview":  fmt.Sprintf("Image '%s' (v%d) created from prompt: \"%s...\"", finalFilename, saveResult.DataVersion, preview),
-			"model_used":      modelName,
+			"model_used":      usedModel,
 			"used_pro_model":  useProModel,
 		}),
 	), nil

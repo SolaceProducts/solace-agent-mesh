@@ -12,8 +12,9 @@ import (
 )
 
 const (
-	EventModel = "model"
-	EventTool  = "tool"
+	EventModel      = "model"
+	EventTool       = "tool"
+	EventCompaction = "compaction"
 )
 
 type Event struct {

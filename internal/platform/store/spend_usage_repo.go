@@ -1072,13 +1072,22 @@ func (r *SpendUsageRepo) UserSubjectOwnership(ctx context.Context, sub string) (
 }
 
 func (r *SpendUsageRepo) RollupState(ctx context.Context) (UsageRollupState, error) {
-	state, err := readRow[UsageRollupState](ctx, r,
-		`SELECT refreshed_time, reconciled_time FROM token_spend_rollup_state WHERE id = 1`)
+	var state UsageRollupState
+	err := r.read(ctx, func(ctx context.Context, q dbutil.Querier) (err error) {
+		state, err = readRollupState(ctx, q)
+		return err
+	})
 	if err != nil {
 		return UsageRollupState{}, fmt.Errorf("SpendUsageRepo.RollupState: %w", err)
 	}
-	if state == nil {
-		return UsageRollupState{}, nil
+	return state, nil
+}
+
+func readRollupState(ctx context.Context, q dbutil.Querier) (UsageRollupState, error) {
+	state, err := dbutil.QueryRow[UsageRollupState](ctx, q,
+		`SELECT refreshed_time, reconciled_time FROM token_spend_rollup_state WHERE id = 1`)
+	if err != nil || state == nil {
+		return UsageRollupState{}, err
 	}
 	return *state, nil
 }

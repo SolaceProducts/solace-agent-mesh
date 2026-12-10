@@ -43,3 +43,10 @@ export interface NewChatConfig {
     icon?: React.ElementType;
     onClick?: () => void;
 }
+
+export type NavParentId = "evaluations";
+
+export interface NavItemContribution {
+    parentId: NavParentId;
+    item: NavItemConfig;
+}

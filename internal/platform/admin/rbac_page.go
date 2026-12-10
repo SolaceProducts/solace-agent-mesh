@@ -63,7 +63,7 @@ func (s *RBACService) ListRolesPage(ctx context.Context, q RoleListQuery) (*Pagi
 		if q.Origin == RBACOriginYAML {
 			return nil, 0, nil
 		}
-		opts := store.RoleListOptions{Search: q.Search, PageQuery: p}
+		opts := store.RoleListOptions{Search: q.Search, ExcludeNamePrefix: rbac.LiveAgentSubPrefix, PageQuery: p}
 		if q.Origin != "" {
 			builtin := q.Origin == RBACOriginBuiltin
 			opts.Builtin = &builtin
@@ -285,7 +285,9 @@ func (s *RBACService) ListSystemUsersPage(ctx context.Context, q SystemUserListQ
 		}
 	}
 	return pageAfterYAML(ctx, nil, q.ListQuery, func(ctx context.Context, p store.PageQuery) ([]SystemUserRecord, int, error) {
-		users, total, err := s.usersRepo.ListSystemUsersPage(ctx, store.SystemUserListOptions{Search: q.Search, ExcludeSubs: hidden, PageQuery: p})
+		users, total, err := s.usersRepo.ListSystemUsersPage(ctx, store.SystemUserListOptions{
+			Search: q.Search, ExcludeSubs: hidden, ExcludeSubPrefix: rbac.LiveAgentSubPrefix, PageQuery: p,
+		})
 		if err != nil {
 			return nil, 0, mapRepoError(err, resourceSystemUser, "")
 		}

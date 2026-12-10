@@ -8,8 +8,13 @@ package observability
 import (
 	"context"
 	"errors"
+	"maps"
+	"time"
+
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/observability/tracing"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/runtime"
 )
 
@@ -25,14 +30,19 @@ func newBrokerPublishMonitor() *Monitor {
 
 type InstrumentedBroker struct {
 	broker.Broker
+	system string
 }
 
 func NewInstrumentedBroker(inner broker.Broker) broker.Broker {
-	wrapped := &InstrumentedBroker{Broker: inner}
+	wrapped := &InstrumentedBroker{Broker: inner, system: MessagingSystemOf(inner)}
 	if binder, ok := inner.(broker.Binder); ok {
 		return &instrumentedBinder{InstrumentedBroker: wrapped, binder: binder}
 	}
 	return wrapped
+}
+
+func (b *InstrumentedBroker) InMemorySince() (time.Time, bool) {
+	return broker.InMemorySince(b.Broker)
 }
 
 type instrumentedBinder struct {
@@ -44,15 +54,39 @@ func (b *instrumentedBinder) Bound(q broker.Queue) bool { return b.binder.Bound(
 
 var _ broker.Binder = (*instrumentedBinder)(nil)
 
+func injectTraceContext(ctx context.Context, msg *broker.Message) {
+	if msg == nil || !trace.SpanContextFromContext(ctx).IsValid() {
+		return
+	}
+	props := maps.Clone(msg.UserProperties)
+	if props == nil {
+		props = make(map[string]string, 2)
+	}
+	tracing.Inject(ctx, props)
+	msg.UserProperties = props
+}
+
 func (b *InstrumentedBroker) Publish(ctx context.Context, topic string, msg *broker.Message) (err error) {
 	defer newBrokerPublishMonitor().Stop(&err)
+	ctx, pub := b.startPublish(ctx, topic, msg, false)
+	defer func() { pub.end(err) }()
 	return b.Broker.Publish(ctx, topic, msg)
 }
 
 func (b *InstrumentedBroker) PublishGuaranteed(ctx context.Context, topic string, msg *broker.Message) (err error) {
 	defer newBrokerPublishMonitor().Stop(&err)
+	ctx, pub := b.startPublish(ctx, topic, msg, true)
+	defer func() { pub.end(err) }()
 	return b.Broker.PublishGuaranteed(ctx, topic, msg)
 }
+
+func (b *InstrumentedBroker) Request(ctx context.Context, topic string, msg *broker.Message, timeout time.Duration) (_ *broker.Message, err error) {
+	ctx, pub := b.startPublish(ctx, topic, msg, false)
+	defer func() { pub.end(err) }()
+	return b.Broker.Request(ctx, topic, msg, timeout)
+}
+
+func (b *InstrumentedBroker) MessagingSystem() string { return b.system }
 
 func (b *InstrumentedBroker) ConnectionState() int {
 	if bs, ok := b.Broker.(BrokerState); ok {

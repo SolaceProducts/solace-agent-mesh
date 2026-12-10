@@ -312,6 +312,7 @@ func parseSkillDir(runner *SandboxRunner, skillDir, dirName, origin string) (*Sk
 		if toolErr == nil {
 			for _, bundled := range bundledTools {
 				bundled.Origin = origin
+				bundled.ownerSkill = entry.Name
 			}
 			entry.BundledToolManifest = bundledTools
 			entry.ExposeToolsGlobally = exposeGlobally
@@ -405,7 +406,7 @@ func applySchemaDiscoveryForSkillEntry(runner *SandboxRunner, entry *ManifestEnt
 			return
 		}
 		nlog().Warn("skill --schema discovery failed",
-			"executable", entry.Executable, "tool", unprefixedName, "error", err)
+			append(failureLogAttrs(entry.logsInFull(), err), "executable", entry.Executable, "tool", unprefixedName)...)
 		markEffectUnverified(entry, unverifiedSchemaFailed)
 		return
 	}

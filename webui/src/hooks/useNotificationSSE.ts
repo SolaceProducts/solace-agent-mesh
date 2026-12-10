@@ -20,7 +20,7 @@ export function useNotificationSSE(): void {
         (event: MessageEvent) => {
             queryClient.invalidateQueries({ queryKey: shareKeys.sharedWithMeAll() });
 
-            let payload: { title?: string; ownerEmail?: string; reason?: string };
+            let payload: { shareId?: string; title?: string; ownerEmail?: string; reason?: string };
             try {
                 payload = JSON.parse(event.data);
             } catch {

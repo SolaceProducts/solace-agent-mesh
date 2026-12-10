@@ -1,14 +1,14 @@
 # Security and governance
 
-What the agent enforces, what SAM enforces, and what neither can. SAM verifies users' tokens, decides
+What the agent enforces, what Solace Agent Mesh enforces, and what neither can. Agent Mesh verifies users' tokens, decides
 who may use the agent, enforces the stop and checks every message ([agent-link.md](agent-link.md)); the agent never
-sees a user's token and never touches SAM's broker.
+sees a user's token and never touches Agent Mesh's broker.
 
 | Who | Does |
 |---|---|
-| SAM | Verifies users, checks the agent's and each tool's scopes, enforces the stop, redacts and caps what the agent reports, records spend. |
+| Agent Mesh | Verifies users, checks the agent's and each tool's scopes, enforces the stop, redacts and caps what the agent reports, records spend. |
 | You | Declare the scopes (`with_scopes`, `required_scopes`), keep model and tool credentials out of prompts and logs, and decide which tools need approval. |
-| The SDK | Refuses a tool call the user may not make, asks for approval, redacts what it reports, writes the audit trail, and fails closed when SAM cannot be reached. |
+| The SDK | Refuses a tool call the user may not make, asks for approval, redacts what it reports, writes the audit trail, and fails closed when Agent Mesh cannot be reached. |
 
 ## Required scopes (RBAC)
 
@@ -45,11 +45,14 @@ agent behind a tool that is not a plain `Agent`). A run that your own code start
 `Runner`, graph or crew) cannot be detected: there hook-only scopes are not enforced, so keep such tools out of it, or
 give it tools guarded with `with_scopes`.
 
-- **Published and enforced by SAM:** `required_scopes` is described to SAM, which puts it on the card
+- **Published and enforced by Agent Mesh:** `required_scopes` is described to Agent Mesh, which puts it on the card
   (`sam/required-scopes`), hides the agent from users without those scopes, and refuses their tasks before they are
-  delivered. Who the user is, and that they may use the agent, is SAM's decision; a task carries the user's id
+  delivered. Who the user is, and that they may use the agent, is Agent Mesh's decision; a task carries the user's id
   (`ctx.user_id`) and nothing of their token.
-- **Per-tool scopes:** a tool's `ToolInfo.required_scopes` are enforced as SAM enforces a tool's scopes.
+- **Per-tool scopes:** a tool's `ToolInfo.required_scopes` are enforced as Agent Mesh enforces a tool's scopes. An
+  administrator can list the tool scopes an agent may name (`allowed_tool_scopes`, [agent-link.md](agent-link.md)):
+  Agent Mesh then refuses a `describe` whose tools name a scope outside the list with `forbidden`, and a task's grants never
+  carry a scope outside it.
   - **The rule: a scoped tool checks the task's grants where it runs, and refuses outside a mesh task.** A tool given
     scopes with `with_scopes` is the framework's own tool type with the check in front of its body. Wherever it is
     called from (the adapter's run, a nested run no hook sees, a thread, a background run, an agent a tool builds), it
@@ -58,7 +61,7 @@ give it tools guarded with `with_scopes`.
     scopes, the agent's card declares them, and the task has been neither stopped nor answered (work a handler leaves
     running after it returns is refused: no guarded tool runs, nobody is asked and no peer is called; nothing a finished
     run does reaches a later delivery of the task; a step of a call already under way when the answer went out never
-    reaches SAM, since the link holds no answered task, and a call the adapter refuses reports nothing). With no
+    reaches Agent Mesh, since the link holds no answered task, and a call the adapter refuses reports nothing). With no
     current task it refuses: a scoped tool never runs outside a mesh task, and a framework path that drops the context
     is refused, not trusted. Approval wrappers (`with_approval` in LangChain, OpenAI Agents, CrewAI and ADK) hold the
     same way: outside the task they serve they ask nobody and refuse.
@@ -70,7 +73,7 @@ give it tools guarded with `with_scopes`.
     a framework offers a scoped tool under a name the card does not know (a renamed tool, an MCP prefix, `tool_infos`
     built from another list) and it would run for any user: list every tool the framework offers, or build the card
     from the same list. The tools the SDK adds are exempt, because they are on no card: `ask_user_question` and the
-    `peer_<name>` tools `mesh_agent_tools` builds (a peer is checked by SAM and the agent allowlist).
+    `peer_<name>` tools `mesh_agent_tools` builds (a peer is checked by Agent Mesh and the agent allowlist).
   - **What the hooks add.** The adapter's `run_agent` (or its `step_reporter`) also keeps such a tool away from the
     model where the framework allows, and refuses a call to it before the tool is reached: the model is told `Access
     denied: you do not have the scopes required to use <tool>.`, the call shows as its start and a failed result
@@ -87,27 +90,27 @@ give it tools guarded with `with_scopes`.
     the agent declares tool scopes, and a tool guarded with a framework adapter's `with_scopes` still refuses itself
     under it. Outside the adapters, give the model `ctx.permitted_tools(tools)` and refuse a call with
     `ctx.check_tool(name)`.
-- **Which scopes the user holds: only what SAM granted.** SAM verifies the user's token, checks the user
+- **Which scopes the user holds: only what Agent Mesh granted.** Agent Mesh verifies the user's token, checks the user
   against the scopes the agent's tools describe, and sends with each task the ones the user holds
   (`grantedToolScopes`, `IncomingTask.granted_tool_scopes`). A tool is permitted only when every one of its scopes was
   granted, matched exactly (a granted `tool:claims:*` is the scope the agent named, not a grant of `tool:claims:pay`),
-  and a task that carries no granted list grants nothing: the rule fails closed. The adapters, `ctx.permitted_tools` and `ctx.check_tool` all apply it. SAM checks
+  and a task that carries no granted list grants nothing: the rule fails closed. The adapters, `ctx.permitted_tools` and `ctx.check_tool` all apply it. Agent Mesh checks
   at most 64 distinct tool scopes per agent, counted over every description since it started, so keep them fixed; the
   SDK refuses at start-up a configuration with more.
-- **`AgentConfig.tools` is the one declaration.** It is both what the agent describes to SAM (each tool's
-  `requiredScopes`, so SAM knows which scopes to check the user against) and what the agent enforces, so the two
-  cannot disagree. A tool missing from it has no required scopes anywhere. A tool declared with scopes that SAM did not
+- **`AgentConfig.tools` is the one declaration.** It is both what the agent describes to Agent Mesh (each tool's
+  `requiredScopes`, so Agent Mesh knows which scopes to check the user against) and what the agent enforces, so the two
+  cannot disagree. A tool missing from it has no required scopes anywhere. A tool declared with scopes that Agent Mesh did not
   grant (because the user lacks them, or the task carried no granted list) is refused, never run.
-- **Tool scopes are enforced by the agent's own code** (the link does not see a tool call before it runs). SAM cannot
-  require it of a third-party agent. The agent's own `required_scopes` are SAM's to enforce, before a task is
+- **Tool scopes are enforced by the agent's own code** (the link does not see a tool call before it runs). Agent Mesh cannot
+  require it of a third-party agent. The agent's own `required_scopes` are Agent Mesh's to enforce, before a task is
   delivered.
-- **The user's profile**, from the profile provider configured on SAM's Platform service, reaches the agent only
+- **The user's profile**, from the profile provider configured on Agent Mesh's Platform service, reaches the agent only
   when the administrator sets `share_user_profile: true` for it; otherwise, or when no profile provider is
   configured, `ctx.request_context.user_profile` is empty.
 
-## Stopping the agent (SAM's stop)
+## Stopping the agent (Agent Mesh's stop)
 
-The SDK always honours a stop SAM sends over the link. This release of SAM has no API or console control that sends
+The SDK always honours a stop Agent Mesh sends over the link. This release of Agent Mesh has no API or console control that sends
 one yet, so until it does an agent is never stopped this way; the code below needs no change when it arrives.
 
 ```python
@@ -141,64 +144,64 @@ interrupted and swallows exceptions from step callbacks and tools, so `run_agent
 LLM call: the crew stops at its next model call, after the step in progress finishes. The same check stops a crew whose
 task was cancelled or hit a limit.
 
-- **Stop:** SAM sends the stop (`control`) and refuses the agent's tasks itself. The agent stops its running
+- **Stop:** Agent Mesh sends the stop (`control`) and refuses the agent's tasks itself. The agent stops its running
   tasks (each answered as failed), refuses new tasks, and `agent.check()`, `agent.guard` and the stop guards raise
-  `AgentStopped` in every code path that uses them. SAM keeps the card down while the agent is stopped. A stop or
+  `AgentStopped` in every code path that uses them. Agent Mesh keeps the card down while the agent is stopped. A stop or
   release that changes whether the agent may run is written to the audit trail (`agent stopped by SAM`,
-  `agent released by SAM`, with SAM's reason); one that repeats what the agent already holds writes nothing.
+  `agent released by SAM`, with Agent Mesh's reason); one that repeats what the agent already holds writes nothing.
 - **Kept across restarts:** the stop is saved under `state_dir` (default `~/.sam_link_sdk`) before it takes effect, in a
-  file named after SAM's host, port and path and the agent's name, so a restarted agent starts stopped until the
-  link says otherwise. Every `welcome` says whether SAM has the agent stopped.
+  file named after Agent Mesh's host, port and path and the agent's name, so a restarted agent starts stopped until the
+  link says otherwise. Every `welcome` says whether Agent Mesh has the agent stopped.
 - **Fail closed:** once connected, a link that stays down longer than `offline_grace_seconds` (900) stops the agent
   (reason `disconnected`) until it reconnects. A request-driven agent learns the state each time it connects, and saves
   none of its own.
 - **`exit_on_stop=True`** also ends `run_forever`, so a process that only serves the mesh exits.
 - **Limits:** it is cooperative. Code that skips these checks, or does not run the SDK, keeps running, and so does
-  anything the agent holds outside SAM (its own model keys, tools and APIs). A model call or synchronous tool already
-  under way finishes before the stop takes effect. SAM's hard stop is revoking the agent's link token (SAM's
-  configuration) and its use of SAM's models.
+  anything the agent holds outside Agent Mesh (its own model keys, tools and APIs). A model call or synchronous tool already
+  under way finishes before the stop takes effect. Agent Mesh's hard stop is revoking the agent's link token (Agent Mesh's
+  configuration) and its use of Agent Mesh's models.
 
 ## Credential redaction
 
 Tool arguments, tool results and the arguments inside model responses are redacted by the adapters before they are
-reported, with a port of SAM's redactor (`sam_link_sdk.redact`), and again by SAM with SAM's own before
+reported, with a port of Agent Mesh's redactor (`sam_link_sdk.redact`), and again by Agent Mesh with Agent Mesh's own before
 anything is published: values under credential names (`password`, `api_key`, `accessToken`
 ...), `name=value` assignments, Authorization headers, Bearer tokens, JWTs, private keys, vendor token prefixes,
 webhook URLs, and URL passwords and credential query parameters become `<REDACTED>`. Names stay visible, and counts
 like `max_tokens` are left alone. Tests compare the port with the Go redactor's own output
-(`tests/fixtures/go_redact_cases.json`). The model's answer text and the final answer are not redacted, as in SAM.
-Arguments shown in an approval prompt are redacted too. A peer's answer reaches the agent redacted by SAM: its text,
+(`tests/fixtures/go_redact_cases.json`). The model's answer text and the final answer are not redacted, as in Agent Mesh.
+Arguments shown in an approval prompt are redacted too. A peer's answer reaches the agent redacted by Agent Mesh: its text,
 its error message and every string of its data.
 
 ## Audit trail
 
-SAM audits access decisions and tool runs inside the agents it runs; an SDK agent writes the same kinds of records for
+Agent Mesh audits access decisions and tool runs inside the agents it runs; an SDK agent writes the same kinds of records for
 what it decides itself (`sam_link_sdk.audit`): agent delegation granted/denied (one record when a `ctx.call_agent` ends
-with SAM's decision, naming the peer and never the payload: granted when SAM carried the call and the peer's answer
-came back, denied when SAM refused it as not allowed; a call that never left the agent, one SAM could not carry, and
-one that timed out or was cancelled write no record), agent stopped or released by SAM (one record when a stop or
-release changes whether the agent may run, with SAM's reason), tool access denied (a tool's `required_scopes`), tool
+with Agent Mesh's decision, naming the peer and never the payload: granted when Agent Mesh carried the call and the peer's answer
+came back, denied when Agent Mesh refused it as not allowed; a call that never left the agent, one Agent Mesh could not carry, and
+one that timed out or was cancelled write no record), agent stopped or released by Agent Mesh (one record when a stop or
+release changes whether the agent may run, with Agent Mesh's reason), tool access denied (a tool's `required_scopes`), tool
 approval granted/refused, task limit reached, and tool execution succeeded/failed with its duration. Each carries a
 per-process increasing `seq`, the user, task, agent and tool names, and never any prompt, tool argument, result or
-credential. Authentication and access to the agent are SAM's decisions, audited by SAM before a task is delivered. By
+credential. Authentication and access to the agent are Agent Mesh's decisions, audited by Agent Mesh before a task is delivered. By
 default each record is one JSON line on the `sam_link_sdk.audit` logger; pass `AgentConfig(audit_sink=fn)` to receive
 `AuditEvent` objects instead (for a SIEM or file). A tool counts as failed when its result is just `{"error": ...}`,
-which is how every adapter reports a failed or refused tool. SAM agents write their audit records to their own
+which is how every adapter reports a failed or refused tool. Agent Mesh agents write their audit records to their own
 process log too, and the deployment's log pipeline collects them; ship this agent's log (or point `audit_sink` at the
 same destination) to keep its records next to theirs. They are written by the agent's own code.
 
 ## Tool credentials
 
-SAM's per-user OAuth for tools (each user connects their own account; SAM stores, refreshes and injects the token)
-applies only to tools SAM runs. An SDK agent's own tools use credentials it holds itself, usually a shared service
-account, unless it runs its own OAuth flow (`ctx.user_id` is the user SAM verified). To act with the user's own
-credentials, delegate to a SAM agent that has the tool (`mesh_agent_tools`): SAM supplies that user's credentials and
+Agent Mesh's per-user OAuth for tools (each user connects their own account; Agent Mesh stores, refreshes and injects the token)
+applies only to tools Agent Mesh runs. An SDK agent's own tools use credentials it holds itself, usually a shared service
+account, unless it runs its own OAuth flow (`ctx.user_id` is the user Agent Mesh verified). To act with the user's own
+credentials, delegate to an Agent Mesh agent that has the tool (`mesh_agent_tools`): Agent Mesh supplies that user's credentials and
 this agent never sees them.
 
 ## The link token
 
 The link token is the agent's credential: whoever holds it can join the mesh as the agent. The SDK sends it in the
-`Authorization` header of the WebSocket upgrade, to SAM's address only, and keeps it out of its logs (the
+`Authorization` header of the WebSocket upgrade, to Agent Mesh's address only, and keeps it out of its logs (the
 websockets client's handshake headers are logged redacted) and out of `LinkConfig`'s repr.
 
 - **Encrypted, or not sent.** A `wss://` (`https://`) address is verified against the system's CAs, or the

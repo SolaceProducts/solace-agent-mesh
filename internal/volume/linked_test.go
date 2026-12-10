@@ -71,7 +71,10 @@ func TestFilesystemStore_LinkedCreate_PersistsAndResolves_HostView(t *testing.T)
 	store := newTestFilesystemStore(t)
 	ctx := context.Background()
 
-	hostDir := makeHostDir(t, "project")
+	hostDir, err := filepath.EvalSymlinks(makeHostDir(t, "project"))
+	if err != nil {
+		t.Fatalf("filepath.EvalSymlinks: %v", err)
+	}
 	containerPath := "/host/home/" + filepath.Base(hostDir)
 
 	id, err := store.Create(ctx, CreateOptions{

@@ -224,7 +224,7 @@ func (h *evaluationHandler) listRunResults(ctx context.Context, req listRunResul
 	if err != nil {
 		return List[RunResult]{}, err
 	}
-	return List[RunResult]{Items: toRunResults(rows), Total: total}, nil
+	return List[RunResult]{Items: toRunResults(rows, readsSpend(ctx)), Total: total}, nil
 }
 
 func (h *evaluationHandler) exportRunResults(ctx context.Context, req exportRunResultsRequest) (Download, error) {
@@ -242,7 +242,7 @@ func (h *evaluationHandler) exportRunResults(ctx context.Context, req exportRunR
 		if err != nil {
 			return Download{}, err
 		}
-		body, err := json.MarshalIndent(toRunResults(rows), "", "  ")
+		body, err := json.MarshalIndent(toRunResults(rows, readsSpend(ctx)), "", "  ")
 		if err != nil {
 			return Download{}, fmt.Errorf("encode run results: %w", err)
 		}
@@ -260,7 +260,7 @@ func (h *evaluationHandler) getRunResult(ctx context.Context, req IDRequest) (Ru
 	if err != nil {
 		return RunResult{}, err
 	}
-	return toRunResult(row), nil
+	return toRunResults([]eval.RunResultResponse{*row}, readsSpend(ctx))[0], nil
 }
 
 func (h *evaluationHandler) getRunResultExecutionData(ctx context.Context, req runResultIDRequest) (RunResultExecutionData, error) {
@@ -363,10 +363,13 @@ func optionalVersion(raw string) (*int, error) {
 	return &n, nil
 }
 
-func toRunResults(rows []eval.RunResultResponse) []RunResult {
+func toRunResults(rows []eval.RunResultResponse, withCost bool) []RunResult {
 	items := make([]RunResult, len(rows))
 	for i := range rows {
 		items[i] = toRunResult(&rows[i])
+		if !withCost {
+			items[i].Cost = nil
+		}
 	}
 	return items
 }

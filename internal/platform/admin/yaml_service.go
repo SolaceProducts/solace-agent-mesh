@@ -31,6 +31,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/configbuilder"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/rbac"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/tool"
 	"github.com/SolaceProducts/solace-agent-mesh/pkg/schema"
 )
 
@@ -98,6 +99,9 @@ type DeployOptions struct {
 	SkillConfigsByName map[string]map[string]map[string]any
 	PeerAllowList      []string
 	DeploymentID       string
+	LiveAgentID        string
+	LiveAgentOwnerIDs  []string
+	ExtraAppConfig     map[string]any
 }
 
 func (s *YAMLService) BuildAgentConfig(agent *store.Agent, toolsets, inputModes, outputModes []string, connectors []ConnectorConfig, opts ...DeployOptions) (map[string]any, error) {
@@ -105,6 +109,17 @@ func (s *YAMLService) BuildAgentConfig(agent *store.Agent, toolsets, inputModes,
 }
 
 func buildToolConfigForFile(f store.ToolPackageFile, configValues map[string]any) map[string]any {
+	toolConfig := buildSchemaToolConfig(f, configValues)
+	if alias, _ := configValues[ToolModelAliasKey].(string); alias != "" {
+		if toolConfig == nil {
+			toolConfig = map[string]any{}
+		}
+		toolConfig[ToolModelAliasKey] = alias
+	}
+	return toolConfig
+}
+
+func buildSchemaToolConfig(f store.ToolPackageFile, configValues map[string]any) map[string]any {
 	if f.ConfigSchema == nil || *f.ConfigSchema == "" {
 		return nil
 	}
@@ -321,37 +336,28 @@ func (s *YAMLService) buildAgentConfig(agent *store.Agent, toolsets, inputModes,
 	mergeAdditionalConfigurations(s.logger, appConfig, agent)
 
 	applyAutoInjectOverrides(s.logger, appConfig, toolsets, emission, agent.Name)
-
-	if hasVolumeSlots(appConfig) {
-		setDefaultVolumeServiceUnlessCallerSet(appConfig)
-	}
+	markOwnAgentConfig(appConfig, opt)
+	applyExtraAppConfig(appConfig, opt.ExtraAppConfig)
 
 	return configbuilder.AppConfig(name, appConfig), nil
 }
 
-const (
-	volumeRootEnvVar  = "SAM_VOLUME_ROOT"
-	defaultVolumeRoot = "/app/data/volumes"
-)
-
-func hasVolumeSlots(appConfig map[string]any) bool {
-	switch v := appConfig["volumes"].(type) {
-	case []any:
-		return len(v) > 0
-	case []map[string]any:
-		return len(v) > 0
-	default:
-		return false
+func markOwnAgentConfig(appConfig map[string]any, opt DeployOptions) {
+	delete(appConfig, tool.LiveAgentIDConfigKey)
+	delete(appConfig, tool.LiveAgentOwnerIDsConfigKey)
+	if opt.LiveAgentID != "" {
+		appConfig[tool.LiveAgentIDConfigKey] = opt.LiveAgentID
+		appConfig[tool.LiveAgentOwnerIDsConfigKey] = append(make([]string, 0, len(opt.LiveAgentOwnerIDs)), opt.LiveAgentOwnerIDs...)
 	}
 }
 
-func setDefaultVolumeServiceUnlessCallerSet(appConfig map[string]any) {
-	if _, ok := appConfig["volume_service"]; ok {
-		return
-	}
-	appConfig["volume_service"] = map[string]any{
-		"type": "filesystem",
-		"root": envOr(volumeRootEnvVar, defaultVolumeRoot),
+func applyExtraAppConfig(appConfig, extra map[string]any) {
+	for key, value := range extra {
+		if value == nil {
+			delete(appConfig, key)
+			continue
+		}
+		appConfig[key] = value
 	}
 }
 
@@ -525,35 +531,48 @@ func (s *YAMLService) renderRunAsUserUUIDs(gatewayID string, appConfig map[strin
 }
 
 func runAsPrincipals(appConfig map[string]any) []string {
+	return principalsUnder(appConfig, renderedRunAsKeys)
+}
+
+func storedRunAsPrincipals(values map[string]any) []string {
+	return principalsUnder(values, storedRunAsKeys)
+}
+
+var (
+	renderedRunAsKeys = []string{"run_as"}
+	storedRunAsKeys   = []string{"run_as", "runAs"}
+)
+
+func principalsUnder(node map[string]any, keys []string) []string {
 	found := map[string]struct{}{}
-	collectRunAsPrincipals(appConfig, found)
+	collectRunAsPrincipals(node, keys, found)
 	return slices.Sorted(maps.Keys(found))
 }
 
-func collectRunAsPrincipals(node any, found map[string]struct{}) {
+func collectRunAsPrincipals(node any, keys []string, found map[string]struct{}) {
 	switch v := node.(type) {
 	case map[string]any:
-		collectRunAsPrincipalsIn(v, found)
+		collectRunAsPrincipalsIn(v, keys, found)
 	case []map[string]any:
 		for _, child := range v {
-			collectRunAsPrincipalsIn(child, found)
+			collectRunAsPrincipalsIn(child, keys, found)
 		}
 	case []any:
 		for _, child := range v {
-			collectRunAsPrincipals(child, found)
+			collectRunAsPrincipals(child, keys, found)
 		}
 	}
 }
 
-func collectRunAsPrincipalsIn(m map[string]any, found map[string]struct{}) {
+func collectRunAsPrincipalsIn(m map[string]any, keys []string, found map[string]struct{}) {
 	for key, child := range m {
-		if name, ok := child.(string); ok && key == "run_as" {
+		if name, ok := child.(string); ok && slices.Contains(keys, key) {
 			if name = strings.TrimSpace(name); name != "" {
 				found[rbac.SystemUserPrincipal(name)] = struct{}{}
 			}
 			continue
 		}
-		collectRunAsPrincipals(child, found)
+		collectRunAsPrincipals(child, keys, found)
 	}
 }
 
@@ -1444,6 +1463,9 @@ func stringOrResolvedEnv(values map[string]any, key, envVar string) string {
 }
 
 func buildMCPConnectorTool(conn ConnectorConfig, connUUID string) map[string]any {
+	if isAWSContextConnector(conn.Type, conn.Subtype) {
+		return buildAWSContextConnectorTool(conn, connUUID)
+	}
 	serverURL := stringOrEnvVar(conn.Values, "server_url", "SERVER_URL_"+connUUID)
 
 	ct, _ := conn.Values["connection_type"].(string)

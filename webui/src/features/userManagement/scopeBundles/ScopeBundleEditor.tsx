@@ -12,7 +12,7 @@ import { Button } from "@/ui/button";
 import { ComboBox, type ComboBoxItem } from "@/ui/combobox";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/ui/tabs";
 
-import { useIsFeedbackManagementEnabled } from "@/hooks";
+import { useIsFeedbackManagementEnabled, useIsServiceAccountsEnabled } from "@/hooks";
 
 import {
     addAllCard,
@@ -34,6 +34,8 @@ import {
     setCardGrant,
 } from "./bundles";
 import { GrantCard } from "./GrantCard";
+import { LoadErrorBanner } from "./LoadErrorBanner";
+import { ScopesTab } from "./ScopesTab";
 
 function RemovableRow({ label, description, onRemove, disabled }: Readonly<{ label: string; description?: string; onRemove: () => void; disabled?: boolean }>) {
     return (
@@ -49,7 +51,7 @@ function RemovableRow({ label, description, onRemove, disabled }: Readonly<{ lab
                 )}
             </span>
             {!disabled && (
-                <Button variant="ghost" size="icon" tooltip="Remove" onClick={onRemove}>
+                <Button type="button" variant="ghost" size="icon" tooltip="Remove" onClick={onRemove}>
                     <X />
                 </Button>
             )}
@@ -111,7 +113,7 @@ function ComponentSection({
                 <div className="flex items-center justify-between gap-4">
                     <h3 className="h-8 font-semibold">{`${label} (${allSelected ? "All" : selectedIds.length})`}</h3>
                     {!disabled && !adding && !allSelected && (
-                        <Button variant="ghost" size="sm" onClick={() => setAdding(true)}>
+                        <Button type="button" variant="ghost" size="sm" onClick={() => setAdding(true)}>
                             <Plus className="size-4" />
                             {addLabel}
                         </Button>
@@ -131,7 +133,7 @@ function ComponentSection({
                             <div className="flex-1">
                                 <ComboBox defaultOpen items={items} value="" onValueChange={handleSelect} placeholder={addLabel} />
                             </div>
-                            <Button variant="ghost" size="icon" tooltip="Cancel" onClick={() => setAdding(false)}>
+                            <Button type="button" variant="ghost" size="icon" tooltip="Cancel" onClick={() => setAdding(false)}>
                                 <X />
                             </Button>
                         </div>
@@ -213,7 +215,7 @@ function GrantSection({
                 <div className="flex items-center justify-between gap-4">
                     <h3 className="h-8 font-semibold">{`${label} (${all ? "All" : ids.length})`}</h3>
                     {!disabled && !adding && !all && (
-                        <Button variant="ghost" size="sm" onClick={() => setAdding(true)}>
+                        <Button type="button" variant="ghost" size="sm" onClick={() => setAdding(true)}>
                             <Plus className="size-4" />
                             {addLabel}
                         </Button>
@@ -233,7 +235,7 @@ function GrantSection({
                             <div className="flex-1">
                                 <ComboBox defaultOpen items={items} value="" onValueChange={handleSelect} placeholder={addLabel} />
                             </div>
-                            <Button variant="ghost" size="icon" tooltip="Cancel" onClick={() => setAdding(false)}>
+                            <Button type="button" variant="ghost" size="icon" tooltip="Cancel" onClick={() => setAdding(false)}>
                                 <X />
                             </Button>
                         </div>
@@ -270,7 +272,27 @@ function GrantSection({
     );
 }
 
-function AccessTab({ value, onChange, agents, workflows, disabled }: Readonly<{ value: string[]; onChange: (scopes: string[]) => void; agents: readonly ComponentOption[]; workflows: readonly ComponentOption[]; disabled?: boolean }>) {
+const COMPONENTS_UNAVAILABLE = "Agents and workflows couldn't be loaded.";
+
+interface AccessTabProps {
+    value: string[];
+    onChange: (scopes: string[]) => void;
+    agents: readonly ComponentOption[];
+    workflows: readonly ComponentOption[];
+    onRetryComponents?: () => void;
+    disabled?: boolean;
+}
+
+function AccessTab({ onRetryComponents, ...props }: Readonly<AccessTabProps>) {
+    return (
+        <div className="flex flex-col gap-4">
+            {onRetryComponents && <LoadErrorBanner message={COMPONENTS_UNAVAILABLE} onRetry={onRetryComponents} />}
+            <AccessSections {...props} />
+        </div>
+    );
+}
+
+function AccessSections({ value, onChange, agents, workflows, disabled }: Readonly<Omit<AccessTabProps, "onRetryComponents">>) {
     const feedbackGrants = useIsFeedbackManagementEnabled();
 
     const agentCopy = {
@@ -313,27 +335,9 @@ function AccessTab({ value, onChange, agents, workflows, disabled }: Readonly<{ 
     );
 }
 
-function AdvancedTab({ value, disabled }: Readonly<{ value: string[]; disabled?: boolean }>) {
-    if (value.length === 0) {
-        return <div className="rounded-sm bg-(--secondary-w10) p-8 text-center text-(--secondary-text-wMain)">{disabled ? "No scopes granted." : "No scopes granted. Add agents or workflows in the Access tab to grant scopes with this role."}</div>;
-    }
-    return (
-        <div className="flex flex-col gap-3">
-            <p className="mb-2">The complete set of scopes this role grants.</p>
-            <ul className="flex flex-col gap-1">
-                {[...value]
-                    .sort((a, b) => a.localeCompare(b))
-                    .map(scope => (
-                        <li key={scope} className="rounded-sm bg-(--secondary-w10) px-3 py-1.5 font-mono text-xs">
-                            {scope}
-                        </li>
-                    ))}
-            </ul>
-        </div>
-    );
-}
-
-export function ScopeBundleEditor({ value, onChange, agents = [], workflows = [], disabled = false }: Readonly<ScopeBundleEditorProps>) {
+export function ScopeBundleEditor({ value, onChange, savedScopes, agents = [], workflows = [], onRetryComponents, disabled = false }: Readonly<ScopeBundleEditorProps>) {
+    const scopeEditing = useIsServiceAccountsEnabled();
+    const [typedScopes, setTypedScopes] = useState<string[]>([]);
     return (
         <Tabs variant="underline" defaultValue="access" className="w-full">
             <TabsList className="shrink-0">
@@ -345,10 +349,10 @@ export function ScopeBundleEditor({ value, onChange, agents = [], workflows = []
                 </TabsTrigger>
             </TabsList>
             <TabsContent value="access" className="pt-6">
-                <AccessTab value={value} onChange={onChange} agents={agents} workflows={workflows} disabled={disabled} />
+                <AccessTab value={value} onChange={onChange} agents={agents} workflows={workflows} onRetryComponents={onRetryComponents} disabled={disabled} />
             </TabsContent>
             <TabsContent value="scopes" className="pt-6">
-                <AdvancedTab value={value} disabled={disabled} />
+                <ScopesTab value={value} onChange={onChange} saved={savedScopes} typed={typedScopes} onTypedChange={setTypedScopes} disabled={disabled} scopeEditing={scopeEditing} agents={agents} workflows={workflows} />
             </TabsContent>
         </Tabs>
     );

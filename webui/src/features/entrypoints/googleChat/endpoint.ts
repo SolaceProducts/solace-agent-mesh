@@ -3,12 +3,18 @@
 // Use of this software is governed by the Business Source License (BUSL-1.1)
 // included in the LICENSE file.
 
+import { gatewayOrigin } from "../utils/teams";
+
 export const isHttpsBase = (externalBase: string | undefined): boolean => !!externalBase && externalBase.startsWith("https://");
 
 function withoutTrailingSlashes(text: string): string {
     let end = text.length;
     while (end > 0 && text[end - 1] === "/") end--;
     return text.slice(0, end);
+}
+
+export function googleChatExternalBase(configuredBase: string | undefined): string {
+    return configuredBase || gatewayOrigin();
 }
 
 export function endpointPrefix(externalBase: string): string {

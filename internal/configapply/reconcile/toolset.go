@@ -876,11 +876,11 @@ type toolConfigSchema struct {
 func toolConfigSchemas(tools []apiv2.ToolsetTool) []toolConfigSchema {
 	var schemas []toolConfigSchema
 	for _, tool := range tools {
-		schemaSlice, ok := tool.ConfigSchema.([]any)
-		if !ok || len(schemaSlice) == 0 {
-			continue
+		keys := make(map[string]struct{})
+		for _, key := range entplatform.ReservedToolFieldKeys() {
+			keys[key] = struct{}{}
 		}
-		keys := make(map[string]struct{}, len(schemaSlice))
+		schemaSlice, _ := tool.ConfigSchema.([]any)
 		for _, entry := range schemaSlice {
 			if m, ok := entry.(map[string]any); ok {
 				if key, ok := m["key"].(string); ok && key != "" {
@@ -888,9 +888,7 @@ func toolConfigSchemas(tools []apiv2.ToolsetTool) []toolConfigSchema {
 				}
 			}
 		}
-		if len(keys) > 0 {
-			schemas = append(schemas, toolConfigSchema{name: tool.ToolName, keys: keys})
-		}
+		schemas = append(schemas, toolConfigSchema{name: tool.ToolName, keys: keys})
 	}
 	return schemas
 }

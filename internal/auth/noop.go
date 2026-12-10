@@ -123,3 +123,6 @@ func (NoopAuditLogger) LogConsentChange(_ context.Context, _ ConsentChangeEvent)
 
 func (NoopAuditLogger) LogActivationChange(_ context.Context, _ ActivationChangeEvent) {
 }
+
+func (NoopAuditLogger) LogVolumeChange(_ context.Context, _ VolumeChangeEvent) {
+}

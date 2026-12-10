@@ -9,11 +9,12 @@ import { expect, userEvent, within } from "storybook/test";
 
 import type { UsageMoney } from "@/api/usage";
 
-import { usageGoldens, usageModelRows } from "@/testing/data/usage";
+import { activityMonitorAgentCard } from "@/testing/data/agentCards";
+import { usageAgentRows, usageGoldens, usageModelRows } from "@/testing/data/usage";
 import { defaultUsageDataset } from "@/testing/msw/usageHandlers";
 
 import { UsagePageContainer } from "./UsagePageContainer";
-import { regionOf, usageAt, usageMsw } from "./usageStories";
+import { detailPanel, regionOf, usageAt, usageMsw } from "./usageStories";
 
 const meta = {
     title: "Signals & Usage/Usage/Default",
@@ -72,6 +73,29 @@ export const LoadErrors: Story = {
 
         await step("The users lists fail on their own", async () => {
             expect(await regionOf(canvasElement, "Top Spenders").findByText(/Couldn't load spenders/)).toBeInTheDocument();
+        });
+    },
+};
+
+export const AskAi: Story = {
+    name: "Ask AI",
+    parameters: {
+        ...usageAt(`?detail=agents:id:${usageAgentRows[0].id}`),
+        ...usageMsw(
+            undefined,
+            http.get("*/api/v1/agentCards", () => HttpResponse.json({ data: [activityMonitorAgentCard] }))
+        ),
+    },
+    play: async ({ canvasElement, step }) => {
+        await step("The open panel offers Ask AI about its subject", async () => {
+            const panel = await detailPanel();
+            expect(await panel.findByRole("button", { name: "Ask AI" })).toBeInTheDocument();
+        });
+
+        await step("The period picker offers Ask AI about the whole period", async () => {
+            await userEvent.keyboard("{Escape}");
+            const overview = within(within(canvasElement).getByRole("region", { name: "Overview" }));
+            expect(await overview.findByRole("button", { name: "Ask AI" })).toBeInTheDocument();
         });
     },
 };

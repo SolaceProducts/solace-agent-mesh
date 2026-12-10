@@ -23,6 +23,7 @@ func webRequestApp(input map[string]any, nested bool) map[string]any {
 }
 
 func TestToolNodeArgumentProblems_RefusesAnUndeclaredBuiltinArgument(t *testing.T) {
+	t.Parallel()
 	for _, nested := range []bool{false, true} {
 		problems, err := ToolNodeArgumentProblems("wf", webRequestApp(map[string]any{"url": "https://example.com", "output_filename": "x.jpg"}, nested), StaticCheckOptions{})
 		if err != nil {
@@ -36,6 +37,7 @@ func TestToolNodeArgumentProblems_RefusesAnUndeclaredBuiltinArgument(t *testing.
 }
 
 func TestToolNodeArgumentProblems_PassesADeclaredArgument(t *testing.T) {
+	t.Parallel()
 	problems, err := ToolNodeArgumentProblems("wf", webRequestApp(map[string]any{"url": "https://example.com"}, true), StaticCheckOptions{})
 	if err != nil || len(fatalMessages(problems)) != 0 {
 		t.Fatalf("want no fatal problem, got %+v, %v", problems, err)
@@ -43,6 +45,7 @@ func TestToolNodeArgumentProblems_PassesADeclaredArgument(t *testing.T) {
 }
 
 func TestToolNodeArgumentProblems_ReturnsTheParseError(t *testing.T) {
+	t.Parallel()
 	_, err := ToolNodeArgumentProblems("wf", map[string]any{"nodes": "not a list"}, StaticCheckOptions{})
 	if err == nil {
 		t.Fatal("want the parse error for a body the engine cannot load")

@@ -17,6 +17,14 @@ var answersNotResources = map[reflect.Type]bool{
 	loginConfigType():                       true,
 	reflect.TypeFor[ChatUserCapabilities](): true,
 	reflect.TypeFor[SendResponse]():         true,
+	reflect.TypeFor[MemorySettings]():       true,
+	reflect.TypeFor[MemoryErasure]():        true,
+	reflect.TypeFor[SchedulePreview]():      true,
+	reflect.TypeFor[BuilderReply]():         true,
+	reflect.TypeFor[ScheduleConflict]():     true,
+	reflect.TypeFor[VolumeFile]():           true,
+	reflect.TypeFor[VolumeUsage]():          true,
+	reflect.TypeFor[PromptImportResult]():   true,
 }
 
 func TestChatRoutesMeetTheV2Contract(t *testing.T) {
@@ -33,6 +41,22 @@ func TestChatRoutesMeetTheV2Contract(t *testing.T) {
 			"UnconsumedEvent.data": "The data is the A2A event the agent defined, which the gateway buffered and passes on unread",
 			"ChatArtifact.schema":  "The schema is the structure the store inferred from a CSV, JSON or YAML file, a JSON Schema whose keys depend on the file",
 			"TaskArtifact.parts":   "A2A content parts are a polymorphic union (text, data, file) that the agent defines and the gateway passes on unread",
+
+			"ScheduledTask.taskMessage":                            "The message is the A2A content parts the user wrote, or a text, which the gateway stores and sends to the agent as written",
+			"ScheduledTask.taskMetadata":                           "The metadata is the user's own keys, such as project_id, which the gateway stores and sends with the message as written",
+			"ScheduledTask.notificationConfig":                     "The notification config is a document whose keys depend on the channels it names, which the gateway validates when it is written and stores as written",
+			"CreateScheduledTaskRequest.taskMessage":               "The message is the A2A content parts the user wrote, or a text, which the gateway stores and sends to the agent as written",
+			"CreateScheduledTaskRequest.taskMetadata":              "The metadata is the user's own keys, such as project_id, which the gateway stores and sends with the message as written",
+			"CreateScheduledTaskRequest.notificationConfig":        "The notification config is a document whose keys depend on the channels it names, which the gateway validates when it is written and stores as written",
+			"UpdateScheduledTaskRequest.taskMessage":               "The message is the A2A content parts the user wrote, or a text, which the gateway stores and sends to the agent as written",
+			"UpdateScheduledTaskRequest.taskMetadata":              "The metadata is the user's own keys, such as project_id, which the gateway stores and sends with the message as written",
+			"UpdateScheduledTaskRequest.notificationConfig":        "The notification config is a document whose keys depend on the channels it names, which the gateway validates when it is written and stores as written",
+			"ScheduledTaskExecution.resultSummary":                 "The summary is what the run recorded, whose keys the executor defines and older runs spell differently, so the gateway passes it on as stored",
+			"ScheduledTaskExecution.artifacts":                     "The artifacts are the file records the run stored, whose keys the executor defines, so the gateway passes them on as stored",
+			"ScheduledTaskExecution.notificationsSent":             "The notifications are the delivery records the notifier stored, whose keys depend on the channel, so the gateway passes them on as stored",
+			"ScheduledTaskExecution.taskSnapshot":                  "The snapshot is the task as the executor copied it when the run started, which holds the message and metadata the user wrote, so the gateway passes it on as stored",
+			"CreateScheduledTaskBuilderMessageRequest.currentTask": "The task is the form's fields keyed as a scheduled task's, which the builder reads leniently and the client edits freely",
+			"BuilderReply.taskUpdates":                             "The updates are the task fields the model chose to fill in, keyed as a scheduled task's, which differ from one reply to the next",
 		},
 		WirePackage: configType().PkgPath(),
 	}, Routes(Deps{}))

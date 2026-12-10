@@ -24,6 +24,8 @@ const (
 	BudgetConflictTopUpUnlimited        BudgetConflictReason = "top_up_unlimited"
 	BudgetConflictTopUpNoBudget         BudgetConflictReason = "top_up_no_budget"
 	BudgetConflictTopUpPeriodChanged    BudgetConflictReason = "top_up_period_changed"
+	BudgetConflictManaged               BudgetConflictReason = "managed"
+	BudgetConflictManagedAssignment     BudgetConflictReason = "managed_assignment"
 )
 
 type budgetConflict struct {

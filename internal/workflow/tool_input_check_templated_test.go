@@ -8,6 +8,7 @@ package workflow
 import "testing"
 
 func TestToolInputProblem_ATemplatedKeyIsNotGraded(t *testing.T) {
+	t.Parallel()
 	for _, key := range []string{"${TRACKING_KEY}", "{{workflow.input.key}}", "prefix_${SUFFIX}"} {
 		if p := ToolInputProblem(getShipmentTarget, map[string]any{key: "x"}); p != nil {
 			t.Errorf("key %q: want nothing, got %q", key, p.Message)
@@ -16,6 +17,7 @@ func TestToolInputProblem_ATemplatedKeyIsNotGraded(t *testing.T) {
 }
 
 func TestToolInputProblem_OnlyAMissingRequiredParameterIsFatal(t *testing.T) {
+	t.Parallel()
 	missing := ToolInputProblem(getShipmentTarget, map[string]any{"carrier_code": "ups"})
 	if missing == nil || !missing.Fatal {
 		t.Errorf("a missing required parameter must be Fatal, got %+v", missing)

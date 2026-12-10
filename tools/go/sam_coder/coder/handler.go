@@ -68,6 +68,12 @@ func outcomeData(o *Outcome) map[string]any {
 	if o.Err != "" {
 		data["error"] = o.Err
 	}
+	if o.Compactions > 0 {
+		data["compactions"] = o.Compactions
+	}
+	if o.CutOffReplies > 0 {
+		data["cut_off_replies"] = o.CutOffReplies
+	}
 	if o.Result != nil {
 		data["result"] = o.Result
 	}

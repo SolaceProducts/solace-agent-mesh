@@ -182,7 +182,8 @@ func entrypointRoutes(deps *entplatform.RouteDeps, core *platpkg.PlatformCore, l
 		{Method: http.MethodPost, Path: "/entrypoints", Scope: rbac.ScopeEntrypointCreate, AllowAPIKey: true, Published: true,
 			Stability: StabilityStable,
 			Doc: Doc{ID: "createEntrypoint", Summary: "Create an entrypoint",
-				Text: "Creates an entrypoint without deploying it. Deploy it with POST /entrypointDeployments.", Tag: entrypointsTag},
+				Text: "Creates an entrypoint without deploying it. Deploy it with POST /entrypointDeployments. If the entrypoint names or runs as a service account holding scopes the caller does not hold, the request fails with 403. If authorization state is unavailable, it fails with 503.", Tag: entrypointsTag,
+				Errors: []int{http.StatusServiceUnavailable}},
 			Handler: Handle(h.create, "Unable to create entrypoint")},
 		{Method: http.MethodGet, Path: entrypointPath, Scope: rbac.ScopeEntrypointRead, AllowAPIKey: true, Published: true,
 			Stability: StabilityStable,
@@ -192,7 +193,8 @@ func entrypointRoutes(deps *entplatform.RouteDeps, core *platpkg.PlatformCore, l
 		{Method: http.MethodPatch, Path: entrypointPath, Scope: rbac.ScopeEntrypointUpdate, AllowAPIKey: true, Published: true,
 			Stability: StabilityStable,
 			Doc: Doc{ID: "updateEntrypoint", Summary: "Update an entrypoint",
-				Text: "Changes the fields sent and keeps the rest. Only publicUrl can be cleared. The entrypoint type and slug cannot change. A deployed entrypoint runs its new settings after an update through POST /entrypointDeployments.", Tag: entrypointsTag},
+				Text: "Changes the fields sent and keeps the rest. Only publicUrl can be cleared. The entrypoint type and slug cannot change. A deployed entrypoint runs its new settings after an update through POST /entrypointDeployments. If the update makes the entrypoint name or run as a service account it did not before, and that service account holds scopes the caller does not hold, the request fails with 403. If authorization state is unavailable, it fails with 503.", Tag: entrypointsTag,
+				Errors: []int{http.StatusServiceUnavailable}},
 			Handler: Handle(h.update, "Unable to update entrypoint")},
 		{Method: http.MethodDelete, Path: entrypointPath, Scope: rbac.ScopeEntrypointDelete, AllowAPIKey: true, Published: true,
 			Stability: StabilityStable,
@@ -272,9 +274,9 @@ func (h *entrypointHandler) create(ctx context.Context, req CreateEntrypointRequ
 		PublicURL:   req.PublicURL,
 		Values:      optionalValues(req.Values),
 	}
-	resp, err := h.svc.Create(ctx, create, entplatform.UserIDFromContext(ctx))
+	resp, err := h.svc.Create(ctx, create, entplatform.RunAsCallerFromContext(ctx))
 	if err != nil {
-		return Entrypoint{}, UnderValues(err)
+		return Entrypoint{}, runAsRefusal(UnderValues(err))
 	}
 	h.analytics.EntrypointCreated(ctx, resp.Type)
 	return toEntrypoint(resp), nil
@@ -293,9 +295,9 @@ func (h *entrypointHandler) update(ctx context.Context, req UpdateEntrypointRequ
 	if err != nil {
 		return Entrypoint{}, err
 	}
-	resp, err := h.svc.Update(ctx, req.ID, update, entplatform.UserIDFromContext(ctx))
+	resp, err := h.svc.Update(ctx, req.ID, update, entplatform.RunAsCallerFromContext(ctx))
 	if err != nil {
-		return Entrypoint{}, UnderValues(err)
+		return Entrypoint{}, runAsRefusal(UnderValues(err))
 	}
 	return toEntrypoint(resp), nil
 }

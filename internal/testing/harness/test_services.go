@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent/session"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/agentmemory"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/auth"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
@@ -95,6 +96,8 @@ type testServices struct {
 
 	featuresOverride *features.Registry
 
+	agentMemory *agentmemory.Service
+
 	credSvcOnce sync.Once
 	credSvc     auth.CredentialService
 }
@@ -112,6 +115,7 @@ func (s *testServices) Metrics() runtime.Metrics {
 func (s *testServices) Tracer() runtime.Tracer             { return runtime.NoopTracer{} }
 func (s *testServices) Artifacts() *artifact.ScopedService { return s.arts }
 func (s *testServices) Sessions() session.Store            { return s.sessions }
+func (s *testServices) AgentMemory() *agentmemory.Service  { return s.agentMemory }
 
 func (s *testServices) LLM(model string) llm.Client {
 	if c, ok := s.llmMap[model]; ok {

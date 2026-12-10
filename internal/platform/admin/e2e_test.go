@@ -25,9 +25,11 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/llm"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/objectstore"
 	platpkg "github.com/SolaceProducts/solace-agent-mesh/internal/platform"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/runas"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 	_ "github.com/SolaceProducts/solace-agent-mesh/internal/proxy/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/samapp"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/str"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/testing/mockllm"
 	"gopkg.in/yaml.v3"
 )
@@ -923,6 +925,16 @@ func TestE2E_CustomToolPackage_ConfigValues_InDeployYAML(t *testing.T) {
 
 func runToolsetConfigInvokeCase(t *testing.T, seed func(h *e2eHarness, pkgID, agentID string)) map[string]any {
 	t.Helper()
+	schema := `[` +
+		`{"key":"api_key","type":"string","secret":true},` +
+		`{"key":"region","type":"string"},` +
+		`{"key":"endpoint","type":"string","default":"https://default.example.com"}` +
+		`]`
+	return runToolsetConfigInvokeCaseWithSchema(t, schema, seed)
+}
+
+func runToolsetConfigInvokeCaseWithSchema(t *testing.T, schema string, seed func(h *e2eHarness, pkgID, agentID string)) map[string]any {
+	t.Helper()
 	h := setupE2E(t, []*llm.ChatResponse{
 		{
 			Content:      "",
@@ -938,11 +950,6 @@ func runToolsetConfigInvokeCase(t *testing.T, seed func(h *e2eHarness, pkgID, ag
 		{Content: "done", FinishReason: "stop"},
 	})
 
-	schema := `[` +
-		`{"key":"api_key","type":"string","secret":true},` +
-		`{"key":"region","type":"string"},` +
-		`{"key":"endpoint","type":"string","default":"https://default.example.com"}` +
-		`]`
 	pkgID := h.createToolPackageWithSchema("ts_pkg", "do_thing", schema)
 
 	agentID := h.createAgentWithToolsets(
@@ -970,6 +977,36 @@ func runToolsetConfigInvokeCase(t *testing.T, seed func(h *e2eHarness, pkgID, ag
 		return map[string]any{}
 	}
 	return reqs[0].ToolConfig
+}
+
+func TestE2E_ToolsetConfig_ToolModelAlias_FlowsToInvoke(t *testing.T) {
+	t.Parallel()
+	const agentAlias = "slow"
+	tests := []struct {
+		name          string
+		agentOverride map[string]any
+		want          any
+	}{
+		{name: "toolset alias reaches a tool with no declared settings", want: toolChatAlias},
+		{name: "agent override alias wins over the toolset alias", agentOverride: map[string]any{str.ToolConfigModelAliasKey: agentAlias}, want: agentAlias},
+		{name: "agent override without an alias keeps the toolset alias", agentOverride: map[string]any{}, want: toolChatAlias},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := runToolsetConfigInvokeCaseWithSchema(t, `[]`, func(h *e2eHarness, pkgID, agentID string) {
+				seedToolModelAliases(t, h.toolPackageRepo.DB())
+				seedAPIKeyModel(t, store.NewModelConfigRepo(h.toolPackageRepo.DB()), agentAlias, store.ModelTypeChat)
+				h.patchToolsetConfig(pkgID, map[string]any{"do_thing": map[string]any{str.ToolConfigModelAliasKey: toolChatAlias}})
+				if tc.agentOverride != nil {
+					h.setToolsetConfig(agentID, pkgID, map[string]any{"do_thing": tc.agentOverride})
+				}
+			})
+			if got := cfg[str.ToolConfigModelAliasKey]; got != tc.want {
+				t.Errorf("STR tool_config %s = %v, want %v (tool_config %v)", str.ToolConfigModelAliasKey, got, tc.want, cfg)
+			}
+		})
+	}
 }
 
 func TestE2E_ToolsetConfig_DefaultOnly_FlowsToInvoke(t *testing.T) {
@@ -1919,7 +1956,7 @@ func TestE2E_GWE_GatewayConfigDriftDetection(t *testing.T) {
 	_, err = h.gatewaySvc.Update(h.ctx, gwID, UpdateGatewayRequest{
 		Name:        "drift_detection_gw",
 		Description: "Updated description to trigger drift",
-	}, "e2e-user")
+	}, runas.PlatformCaller("e2e-user"))
 	if err != nil {
 		t.Fatalf("update gateway: %v", err)
 	}
@@ -2906,7 +2943,6 @@ func TestE2E_ReconcilerUsesSnapshotNotCurrentConfig(t *testing.T) {
 	if delErr != nil {
 		t.Fatalf("delete AWE instance: %v", delErr)
 	}
-	h.waitForInstanceGone(instanceName, 5*time.Second)
 
 	h.nudgeAWEs()
 
@@ -4137,7 +4173,12 @@ func TestE2E_ProCodeTooling_Vertical(t *testing.T) {
 
 	t.Run("2_discovery_broker_to_db", func(t *testing.T) {
 		configSchema := `[{"name":"api-key","secret":true}]`
-		publishToolInit(t, brk, h.namespace, remotetool.InitParams{
+		uploaded, err := h.toolPackageRepo.GetByID(h.ctx, pkgID)
+		if err != nil || uploaded == nil || uploaded.ContentHash == nil {
+			t.Fatalf("GetByID(%q) = %v, %v, want an uploaded row", pkgID, uploaded, err)
+		}
+		publishCurrentToolInit(t, brk, h.namespace, remotetool.InitParams{
+			ContentHash:  *uploaded.ContentHash,
 			ToolName:     "my-pkg__my-tool",
 			Description:  "my vertical tool",
 			Parameters:   map[string]any{"type": "object", "properties": map[string]any{}},

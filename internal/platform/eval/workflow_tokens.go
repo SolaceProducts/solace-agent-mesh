@@ -240,16 +240,53 @@ func countOrZero(m map[string]any, key string) int64 {
 	return 0
 }
 
+func (r *RunResultResponse) trialTrace() string {
+	return trialTraceOf(r.traceID, r.TokenBreakdown)
+}
+
 func trialCost(r *RunResultResponse, ledger map[string]store.TraceCost, ledgerRead bool) (int64, bool) {
-	if r.TargetType != store.EvalTargetTypeWorkflow || !ledgerRead {
+	if !ledgerRead {
 		return 0, false
 	}
+	if r.TargetType == store.EvalTargetTypeWorkflow {
+		return workflowTrialCost(r, ledger)
+	}
+	return agentTrialCost(r, ledger)
+}
+
+func agentTrialCost(r *RunResultResponse, ledger map[string]store.TraceCost) (int64, bool) {
+	trace := r.trialTrace()
+	stopped := r.ErrorMessage != nil && derefString(r.FailureKind) != FailureKindAuthRequired
+	counted, reported := promptPlusCompletion(r.TokenUsage)
+	if trace == "" || stopped || !reported {
+		return 0, false
+	}
+	filed, ok := ledger[trace]
+	if !ok || filed.Unpriced > 0 || filed.Tokens < counted {
+		return 0, false
+	}
+	return filed.Cost, true
+}
+
+func promptPlusCompletion(u *TokenUsage) (int64, bool) {
+	switch {
+	case u == nil:
+		return 0, false
+	case u.InputTokens != nil && u.OutputTokens != nil:
+		return *u.InputTokens + *u.OutputTokens, true
+	case u.TotalTokens != nil:
+		return *u.TotalTokens, true
+	}
+	return 0, false
+}
+
+func workflowTrialCost(r *RunResultResponse, ledger map[string]store.TraceCost) (int64, bool) {
 	kind := derefString(r.FailureKind)
 	b := r.TokenBreakdown
 	switch {
 	case b == nil:
 		return 0, kind == FailureKindInvalidInput
-	case b.TraceID == "", b.Incomplete, kind == FailureKindTimeout, kind == FailureKindCancelled:
+	case b.TraceID == "", kind == FailureKindTimeout, kind == FailureKindCancelled:
 		return 0, false
 	}
 	filed, ok := ledger[b.TraceID]

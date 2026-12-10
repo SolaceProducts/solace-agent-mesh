@@ -15,6 +15,8 @@ import (
 	"regexp"
 	"sync"
 
+	"github.com/SolaceProducts/solace-agent-mesh/internal/apicontract"
+
 	"github.com/SolaceProducts/solace-agent-mesh/internal/config"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/dbutil"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/auth"
@@ -227,6 +229,7 @@ func (p *PlatformCore) Init(ctx context.Context, _ config.Config) error {
 		}
 	}
 
+	httputil.WarnIfAllowsEveryOrigin(p.logger, cfg.CORSAllowedOrigins)
 	dispatcher := p.muxWithInnermostMetrics(mux)
 
 	inner := http.MaxBytesHandler(dispatcher, cfg.MaxUploadBytes)
@@ -238,6 +241,7 @@ func (p *PlatformCore) Init(ctx context.Context, _ config.Config) error {
 		httputil.RequestIDMiddleware,
 		httputil.APIVersionLogMiddleware,
 		httputil.CORSMiddlewareWithExposedHeaders(cfg.CORSAllowedOrigins, corsRegex, exposedHeaders),
+		httputil.NonJSONOriginGuardWith(httputil.OriginMatcher(cfg.CORSAllowedOrigins, corsRegex), refuseCrossSite),
 		authMiddleware,
 		auth.RestrictAPIKeys(mux, inner, p.allowedAPIKeyRoutes(), onAPIKeyReject),
 	}
@@ -373,3 +377,7 @@ var (
 	_ runtime.Component = (*PlatformCore)(nil)
 	_ leader.JobSource  = (*PlatformCore)(nil)
 )
+
+func refuseCrossSite(w http.ResponseWriter, _ *http.Request) {
+	apicontract.WriteErrorWithCause(w, http.StatusForbidden, httputil.MsgCrossSiteRefused, nil, nil)
+}

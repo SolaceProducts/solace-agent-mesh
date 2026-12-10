@@ -9,7 +9,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -89,8 +92,8 @@ func (m *mockVolumeService) RecordAccess(_ context.Context, id string) error {
 	return nil
 }
 
-func (m *mockVolumeService) CleanupExpired(_ context.Context) (int, error) {
-	return 0, nil
+func (m *mockVolumeService) CleanupExpired(_ context.Context) ([]*volume.Volume, error) {
+	return nil, nil
 }
 
 func (m *mockVolumeService) AssociateSession(_ context.Context, _ string, _ string) error {
@@ -166,6 +169,47 @@ func TestResolveVolumes_HappyPath(t *testing.T) {
 
 	if len(svc.accessLog) != 2 {
 		t.Errorf("access log = %v, want 2 entries", svc.accessLog)
+	}
+}
+
+func TestResolveVolumesAcceptsDirectoryStoreWithoutOwnerMetadata(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		readOnly bool
+	}{
+		{name: "read-write"},
+		{name: "read-only", readOnly: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			path := filepath.Join(root, testVolumeID, "data")
+			if err := os.MkdirAll(path, 0o700); err != nil {
+				t.Fatalf("MkdirAll: %v", err)
+			}
+			store, err := volume.NewDirectoryStore(root, testLogger())
+			if err != nil {
+				t.Fatalf("NewDirectoryStore: %v", err)
+			}
+			runner := newDirectRunner(t)
+			runner.volumeSvc = store
+			params := &remotetool.InvokeParams{
+				TaskID:         "directory-task",
+				VerifiedUserID: "verified-user",
+				VolumeBindings: []remotetool.VolumeBinding{{VolumeID: testVolumeID, MountPath: "/workspace", ReadOnly: tc.readOnly}},
+			}
+
+			resolved, invokeErr := runner.resolveVolumes(t.Context(), params, nil, testLogger())
+			defer runner.releaseVolumeLocks(t.Context(), params.TaskID, resolved, testLogger())
+
+			if invokeErr != nil || len(resolved) != 1 {
+				t.Fatalf("resolveVolumes = %v, %v, want one resolved volume", resolved, invokeErr)
+			}
+			if resolved[0].hostPath != path || resolved[0].locked != !tc.readOnly {
+				t.Errorf("resolveVolumes path = %q, locked = %t, want %q, %t", resolved[0].hostPath, resolved[0].locked, path, !tc.readOnly)
+			}
+		})
 	}
 }
 
@@ -322,6 +366,42 @@ func TestResolveVolumes_ManifestReadWriteLocks(t *testing.T) {
 	}
 	if svc.locks["vol-1"] != "task-rw-tool" {
 		t.Errorf("lock holder = %q, want task-rw-tool", svc.locks["vol-1"])
+	}
+}
+
+func TestExecute_WithTheVolumesFlagOffAVolumeCallIsRefusedBeforeTheToolRuns(t *testing.T) {
+	skipOnWindows(t)
+	t.Parallel()
+	tests := []struct {
+		name        string
+		bindings    []remotetool.VolumeBinding
+		wantRefused bool
+	}{
+		{name: "call with a volume binding", bindings: []remotetool.VolumeBinding{{VolumeID: "vol-1", MountPath: "/workspace"}}, wantRefused: true},
+		{name: "call without a volume binding"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			marker := filepath.Join(dir, "ran")
+			script := writeScript(t, dir, "touch.sh", "touch "+marker)
+			runner := newDirectRunner(t)
+			runner.volumesOff = true
+			params := minimalParams()
+			params.VolumeBindings = tc.bindings
+
+			_, invokeErr := runner.Execute(t.Context(), params, minimalEntry(script), nil, func(string) {})
+
+			refused := invokeErr != nil && invokeErr.Code == remotetool.ErrVolumeError
+			if refused != tc.wantRefused {
+				t.Errorf("Execute(%d volume bindings) refused with VOLUME_ERROR = %v (%v), want %v", len(tc.bindings), refused, invokeErr, tc.wantRefused)
+			}
+			_, statErr := os.Stat(marker)
+			if ran := !errors.Is(statErr, fs.ErrNotExist); ran == tc.wantRefused {
+				t.Errorf("Execute(%d volume bindings) ran the tool = %v, want %v", len(tc.bindings), ran, !tc.wantRefused)
+			}
+		})
 	}
 }
 

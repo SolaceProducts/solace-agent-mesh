@@ -31,6 +31,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/configapply/reconcile"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/configapply/wire"
 	evalplatform "github.com/SolaceProducts/solace-agent-mesh/internal/platform/eval"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/rbac"
 )
 
 type evalRunFlags struct {
@@ -66,7 +67,9 @@ each run's pass-rate >= --threshold), non-zero otherwise. With --max-cost, a
 workflow run whose trials' known costs together exceed it fails too. A
 trial's cost is known only when every model it used is priced and the spend
 for all of its calls has been recorded; trials without a known cost are not
-counted, and the command reports how many there are. Costs are read when the
+counted, and the command reports how many there are. When no trial's cost is
+known, the ceiling cannot be checked and the run fails: reading costs needs
+the *:*:read_usage scope. Costs are read when the
 run finishes, so spend recorded after that is not counted either: a pass means
 the known costs are within the ceiling, not that the run cost no more.
 
@@ -109,7 +112,7 @@ written by ` + "`sam auth login`" + ` (auto-refreshed on a 401).`,
 	cmd.Flags().Float64Var(&flags.threshold, "threshold", 1.0,
 		"Minimum pass-rate (0.0-1.0) to consider a run a success. Default 1.0 (every result must pass).")
 	cmd.Flags().StringVar(&flags.maxCost, "max-cost", "",
-		"Most a workflow run's trials may cost together, as a decimal in the pricing currency (e.g. 2.50). A run whose known costs exceed it fails; trials with no known cost are not counted. Workflow experiments with one model only; needs --watch. Unset means no ceiling.")
+		"Most a workflow run's trials may cost together, as a decimal in the pricing currency (e.g. 2.50). A run whose known costs exceed it fails; trials with no known cost are not counted, and a run with no known cost fails. Reading costs needs the *:*:read_usage scope. Workflow experiments with one model only; needs --watch. Unset means no ceiling.")
 	cmd.Flags().BoolVar(&flags.allowWarnings, "allow-warnings", false,
 		"Check a run that completed with warnings against --threshold and --max-cost instead of failing it. Each trial that errored or produced no score counts as a failure for every evaluator; a run with no pass/fail score still fails. Needs --watch.")
 	addFormatFlag(cmd, &flags.format)
@@ -988,6 +991,9 @@ func runVerdict(run *evalplatform.RunResponse, results []evalplatform.RunResultR
 		return nil, outcome
 	}
 	cost := sumKnownCosts(results)
+	if len(results) > 0 && cost.unknown == len(results) {
+		return &cost, errors.Join(outcome, fmt.Errorf("run %s: no trial's cost is known, so --max-cost %s could not be checked; the credential may lack the %s scope, or a model the run used may have no price", run.ID, gate.ceiling.text, rbac.ScopeReadUsage))
+	}
 	if cost.known.Cmp(gate.ceiling.amount) <= 0 {
 		return &cost, outcome
 	}

@@ -72,7 +72,7 @@ func (m *ManageablePlatform) Health() error {
 }
 
 func (m *ManageablePlatform) ManagementEndpoints() []control.Endpoint {
-	return []control.Endpoint{
+	return append([]control.Endpoint{
 		{Method: "get", Path: "agents", Description: "List all agents"},
 		{Method: "get", Path: "agents/{id}", Description: "Get agent by ID"},
 		{Method: "get", Path: "workflows", Description: "List all workflows"},
@@ -102,7 +102,11 @@ func (m *ManageablePlatform) ManagementEndpoints() []control.Endpoint {
 		{Method: "get", Path: "models", Description: "List models by name and type, without credentials"},
 		{Method: "get", Path: "webui-settings", Description: "Resolve the instance's web UI settings overrides"},
 		{Method: "get", Path: "budget-state", Description: "Resolve the budget enforcement state"},
-	}
+		{Method: "get", Path: "usage/summary", Description: "Priced usage in a window: every user's with the usage read scope, else the caller's own"},
+		{Method: "get", Path: "usage/{kind}", Description: "Priced usage by agent, workflow, user or model; requires the usage read scope"},
+		{Method: "get", Path: "usage/{kind}/{id}", Description: "One agent's, workflow's, user's or model's priced usage; without the usage read scope, only the caller's own"},
+		{Method: "get", Path: "usage/{kind}/byName", Description: "One agent's, workflow's or model's priced usage by the name it was booked under; requires the usage read scope"},
+	}, withheldManagementEndpoints()...)
 }
 
 func getByValidatedID(id string, get func(string) (any, error)) (any, error) {
@@ -162,7 +166,7 @@ func (m *ManageablePlatform) HandleManagement(ctx context.Context, method string
 		if len(subPath) == 0 {
 			return m.listAgentsWithRuntime(ctx)
 		}
-		return getByValidatedID(subPath[0], func(id string) (any, error) { return m.deps.AgentSvc.GetByID(ctx, id) })
+		return getByValidatedID(subPath[0], func(id string) (any, error) { return m.deps.AgentSvc.GetVisibleTo(ctx, id, identity) })
 
 	case "workflows":
 		if method == "post" {
@@ -219,10 +223,10 @@ func (m *ManageablePlatform) HandleManagement(ctx context.Context, method string
 		}
 		if len(subPath) == 0 {
 			return listEveryPage(func(page, size int) (*PaginatedResponse[SkillDetailResponse], error) {
-				return m.deps.SkillSvc.ListPaginated(ctx, page, size, "")
+				return m.deps.SkillSvc.ListPaginatedFor(ctx, page, size, "", identity)
 			})
 		}
-		return getByValidatedID(subPath[0], func(id string) (any, error) { return m.deps.SkillSvc.GetByID(ctx, id) })
+		return getByValidatedID(subPath[0], func(id string) (any, error) { return m.deps.SkillSvc.GetByIDFor(ctx, id, identity) })
 
 	case "tools":
 		if method == "post" {
@@ -270,7 +274,13 @@ func (m *ManageablePlatform) HandleManagement(ctx context.Context, method string
 	case "budget-state":
 		return m.handleBudgetStateManagement(ctx, method, identity)
 
+	case usageControlResource:
+		return m.handleUsageManagement(ctx, method, subPath, body, identity)
+
 	default:
+		if withheldResource, ok := withheldManagementResources[resource]; ok {
+			return withheldResource.handle(ctx, m, method, subPath, body, identity)
+		}
 		return nil, fmt.Errorf(errUnknownResourceFmt, resource)
 	}
 }
@@ -527,7 +537,7 @@ func (m *ManageablePlatform) handleConnectorManagement(ctx context.Context, meth
 			return nil, err
 		}
 		if len(subPath) == 0 {
-			visible := store.ConnectorFilter{ExcludeTypes: hiddenConnectorTypes(m.deps.FeatureRegistry)}
+			visible := store.ConnectorFilter{ExcludeTypes: hiddenConnectorTypes(m.deps.FeatureRegistry), ExcludeSubtypes: HiddenConnectorSubtypes(m.deps.FeatureRegistry)}
 			return listEveryPage(func(page, size int) (*PaginatedResponse[ConnectorResponse], error) {
 				return m.deps.ConnectorSvc.ListPaginated(ctx, page, size, visible, store.ConnectorOrder{})
 			})
@@ -591,6 +601,16 @@ func (m *ManageablePlatform) listAgentsWithRuntime(ctx context.Context) (*Pagina
 			dbResult.Data[i].RuntimeStatus = DisconnectedStatus()
 		} else {
 			dbResult.Data[i].RuntimeStatus = StoppedStatus()
+		}
+	}
+
+	if m.deps.DB != nil {
+		hidden, err := withheldAgentVisibility.Owned(ctx, m.deps.DB)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range hidden {
+			dbInstanceNames[AgentInstanceName(&store.Agent{ID: id})] = true
 		}
 	}
 

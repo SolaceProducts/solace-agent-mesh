@@ -10,9 +10,12 @@ import { api } from "@/api/client";
 import { useChatContext } from "@/providers/contexts";
 import { BUILDER_AGENT_NAME } from "@/providers/contexts/BuilderContext";
 
+import { BUILDER_PATH, routedBuilderSessionId } from "@/utils/chatRoutes";
 import { SESSION_STORAGE_KEYS } from "@/utils/sessionStorageKeys";
 
-const loadedOnBuilder = globalThis.location.hash.replace(/^#/, "").split("?")[0] === "/builder";
+const loadedPath = globalThis.location.hash.replace(/^#/, "").split("?")[0];
+const loadedOnBuilder = loadedPath === BUILDER_PATH;
+const loadedBuilderSessionId = routedBuilderSessionId(loadedPath);
 let restoreClaimed = false;
 
 export function rememberBuilderSession(sessionId: string): void {
@@ -34,7 +37,7 @@ export function forgetBuilderSession(onlyIf?: string): void {
 }
 
 function hasExplicitBuilderTarget(): boolean {
-    return !!(sessionStorage.getItem("sam_agent_session_redirect") || sessionStorage.getItem("sam_test_session_pin") || sessionStorage.getItem(SESSION_STORAGE_KEYS.REDIRECT_CONTEXT));
+    return !!(sessionStorage.getItem("sam_test_session_pin") || sessionStorage.getItem(SESSION_STORAGE_KEYS.REDIRECT_CONTEXT));
 }
 
 export function restorableBuilderSession(): string | null {
@@ -45,6 +48,10 @@ export function restorableBuilderSession(): string | null {
         console.warn("[builder] could not read the remembered session", err);
         return null;
     }
+}
+
+export function builderSessionReopenedOnLoad(): string | null {
+    return loadedBuilderSessionId ?? restorableBuilderSession();
 }
 
 export function claimBuilderSessionRestore(): void {

@@ -25,7 +25,11 @@ vi.mock("@/api/sessions", () => ({
     useRenameSessionWithAI: () => ({ mutate: renameMutate, isPending: renameIsPending }),
 }));
 
-vi.mock("@/hooks", () => ({
+let schedulerEnabled = true;
+
+vi.mock("@/hooks", async () => ({
+    openShareSessionDialog: (await import("@/hooks/useShareSession")).openShareSessionDialog,
+    useIsSchedulerEnabled: () => schedulerEnabled,
     useTitleGeneration: () => ({ generateTitle }),
 }));
 
@@ -46,6 +50,7 @@ describe("useSessionActions", () => {
         generateTitle.mockReset();
         renameMutate.mockReset();
         renameIsPending = false;
+        schedulerEnabled = true;
     });
 
     afterEach(() => {
@@ -80,6 +85,24 @@ describe("useSessionActions", () => {
         const { result } = renderHook(() => useSessionActions());
         act(() => result.current.goToProject(session));
         expect(navigate).toHaveBeenCalledWith("/projects/p-1");
+    });
+
+    test("goToSchedule opens the schedule that created the session", () => {
+        const { result } = renderHook(() => useSessionActions());
+        act(() => result.current.goToSchedule?.({ ...session, scheduledTaskId: "t-1" }));
+        expect(navigate).toHaveBeenCalledWith("/scheduled-tasks?taskId=t-1");
+    });
+
+    test("goToSchedule does nothing for a session without a schedule", () => {
+        const { result } = renderHook(() => useSessionActions());
+        act(() => result.current.goToSchedule?.(session));
+        expect(navigate).not.toHaveBeenCalled();
+    });
+
+    test("offers no goToSchedule while the scheduler is turned off", () => {
+        schedulerEnabled = false;
+        const { result } = renderHook(() => useSessionActions());
+        expect(result.current.goToSchedule).toBeUndefined();
     });
 
     test("beginRename then commitRename persists the edited name", async () => {

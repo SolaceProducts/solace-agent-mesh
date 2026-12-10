@@ -59,7 +59,7 @@ func TestPlanEvaluators_DecisionEvaluatorMatchesItsLiveState(t *testing.T) {
 		liveDecisionEvaluator(),
 		{ID: "judge-id", Name: "quality-judge", EvaluatorType: "llm_judge", IsDefault: true},
 	}
-	plan, err := planEvaluators(desired, actual)
+	plan, err := planEvaluators(desired, actual, nil)
 	if err != nil {
 		t.Fatalf("planEvaluators: %v", err)
 	}
@@ -70,7 +70,7 @@ func TestPlanEvaluators_DecisionEvaluatorMatchesItsLiveState(t *testing.T) {
 
 func TestPlanEvaluators_DecisionEscalationTargetMustExist(t *testing.T) {
 	desired := []resolve.ResolvedResource{resolvedEvaluator("answers", decisionEvaluatorFixture(nil))}
-	_, err := planEvaluators(desired, nil)
+	_, err := planEvaluators(desired, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), `"quality-judge"`) {
 		t.Fatalf("planEvaluators = %v, want an error naming the missing target", err)
 	}
@@ -83,7 +83,7 @@ func TestPlanEvaluators_DecisionEscalationTargetMustBeAnLLMJudge(t *testing.T) {
 			resolvedEvaluator("triage", decisionEvaluatorFixture(nil)),
 			resolvedEvaluator("quality-judge", evaluatorFixture(nil)),
 		}
-		_, err := planEvaluators(desired, nil)
+		_, err := planEvaluators(desired, nil, nil)
 		if err == nil || !strings.Contains(err.Error(), `"triage" must name an llm_judge evaluator; it is a decision evaluator`) {
 			t.Fatalf("planEvaluators = %v, want the decision target refused", err)
 		}
@@ -93,7 +93,7 @@ func TestPlanEvaluators_DecisionEscalationTargetMustBeAnLLMJudge(t *testing.T) {
 			resolvedEvaluator("answers", decisionEvaluatorFixture(func(m map[string]any) { m["escalateToEvaluatorId"] = "Valid JSON" })),
 		}
 		actual := []wire.EvaluatorResponse{{ID: "json-id", Name: "Valid JSON", EvaluatorType: "heuristic", IsDefault: true}}
-		_, err := planEvaluators(desired, actual)
+		_, err := planEvaluators(desired, actual, nil)
 		if err == nil || !strings.Contains(err.Error(), `"Valid JSON" must name an llm_judge evaluator; it is a heuristic evaluator`) {
 			t.Fatalf("planEvaluators = %v, want the heuristic target refused", err)
 		}
@@ -112,7 +112,7 @@ func TestPlanEvaluators_DecisionNullMinConfidenceAndTargetAreAbsent(t *testing.T
 	if create.MinConfidence != nil || create.EscalateToEvaluatorID != nil {
 		t.Fatalf("minConfidence = %v, escalateToEvaluatorId = %v; want both unset", create.MinConfidence, create.EscalateToEvaluatorID)
 	}
-	if _, err := planEvaluators([]resolve.ResolvedResource{resolvedEvaluator("answers", spec)}, nil); err != nil {
+	if _, err := planEvaluators([]resolve.ResolvedResource{resolvedEvaluator("answers", spec)}, nil, nil); err != nil {
 		t.Fatalf("planEvaluators: %v", err)
 	}
 }
@@ -135,7 +135,7 @@ func TestApplyEvaluators_DecisionEscalatesToAJudgeCreatedInTheSameApply(t *testi
 	plan, err := planEvaluators([]resolve.ResolvedResource{
 		resolvedEvaluator("answers", decisionEvaluatorFixture(nil)),
 		resolvedEvaluator("quality-judge", evaluatorFixture(nil)),
-	}, nil)
+	}, nil, nil)
 	if err != nil {
 		t.Fatalf("planEvaluators: %v", err)
 	}
@@ -156,7 +156,7 @@ func TestPlanEvaluators_BooleanQuestionPatchClearsChoiceScores(t *testing.T) {
 		m["question"] = map[string]any{"type": "boolean", "instructions": "Grounded?"}
 		delete(m, "choiceScores")
 	}))}
-	plan, err := planEvaluators(desired, liveDecisionActual())
+	plan, err := planEvaluators(desired, liveDecisionActual(), nil)
 	if err != nil {
 		t.Fatalf("planEvaluators: %v", err)
 	}
@@ -187,7 +187,7 @@ func TestPlanEvaluators_DecisionBlockScalarQuestionIsNotADiff(t *testing.T) {
 		liveDecisionEvaluator(),
 		{ID: "judge-id", Name: "quality-judge", EvaluatorType: "llm_judge", IsDefault: true},
 	}
-	plan, err := planEvaluators(desired, actual)
+	plan, err := planEvaluators(desired, actual, nil)
 	if err != nil {
 		t.Fatalf("planEvaluators: %v", err)
 	}
@@ -208,7 +208,7 @@ func TestApplyEvaluators_PruneDeletesReferrerBeforeTarget(t *testing.T) {
 	plan, err := planEvaluators(nil, []wire.EvaluatorResponse{
 		{ID: "judge-id", Name: "a-judge", EvaluatorType: "llm_judge"},
 		{ID: "dec-id", Name: "z-decision", EvaluatorType: "decision"},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("planEvaluators: %v", err)
 	}
@@ -237,7 +237,7 @@ func TestPlanEvaluators_DecisionManifestDroppingTypeNeedsTypeDecision(t *testing
 		"new":      {{ID: "judge-id", Name: "quality-judge", EvaluatorType: "llm_judge"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := planEvaluators(desired, actual)
+			_, err := planEvaluators(desired, actual, nil)
 			if err == nil || !strings.Contains(err.Error(), "only for type: decision") || !strings.Contains(err.Error(), `"answers"`) {
 				t.Fatalf("planEvaluators = %v, want an error telling the author the settings of \"answers\" are only for type: decision", err)
 			}
@@ -260,14 +260,14 @@ func TestPlanEvaluators_DecisionManifestSpellings(t *testing.T) {
 	})
 	t.Run("an unknown type fails at plan", func(t *testing.T) {
 		spec := decisionEvaluatorFixture(func(m map[string]any) { m["type"] = "Decision" })
-		_, err := planEvaluators([]resolve.ResolvedResource{resolvedEvaluator("answers", spec)}, liveDecisionActual())
+		_, err := planEvaluators([]resolve.ResolvedResource{resolvedEvaluator("answers", spec)}, liveDecisionActual(), nil)
 		if err == nil || !strings.Contains(err.Error(), `type "Decision" is not`) {
 			t.Fatalf("planEvaluators = %v, want an unknown-type error", err)
 		}
 	})
 	t.Run("padded scoring matches the live evaluator", func(t *testing.T) {
 		spec := decisionEvaluatorFixture(func(m map[string]any) { m["scoring"] = " chosen " })
-		plan, err := planEvaluators([]resolve.ResolvedResource{resolvedEvaluator("answers", spec)}, liveDecisionActual())
+		plan, err := planEvaluators([]resolve.ResolvedResource{resolvedEvaluator("answers", spec)}, liveDecisionActual(), nil)
 		if err != nil || len(plan.Unchanged) != 1 {
 			t.Fatalf("plan = %+v, err = %v; want the evaluator unchanged", plan, err)
 		}
@@ -291,7 +291,7 @@ func TestPlanEvaluators_LLMJudgeRefusesDecisionSettings(t *testing.T) {
 		for name, actual := range map[string][]wire.EvaluatorResponse{"existing": live, "new": live[1:]} {
 			t.Run(field+"/"+name, func(t *testing.T) {
 				spec := evaluatorFixture(func(m map[string]any) { m[field] = value })
-				_, err := planEvaluators([]resolve.ResolvedResource{resolvedEvaluator("strict-judge", spec)}, actual)
+				_, err := planEvaluators([]resolve.ResolvedResource{resolvedEvaluator("strict-judge", spec)}, actual, nil)
 				if err == nil || !strings.Contains(err.Error(), "only for type: decision") {
 					t.Fatalf("planEvaluators = %v, want the decision-only settings refused", err)
 				}
@@ -301,7 +301,7 @@ func TestPlanEvaluators_LLMJudgeRefusesDecisionSettings(t *testing.T) {
 
 	t.Run("an empty reads list is no setting", func(t *testing.T) {
 		spec := evaluatorFixture(func(m map[string]any) { m["reads"] = []any{} })
-		plan, err := planEvaluators([]resolve.ResolvedResource{resolvedEvaluator("strict-judge", spec)}, live)
+		plan, err := planEvaluators([]resolve.ResolvedResource{resolvedEvaluator("strict-judge", spec)}, live, nil)
 		if err != nil || len(plan.Unchanged) != 1 {
 			t.Fatalf("plan = %+v, err = %v; want the judge unchanged", plan, err)
 		}
@@ -317,7 +317,7 @@ func TestPlanEvaluators_DecisionNeedsAModel(t *testing.T) {
 				m["model"] = model
 			}
 		})
-		_, err := planEvaluators([]resolve.ResolvedResource{resolvedEvaluator("answers", spec)}, liveDecisionActual())
+		_, err := planEvaluators([]resolve.ResolvedResource{resolvedEvaluator("answers", spec)}, liveDecisionActual(), nil)
 		if err == nil || !strings.Contains(err.Error(), "model is required for type: decision") {
 			t.Fatalf("model %#v: planEvaluators = %v, want a missing-model error", model, err)
 		}
@@ -326,7 +326,7 @@ func TestPlanEvaluators_DecisionNeedsAModel(t *testing.T) {
 
 func TestPlanEvaluators_DecisionMinConfidenceNeedsATarget(t *testing.T) {
 	spec := decisionEvaluatorFixture(func(m map[string]any) { m["escalateToEvaluatorId"] = "" })
-	_, err := planEvaluators([]resolve.ResolvedResource{resolvedEvaluator("answers", spec)}, liveDecisionActual())
+	_, err := planEvaluators([]resolve.ResolvedResource{resolvedEvaluator("answers", spec)}, liveDecisionActual(), nil)
 	if err == nil || !strings.Contains(err.Error(), "minConfidence needs escalateToEvaluatorId") {
 		t.Fatalf("planEvaluators = %v, want minConfidence refused without a target", err)
 	}
@@ -334,7 +334,7 @@ func TestPlanEvaluators_DecisionMinConfidenceNeedsATarget(t *testing.T) {
 
 func TestPlanEvaluators_DecisionToLLMJudgeIsATypeChange(t *testing.T) {
 	desired := []resolve.ResolvedResource{resolvedEvaluator("answers", evaluatorFixture(nil))}
-	_, err := planEvaluators(desired, liveDecisionActual())
+	_, err := planEvaluators(desired, liveDecisionActual(), nil)
 	if err == nil || !strings.Contains(err.Error(), `type change ("decision" -> "llm_judge")`) {
 		t.Fatalf("planEvaluators = %v, want a type change error naming both types", err)
 	}
@@ -349,7 +349,7 @@ func TestPlanEvaluators_LLMJudgeWithTypeOmittedIsUnchanged(t *testing.T) {
 		Model: new("openai/gpt-4o-mini"), PromptTemplate: new("Score: {{Response}}"),
 		ChoiceScores: map[string]float64{"yes": 1.0, "no": 0.0},
 	}}
-	plan, err := planEvaluators(desired, actual)
+	plan, err := planEvaluators(desired, actual, nil)
 	if err != nil {
 		t.Fatalf("planEvaluators: %v", err)
 	}
@@ -383,7 +383,7 @@ func TestPlanEvaluators_DecisionFieldChangesPlanAnUpdate(t *testing.T) {
 			actual := append(liveDecisionActual(),
 				wire.EvaluatorResponse{ID: "other-id", Name: "other-judge", EvaluatorType: "llm_judge", IsDefault: true})
 			desired := []resolve.ResolvedResource{resolvedEvaluator("answers", decisionEvaluatorFixture(tc.mutate))}
-			plan, err := planEvaluators(desired, actual)
+			plan, err := planEvaluators(desired, actual, nil)
 			if err != nil {
 				t.Fatalf("planEvaluators: %v", err)
 			}
@@ -414,7 +414,7 @@ func TestApplyEvaluators_DecisionUpdateSendsTheJudgesID(t *testing.T) {
 
 	plan, err := planEvaluators([]resolve.ResolvedResource{
 		resolvedEvaluator("answers", decisionEvaluatorFixture(nil)),
-	}, live)
+	}, live, nil)
 	if err != nil {
 		t.Fatalf("planEvaluators: %v", err)
 	}
@@ -494,7 +494,7 @@ func TestCheckPrunedEscalationTargets(t *testing.T) {
 	t.Run("planned from a manifest that drops the judge", func(t *testing.T) {
 		live := liveDecisionActual()
 		live[1].IsDefault = false
-		plan, err := planEvaluators([]resolve.ResolvedResource{resolvedEvaluator("answers", decisionEvaluatorFixture(nil))}, live)
+		plan, err := planEvaluators([]resolve.ResolvedResource{resolvedEvaluator("answers", decisionEvaluatorFixture(nil))}, live, nil)
 		if err != nil {
 			t.Fatalf("planEvaluators: %v", err)
 		}

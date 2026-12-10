@@ -16,6 +16,7 @@ import (
 const samCancelledSpelling = "cancelled"
 
 func TestSAMsPromptStatusIsMappedToTheLinkWiresSpellingWhereThePromptIsAnswered(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, sam, wire string }{
 		{"SAM's two-l cancel", samCancelledSpelling, "canceled"},
 		{"a status SAM does not define", "bogus", "canceled"},
@@ -74,6 +75,7 @@ func requireStatus(t *testing.T, f received, want string) {
 }
 
 func TestAnAnswerToACancelledTasksPromptDoesNotRestoreTheTasksTimeLimit(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	c.send(map[string]any{"type": typePrompt, "taskId": "T1", "requestId": "q-1", "questions": []any{map[string]any{"question": "Which policy?"}}})
@@ -101,6 +103,7 @@ func TestAnAnswerToACancelledTasksPromptDoesNotRestoreTheTasksTimeLimit(t *testi
 }
 
 func TestAnAnswerToALiveTasksPromptRestartsTheTasksTimeLimit(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	c.send(map[string]any{"type": typePrompt, "taskId": "T1", "requestId": "q-1", "questions": []any{map[string]any{"question": "Which policy?"}}})

@@ -8,6 +8,7 @@ package workflow
 import (
 	"context"
 	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -63,6 +64,8 @@ type WorkflowExecutionState struct {
 
 	SubTaskTargets map[string]string `json:"sub_task_targets,omitempty"`
 
+	OpenQuestions map[string]string `json:"open_questions,omitempty"`
+
 	Timers []Timer `json:"timers,omitempty"`
 
 	PendingOutcome   string      `json:"pending_outcome,omitempty"`
@@ -88,6 +91,7 @@ const (
 	TimerKindNodeTimeout     TimerKind = "node_timeout"
 	TimerKindWorkflowTimeout TimerKind = "workflow_timeout"
 	TimerKindWake            TimerKind = "wake"
+	TimerKindLoopDelay       TimerKind = "loop_delay"
 )
 
 type Timer struct {
@@ -148,6 +152,10 @@ func (s *WorkflowExecutionState) IsNodeCompleted(nodeID string) bool {
 func (s *WorkflowExecutionState) IsNodeSkipped(nodeID string) bool {
 	_, ok := s.SkippedNodes[nodeID]
 	return ok
+}
+
+func (s *WorkflowExecutionState) outcomeDecided() bool {
+	return s.Cancelled || s.InExitHandler || s.PendingOutcome != ""
 }
 
 type SkipCause string
@@ -245,6 +253,7 @@ func (s *WorkflowExecutionState) RemoveSubTaskByNode(nodeID string) {
 		if n == nodeID {
 			delete(s.SubTasks, subTaskID)
 			delete(s.SubTaskTargets, subTaskID)
+			s.closeQuestionsOfLocked(subTaskID)
 		}
 	}
 }
@@ -254,6 +263,66 @@ func (s *WorkflowExecutionState) RemoveSubTask(subTaskID string) {
 	defer s.mu.Unlock()
 	delete(s.SubTasks, subTaskID)
 	delete(s.SubTaskTargets, subTaskID)
+	s.closeQuestionsOfLocked(subTaskID)
+}
+
+func (s *WorkflowExecutionState) closeQuestionsOf(subTaskID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closeQuestionsOfLocked(subTaskID)
+}
+
+func (s *WorkflowExecutionState) closeQuestionsOfLocked(subTaskID string) {
+	for requestID, asker := range s.OpenQuestions {
+		if asker == subTaskID {
+			delete(s.OpenQuestions, requestID)
+		}
+	}
+}
+
+func (s *WorkflowExecutionState) openQuestion(requestID, subTaskID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.stepAwaitsLocked(subTaskID) {
+		return
+	}
+	if s.OpenQuestions == nil {
+		s.OpenQuestions = make(map[string]string)
+	}
+	s.OpenQuestions[requestID] = subTaskID
+}
+
+func (s *WorkflowExecutionState) stepAwaitsLocked(subTaskID string) bool {
+	nodeID, tracked := s.SubTasks[subTaskID]
+	if !tracked || !s.PendingNodes[nodeID] || s.waitingToRetry(nodeID) {
+		return false
+	}
+	branches := s.ActiveBranches[nodeID]
+	at := slices.IndexFunc(branches, func(b BranchInfo) bool { return b.SubTaskID == subTaskID })
+	if at < 0 {
+		return true
+	}
+	if branches[at].Type == "loop" {
+		return at == len(branches)-1 && !s.waitingOutLoopDelay(nodeID)
+	}
+	return !s.mapItemDone(nodeID, branches[at].Index)
+}
+
+func (s *WorkflowExecutionState) waitingToRetry(nodeID string) bool {
+	return slices.ContainsFunc(s.Timers, func(t Timer) bool { return t.Kind == TimerKindRetry && t.NodeID == nodeID })
+}
+
+func (s *WorkflowExecutionState) askerOfOpenQuestion(requestID string) (subTaskID string, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	subTaskID, ok = s.OpenQuestions[requestID]
+	return subTaskID, ok
+}
+
+func (s *WorkflowExecutionState) closeQuestion(requestID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.OpenQuestions, requestID)
 }
 
 func (s *WorkflowExecutionState) SnapshotSubTasks() map[string]string {
@@ -262,6 +331,56 @@ func (s *WorkflowExecutionState) SnapshotSubTasks() map[string]string {
 	out := make(map[string]string, len(s.SubTasks))
 	maps.Copy(out, s.SubTasks)
 	return out
+}
+
+func (s *WorkflowExecutionState) OutstandingSubTasks() map[string]string {
+	out := s.SnapshotSubTasks()
+	for subTaskID, nodeID := range out {
+		if s.subTaskSucceeded(subTaskID, nodeID) {
+			delete(out, subTaskID)
+		}
+	}
+	return out
+}
+
+func (s *WorkflowExecutionState) subTaskSucceeded(subTaskID, nodeID string) bool {
+	branches := s.ActiveBranches[nodeID]
+	at := slices.IndexFunc(branches, func(b BranchInfo) bool { return b.SubTaskID == subTaskID })
+	if at < 0 {
+		return s.IsNodeCompleted(nodeID)
+	}
+	if branches[at].Type == "loop" {
+		return at < len(branches)-1 || s.IsNodeCompleted(nodeID)
+	}
+	return s.mapItemSucceeded(nodeID, branches[at].Index)
+}
+
+func (s *WorkflowExecutionState) mapItemSucceeded(mapNodeID string, index int) bool {
+	results, _ := s.Metadata[mapNodeID+"_results"].([]any)
+	if !s.mapItemDone(mapNodeID, index) || index >= len(results) {
+		return false
+	}
+	return !isMapItemFailure(results[index])
+}
+
+func (s *WorkflowExecutionState) mapItemDone(mapNodeID string, index int) bool {
+	done, _ := s.Metadata[mapNodeID+"_done"].([]bool)
+	return index >= 0 && index < len(done) && done[index]
+}
+
+const mapItemErrorKey = "error"
+
+func mapItemFailure(err error) map[string]any {
+	return map[string]any{mapItemErrorKey: err.Error()}
+}
+
+func isMapItemFailure(result any) bool {
+	failure, ok := result.(map[string]any)
+	if !ok || len(failure) != 1 {
+		return false
+	}
+	_, ok = failure[mapItemErrorKey]
+	return ok
 }
 
 func (s *WorkflowExecutionState) SubTaskIDs() []string {
@@ -331,6 +450,8 @@ type WorkflowExecutionContext struct {
 	SpendOrigin agent.SpendOrigin
 
 	ModelOverrideAlias string
+
+	TraceSegment string
 
 	Identity *auth.Identity
 
@@ -478,5 +599,6 @@ type NodeCompletion struct {
 
 	LoopNodeID string
 
-	Retry bool
+	Retry    bool
+	TimedOut bool
 }

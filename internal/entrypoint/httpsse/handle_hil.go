@@ -11,11 +11,13 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint"
 	gwauth "github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/auth"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/eventlog"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/store"
 )
 
 type hilHandler struct {
@@ -70,12 +72,9 @@ func (h *hilHandler) questionIsOpen(ctx context.Context, taskID, userID, request
 	if h.eventLog == nil {
 		return true
 	}
-	pending := h.pendingInput(ctx, taskID, userID)
-	if pending == nil {
-		return false
-	}
-	pendingID, _ := pending.request["request_id"].(string)
-	return pendingID == requestID
+	return slices.ContainsFunc(h.openQuestions(ctx, taskID, userID), func(question map[string]any) bool {
+		return question["request_id"] == requestID
+	})
 }
 
 type hilRefusal struct {
@@ -108,6 +107,9 @@ func (h *hilHandler) respond(ctx context.Context, caller *gwauth.Subject, userID
 	if err := h.core.SubmitUserInputResponseAttributedTo(ctx, req.AgentName, req.TaskID, resp, caller, userID); err != nil {
 		if errors.Is(err, entrypoint.ErrAgentDelegationDenied) {
 			return &hilRefusal{http.StatusForbidden, err.Error()}
+		}
+		if entrypoint.IsAccessUnconfirmed(err) {
+			return &hilRefusal{http.StatusServiceUnavailable, entrypoint.AccessUnconfirmedText}
 		}
 		if errors.Is(err, entrypoint.ErrNotTaskOwner) {
 			return &hilRefusal{http.StatusNotFound, taskNotFoundMsg}
@@ -197,52 +199,66 @@ type pendingQuestion struct {
 }
 
 func (h *hilHandler) pendingInput(ctx context.Context, taskID, userID string) *pendingQuestion {
+	questions := h.openQuestions(ctx, taskID, userID)
+	if len(questions) == 0 {
+		return nil
+	}
+	return &pendingQuestion{taskID: taskID, agentName: h.core.TaskAgentName(taskID), request: questions[0]}
+}
+
+func (h *hilHandler) openQuestions(ctx context.Context, taskID, userID string) []map[string]any {
 	if !h.core.IsTaskRunning(taskID) {
 		return nil
 	}
-
 	if !callerMayReadLiveTaskCtx(ctx, h.core, h.logger, taskID, userID) {
 		return nil
 	}
-
-	pendingRequestID, recorded := h.core.PendingUserInput(taskID)
-	if recorded && pendingRequestID == "" {
+	waiting, recorded := h.core.PendingUserInput(taskID)
+	open := store.OpenQuestionIDs(waiting)
+	if (recorded && len(open) == 0) || h.eventLog == nil {
 		return nil
 	}
+	if !recorded {
+		return h.latestUnansweredQuestion(ctx, taskID)
+	}
+	return h.askedQuestions(ctx, taskID, open)
+}
 
-	if h.eventLog == nil {
+func (h *hilHandler) askedQuestions(ctx context.Context, taskID string, open []string) []map[string]any {
+	events, err := h.eventLog.Replay(ctx, taskID, 0)
+	if err != nil {
+		h.logger.Warn("open questions: task event log read failed", "taskID", taskID, "error", err)
 		return nil
 	}
+	var questions []map[string]any
+	for _, event := range events {
+		if event.EventType != "status_update" {
+			continue
+		}
+		question := extractUserInputRequestFromPayload(event.Payload)
+		requestID, _ := question["request_id"].(string)
+		if requestID == "" || !slices.Contains(open, requestID) {
+			continue
+		}
+		open = slices.DeleteFunc(open, func(id string) bool { return id == requestID })
+		questions = append(questions, question)
+	}
+	return questions
+}
 
-	payload := h.eventLog.FindLastEventByDataType(ctx, taskID, "user_input_request")
-	if payload == nil {
+func (h *hilHandler) latestUnansweredQuestion(ctx context.Context, taskID string) []map[string]any {
+	question := extractUserInputRequestFromPayload(h.eventLog.FindLastEventByDataType(ctx, taskID, "user_input_request"))
+	requestID, _ := question["request_id"].(string)
+	if question == nil {
 		return nil
 	}
-
-	hilData := extractUserInputRequestFromPayload(payload)
-	if hilData == nil {
-		return nil
-	}
-
-	requestID, _ := hilData["request_id"].(string)
-	if recorded && requestID != pendingRequestID {
-		return nil
-	}
-
 	if requestID != "" {
-		responsePayload := h.eventLog.FindLastEventByDataType(ctx, taskID, "user_input_response")
-		if responsePayload != nil {
-			respData := extractDataPartFromPayload(responsePayload, "user_input_response")
-			if respData != nil {
-				respRequestID, _ := respData["request_id"].(string)
-				if respRequestID == requestID {
-					return nil
-				}
-			}
+		answered := extractDataPartFromPayload(h.eventLog.FindLastEventByDataType(ctx, taskID, "user_input_response"), "user_input_response")
+		if answered != nil && answered["request_id"] == requestID {
+			return nil
 		}
 	}
-
-	return &pendingQuestion{taskID: taskID, agentName: h.core.TaskAgentName(taskID), request: hilData}
+	return []map[string]any{question}
 }
 
 func extractUserInputRequestFromPayload(payload []byte) map[string]any {

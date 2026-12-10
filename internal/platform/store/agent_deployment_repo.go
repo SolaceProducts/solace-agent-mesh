@@ -8,6 +8,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/dbutil"
@@ -82,12 +83,30 @@ func (r *AgentDeploymentRepo) GetByID(ctx context.Context, id string) (*AgentDep
 	)
 }
 
+func (r *AgentDeploymentRepo) DB() *DB { return r.db }
+
 func (r *AgentDeploymentRepo) ListPaginated(ctx context.Context, pageNumber, pageSize int, agentID string) ([]*AgentDeployment, int, error) {
-	where := ""
+	return r.ListPaginatedFor(ctx, pageNumber, pageSize, agentID, OwnAgentViewer{SeesAll: true})
+}
+
+func (r *AgentDeploymentRepo) ListPaginatedFor(ctx context.Context, pageNumber, pageSize int, agentID string, viewer OwnAgentViewer) ([]*AgentDeployment, int, error) {
+	var conditions []string
 	var args []any
 	if agentID != "" {
-		where = " WHERE agent_id = ?"
+		conditions = append(conditions, "agent_id = ?")
 		args = append(args, agentID)
+	}
+	visible, visibleArgs, err := withheldAgentSQL.visibleTo("agent_deployments.agent_id", viewer)
+	if err != nil {
+		return nil, 0, fmt.Errorf("AgentDeploymentRepo.ListPaginated: %w", err)
+	}
+	if visible != "" {
+		conditions = append(conditions, visible)
+		args = append(args, visibleArgs...)
+	}
+	where := ""
+	if len(conditions) > 0 {
+		where = " WHERE " + strings.Join(conditions, " AND ")
 	}
 
 	countQuery := `SELECT COUNT(*) FROM agent_deployments` + where

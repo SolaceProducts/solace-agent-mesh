@@ -27,6 +27,46 @@ interface ConnectorFormFieldProps {
     disabled?: boolean;
 }
 
+type FieldOption = NonNullable<ConnectorFieldSchema["options"]>[number];
+
+interface Choice {
+    value: string;
+    label: string;
+    description?: string;
+}
+
+const fieldTestId = (name: string) => `connector-field-${name.replaceAll(".", "-")}`;
+
+const toChoice = (opt: FieldOption): Choice => (typeof opt === "string" ? { value: opt, label: opt } : { value: opt.value, label: opt.label, description: opt.description || undefined });
+
+interface ChoiceInputProps {
+    name: string;
+    placeholder?: string;
+    choices: Choice[];
+    value: string | undefined;
+    onChange: (value: string) => void;
+    disabled?: boolean;
+}
+
+const renderChoiceInput = ({ name, placeholder, choices, value, onChange, disabled }: ChoiceInputProps) => {
+    return (
+        <Select value={value} onValueChange={onChange} disabled={disabled}>
+            <SelectTrigger id={name} data-testid={fieldTestId(name)}>
+                <SelectValue placeholder={placeholder ?? "Select an option from the list"} />
+            </SelectTrigger>
+            <SelectContent>
+                {choices.map(choice => (
+                    <SelectItem key={choice.value} value={choice.value} description={choice.description}>
+                        {choice.label}
+                    </SelectItem>
+                ))}
+            </SelectContent>
+        </Select>
+    );
+};
+
+const remainingCharsClass = (remaining: number) => (remaining < 0 ? "text-(--error-wMain)" : "text-(--secondary-text-wMain)");
+
 export const ConnectorFormField: React.FC<ConnectorFormFieldProps> = ({ name, error, className, fieldConfig, disabled }) => {
     const { hint, type, required, placeholder, options, label, maxLength } = fieldConfig;
     const { register, control } = useFormContext();
@@ -39,37 +79,18 @@ export const ConnectorFormField: React.FC<ConnectorFormFieldProps> = ({ name, er
 
         let inputElement;
         if (options && options.length > 0) {
-            inputElement = (
-                <Select value={field.value} onValueChange={field.onChange} disabled={disabled}>
-                    <SelectTrigger id={name} data-testid={`connector-field-${name.replaceAll(".", "-")}`}>
-                        <SelectValue placeholder={placeholder ?? "Select an option from the list"} />
-                    </SelectTrigger>
-                    <SelectContent>
-                        {options.map(opt => {
-                            const value = typeof opt === "string" ? opt : opt.value;
-                            const label = typeof opt === "string" ? opt : opt.label;
-                            const description = typeof opt === "string" ? "" : opt.description;
-                            return (
-                                <SelectItem key={value} value={value} description={description}>
-                                    {label}
-                                </SelectItem>
-                            );
-                        })}
-                    </SelectContent>
-                </Select>
-            );
+            inputElement = renderChoiceInput({ name, placeholder, choices: options.map(toChoice), value: field.value, onChange: field.onChange, disabled });
         } else if (type === "textarea") {
             const currentLength = typeof field.value === "string" ? field.value.length : 0;
             const remainingChars = maxLength ? maxLength - currentLength : 0;
-            const isOverLimit = remainingChars < 0;
 
             inputElement = (
                 <>
-                    <Textarea {...register(name, registerOptions)} className="resize-none" aria-invalid={!!error} placeholder={placeholder} rows={3} disabled={disabled} data-testid={`connector-field-${name.replaceAll(".", "-")}`} />
+                    <Textarea {...register(name, registerOptions)} className="resize-none" aria-invalid={!!error} placeholder={placeholder} rows={3} disabled={disabled} data-testid={fieldTestId(name)} />
                     {maxLength && (
                         <div className="mt-1 flex items-center justify-between text-xs">
                             {error && <ErrorLabel className="!mt-0" message={error.message} />}
-                            <div className={`ml-auto ${isOverLimit ? "text-(--error-wMain)" : "text-(--secondary-text-wMain)"}`}>{remainingChars}</div>
+                            <div className={`ml-auto ${remainingCharsClass(remainingChars)}`}>{remainingChars}</div>
                         </div>
                     )}
                 </>
@@ -77,12 +98,12 @@ export const ConnectorFormField: React.FC<ConnectorFormFieldProps> = ({ name, er
         } else if (type === "password") {
             inputElement = <PasswordInput name={name} control={control} hasStoredValue={storedSecrets.has(name)} placeholder={placeholder} rules={{ required }} invalid={!!error} />;
         } else {
-            inputElement = <Input {...register(name, registerOptions)} type={type} aria-invalid={!!error} placeholder={placeholder} disabled={disabled} autoComplete="off" data-testid={`connector-field-${name.replaceAll(".", "-")}`} />;
+            inputElement = <Input {...register(name, registerOptions)} type={type} aria-invalid={!!error} placeholder={placeholder} disabled={disabled} autoComplete="off" data-testid={fieldTestId(name)} />;
         }
 
         const showErrorBelowInput = error && !(type === "textarea" && maxLength);
 
-        const containerTestId = type === "password" ? `connector-field-${name.replaceAll(".", "-")}` : undefined;
+        const containerTestId = type === "password" ? fieldTestId(name) : undefined;
 
         return (
             <PageLabelWithValue className={className} data-testid={containerTestId}>

@@ -10,9 +10,14 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/SolaceProducts/solace-agent-mesh/internal/volumeslot"
 )
 
 func TestParseWorkflowConfig_Minimal(t *testing.T) {
+	t.Parallel()
 	raw := map[string]any{
 		"description":    "Test workflow",
 		"output_mapping": map[string]any{"result": "{{node1.output}}"},
@@ -60,6 +65,7 @@ func TestParseWorkflowConfig_Minimal(t *testing.T) {
 }
 
 func TestParseWorkflowConfig_CardPublishInterval(t *testing.T) {
+	t.Parallel()
 	raw := map[string]any{
 		"description":                   "Test",
 		"output_mapping":                map[string]any{"r": "v"},
@@ -78,6 +84,7 @@ func TestParseWorkflowConfig_CardPublishInterval(t *testing.T) {
 }
 
 func TestParseWorkflowConfig_CamelCaseAliases(t *testing.T) {
+	t.Parallel()
 	raw := map[string]any{
 		"description":   "Test",
 		"outputMapping": map[string]any{"r": "v"},
@@ -118,6 +125,7 @@ func TestParseWorkflowConfig_CamelCaseAliases(t *testing.T) {
 }
 
 func TestParseWorkflowConfig_ToolsAndConnectorsFromBody(t *testing.T) {
+	t.Parallel()
 	raw := map[string]any{
 		"output_mapping": map[string]any{"result": "{{fetch.output}}"},
 		"tools": []any{
@@ -148,6 +156,7 @@ func TestParseWorkflowConfig_ToolsAndConnectorsFromBody(t *testing.T) {
 }
 
 func TestParseWorkflowConfig_NoToolsLeavesNil(t *testing.T) {
+	t.Parallel()
 	raw := map[string]any{
 		"output_mapping": map[string]any{"result": "{{n1.output}}"},
 		"nodes": []any{
@@ -187,6 +196,7 @@ func parseWorkflowWithBodyTools(t *testing.T) *WorkflowConfig {
 }
 
 func TestWorkflowConfig_MergeAppConfigToolsAndConnectors_KeepsBothSources(t *testing.T) {
+	t.Parallel()
 	cfg := parseWorkflowWithBodyTools(t)
 
 	appTools := []any{map[string]any{"tool_type": "builtin", "tool_name": "time"}}
@@ -202,6 +212,7 @@ func TestWorkflowConfig_MergeAppConfigToolsAndConnectors_KeepsBothSources(t *tes
 }
 
 func TestWorkflowConfig_MergeAppConfigToolsAndConnectors_AppConfigWinsCollision(t *testing.T) {
+	t.Parallel()
 	cfg := parseWorkflowWithBodyTools(t)
 
 	appTools := []any{
@@ -226,6 +237,7 @@ func TestWorkflowConfig_MergeAppConfigToolsAndConnectors_AppConfigWinsCollision(
 }
 
 func TestWorkflowConfig_MergeAppConfigToolsAndConnectors_KeepsNonBuiltinDuplicates(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{Tools: []any{
 		map[string]any{"tool_type": "mcp", "tool_name": "search", "tool_name_prefix": "body_"},
 	}}
@@ -242,6 +254,7 @@ func TestWorkflowConfig_MergeAppConfigToolsAndConnectors_KeepsNonBuiltinDuplicat
 }
 
 func TestWorkflowConfig_MergeAppConfigToolsAndConnectors_NoAppConfigKeepsNil(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{}
 	cfg.MergeAppConfigToolsAndConnectors(nil, nil)
 
@@ -251,6 +264,7 @@ func TestWorkflowConfig_MergeAppConfigToolsAndConnectors_NoAppConfigKeepsNil(t *
 }
 
 func TestWorkflowConfig_MergeAppConfigToolsAndConnectors_DoesNotAliasCaller(t *testing.T) {
+	t.Parallel()
 	appTools := make([]any, 1, 4)
 	appTools[0] = map[string]any{"tool_type": "builtin", "tool_name": "time"}
 
@@ -288,6 +302,7 @@ func entryNames(t *testing.T, entries []any, key string) []string {
 }
 
 func TestParseWorkflowConfig_MissingOutputMapping(t *testing.T) {
+	t.Parallel()
 	raw := map[string]any{
 		"description": "Test",
 		"nodes": []any{
@@ -301,6 +316,7 @@ func TestParseWorkflowConfig_MissingOutputMapping(t *testing.T) {
 }
 
 func TestParseWorkflowConfig_NoNodes(t *testing.T) {
+	t.Parallel()
 	raw := map[string]any{
 		"description":    "Test",
 		"output_mapping": map[string]any{"r": "v"},
@@ -313,6 +329,7 @@ func TestParseWorkflowConfig_NoNodes(t *testing.T) {
 }
 
 func TestParseWorkflowConfig_Timeouts(t *testing.T) {
+	t.Parallel()
 	raw := map[string]any{
 		"description":          "Test",
 		"output_mapping":       map[string]any{"r": "v"},
@@ -338,6 +355,7 @@ func TestParseWorkflowConfig_Timeouts(t *testing.T) {
 }
 
 func TestParseWorkflowConfig_RetryStrategy(t *testing.T) {
+	t.Parallel()
 	raw := map[string]any{
 		"description":    "Test",
 		"output_mapping": map[string]any{"r": "v"},
@@ -382,6 +400,7 @@ func TestParseWorkflowConfig_RetryStrategy(t *testing.T) {
 }
 
 func TestParseWorkflowConfig_ExitHandler_String(t *testing.T) {
+	t.Parallel()
 	raw := map[string]any{
 		"description":    "Test",
 		"output_mapping": map[string]any{"r": "v"},
@@ -400,6 +419,7 @@ func TestParseWorkflowConfig_ExitHandler_String(t *testing.T) {
 }
 
 func TestParseWorkflowConfig_ExitHandler_Map(t *testing.T) {
+	t.Parallel()
 	raw := map[string]any{
 		"description":    "Test",
 		"output_mapping": map[string]any{"r": "v"},
@@ -427,6 +447,7 @@ func TestParseWorkflowConfig_ExitHandler_Map(t *testing.T) {
 }
 
 func TestParseNodeConfig_Agent(t *testing.T) {
+	t.Parallel()
 	raw := map[string]any{
 		"id":          "agent1",
 		"type":        "agent",
@@ -458,6 +479,7 @@ func TestParseNodeConfig_Agent(t *testing.T) {
 }
 
 func TestParseNodeConfig_Agent_MissingName(t *testing.T) {
+	t.Parallel()
 	raw := map[string]any{
 		"id":   "agent1",
 		"type": "agent",
@@ -469,6 +491,7 @@ func TestParseNodeConfig_Agent_MissingName(t *testing.T) {
 }
 
 func TestParseNodeConfig_Switch(t *testing.T) {
+	t.Parallel()
 	raw := map[string]any{
 		"id":   "sw1",
 		"type": "switch",
@@ -497,6 +520,7 @@ func TestParseNodeConfig_Switch(t *testing.T) {
 }
 
 func TestParseNodeConfig_Switch_NoCases(t *testing.T) {
+	t.Parallel()
 	raw := map[string]any{
 		"id":    "sw1",
 		"type":  "switch",
@@ -509,6 +533,7 @@ func TestParseNodeConfig_Switch_NoCases(t *testing.T) {
 }
 
 func TestParseNodeConfig_Loop(t *testing.T) {
+	t.Parallel()
 	raw := map[string]any{
 		"id":            "loop1",
 		"type":          "loop",
@@ -536,6 +561,7 @@ func TestParseNodeConfig_Loop(t *testing.T) {
 }
 
 func TestParseNodeConfig_Loop_Defaults(t *testing.T) {
+	t.Parallel()
 	raw := map[string]any{
 		"id":        "loop1",
 		"type":      "loop",
@@ -552,6 +578,7 @@ func TestParseNodeConfig_Loop_Defaults(t *testing.T) {
 }
 
 func TestParseNodeConfig_Map_Items(t *testing.T) {
+	t.Parallel()
 	raw := map[string]any{
 		"id":    "map1",
 		"type":  "map",
@@ -574,6 +601,7 @@ func TestParseNodeConfig_Map_Items(t *testing.T) {
 }
 
 func TestParseNodeConfig_Map_WithParam(t *testing.T) {
+	t.Parallel()
 	raw := map[string]any{
 		"id":               "map1",
 		"type":             "map",
@@ -598,6 +626,7 @@ func TestParseNodeConfig_Map_WithParam(t *testing.T) {
 }
 
 func TestParseNodeConfig_Map_WithItems(t *testing.T) {
+	t.Parallel()
 	raw := map[string]any{
 		"id":        "map1",
 		"type":      "map",
@@ -618,6 +647,7 @@ func TestParseNodeConfig_Map_WithItems(t *testing.T) {
 }
 
 func TestParseNodeConfig_Map_MultipleItemsSources(t *testing.T) {
+	t.Parallel()
 	raw := map[string]any{
 		"id":        "map1",
 		"type":      "map",
@@ -632,6 +662,7 @@ func TestParseNodeConfig_Map_MultipleItemsSources(t *testing.T) {
 }
 
 func TestParseNodeConfig_Map_NoItemsSource(t *testing.T) {
+	t.Parallel()
 	raw := map[string]any{
 		"id":   "map1",
 		"type": "map",
@@ -644,6 +675,7 @@ func TestParseNodeConfig_Map_NoItemsSource(t *testing.T) {
 }
 
 func TestParseNodeConfig_Workflow(t *testing.T) {
+	t.Parallel()
 	raw := map[string]any{
 		"id":            "wf1",
 		"type":          "workflow",
@@ -664,6 +696,7 @@ func TestParseNodeConfig_Workflow(t *testing.T) {
 }
 
 func TestParseNodeConfig_UnknownType(t *testing.T) {
+	t.Parallel()
 	raw := map[string]any{
 		"id":   "n1",
 		"type": "custom",
@@ -675,6 +708,7 @@ func TestParseNodeConfig_UnknownType(t *testing.T) {
 }
 
 func TestParseNodeConfig_MissingID(t *testing.T) {
+	t.Parallel()
 	raw := map[string]any{
 		"type":       "agent",
 		"agent_name": "a1",
@@ -686,6 +720,7 @@ func TestParseNodeConfig_MissingID(t *testing.T) {
 }
 
 func TestBuildDependencyGraph_Linear(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "a", Type: "agent"},
 		{ID: "b", Type: "agent", DependsOn: []string{"a"}},
@@ -708,6 +743,7 @@ func TestBuildDependencyGraph_Linear(t *testing.T) {
 }
 
 func TestBuildDependencyGraph_Diamond(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "start", Type: "agent"},
 		{ID: "left", Type: "agent", DependsOn: []string{"start"}},
@@ -734,6 +770,7 @@ func TestBuildDependencyGraph_Diamond(t *testing.T) {
 }
 
 func TestBuildDependencyGraph_CycleDetection(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "a", Type: "agent", DependsOn: []string{"c"}},
 		{ID: "b", Type: "agent", DependsOn: []string{"a"}},
@@ -746,6 +783,7 @@ func TestBuildDependencyGraph_CycleDetection(t *testing.T) {
 }
 
 func TestBuildDependencyGraph_DuplicateID(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "a", Type: "agent"},
 		{ID: "a", Type: "agent"},
@@ -757,6 +795,7 @@ func TestBuildDependencyGraph_DuplicateID(t *testing.T) {
 }
 
 func TestBuildDependencyGraph_MissingDependency(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "a", Type: "agent", DependsOn: []string{"missing"}},
 	}
@@ -767,6 +806,7 @@ func TestBuildDependencyGraph_MissingDependency(t *testing.T) {
 }
 
 func TestBuildDependencyGraph_SwitchValidation(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "input", Type: "agent"},
 		{ID: "router", Type: "switch", DependsOn: []string{"input"},
@@ -783,6 +823,7 @@ func TestBuildDependencyGraph_SwitchValidation(t *testing.T) {
 }
 
 func TestBuildDependencyGraph_SwitchMissingDependency(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "router", Type: "switch",
 			Cases: []SwitchCase{{Condition: "true", Node: "target"}}},
@@ -795,6 +836,7 @@ func TestBuildDependencyGraph_SwitchMissingDependency(t *testing.T) {
 }
 
 func TestBuildDependencyGraph_SwitchNonexistentTarget(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "router", Type: "switch",
 			Cases: []SwitchCase{{Condition: "true", Node: "ghost"}}},
@@ -806,6 +848,7 @@ func TestBuildDependencyGraph_SwitchNonexistentTarget(t *testing.T) {
 }
 
 func TestBuildDependencyGraph_LoopValidation(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "loop1", Type: "loop", BodyNode: "body1", Condition: "true"},
 		{ID: "body1", Type: "agent", AgentName: "worker"},
@@ -820,6 +863,7 @@ func TestBuildDependencyGraph_LoopValidation(t *testing.T) {
 }
 
 func TestBuildDependencyGraph_LoopMissingBody(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "loop1", Type: "loop", BodyNode: "ghost", Condition: "true"},
 	}
@@ -830,6 +874,7 @@ func TestBuildDependencyGraph_LoopMissingBody(t *testing.T) {
 }
 
 func TestBuildDependencyGraph_MapValidation(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "map1", Type: "map", TemplateNode: "tmpl1", ItemsExpression: "{{x}}"},
 		{ID: "tmpl1", Type: "agent", AgentName: "worker"},
@@ -844,6 +889,7 @@ func TestBuildDependencyGraph_MapValidation(t *testing.T) {
 }
 
 func TestBuildDependencyGraph_MapMissingTemplate(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "map1", Type: "map", TemplateNode: "ghost", ItemsExpression: "{{x}}"},
 	}
@@ -854,6 +900,7 @@ func TestBuildDependencyGraph_MapMissingTemplate(t *testing.T) {
 }
 
 func TestBuildDependencyGraph_LoopBodyToolNodeAllowed(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "loop1", Type: "loop", BodyNode: "body1", Condition: "true"},
 		{ID: "body1", Type: "tool", ToolName: "do_thing", DependsOn: []string{"loop1"}},
@@ -868,6 +915,7 @@ func TestBuildDependencyGraph_LoopBodyToolNodeAllowed(t *testing.T) {
 }
 
 func TestBuildDependencyGraph_LoopBodyAgentMissingName(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "loop1", Type: "loop", BodyNode: "body1", Condition: "true"},
 		{ID: "body1", Type: "agent", DependsOn: []string{"loop1"}},
@@ -882,6 +930,7 @@ func TestBuildDependencyGraph_LoopBodyAgentMissingName(t *testing.T) {
 }
 
 func TestBuildDependencyGraph_LoopBodyToolMissingName(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "loop1", Type: "loop", BodyNode: "body1", Condition: "true"},
 		{ID: "body1", Type: "tool", DependsOn: []string{"loop1"}},
@@ -896,6 +945,7 @@ func TestBuildDependencyGraph_LoopBodyToolMissingName(t *testing.T) {
 }
 
 func TestBuildDependencyGraph_LoopBodyWorkflowNodeAllowed(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "loop1", Type: "loop", BodyNode: "body1", Condition: "true"},
 		{ID: "body1", Type: "workflow", WorkflowName: "child", DependsOn: []string{"loop1"}},
@@ -910,6 +960,7 @@ func TestBuildDependencyGraph_LoopBodyWorkflowNodeAllowed(t *testing.T) {
 }
 
 func TestBuildDependencyGraph_MapTemplateToolNodeAllowed(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "map1", Type: "map", TemplateNode: "tmpl1", ItemsExpression: "{{x}}"},
 		{ID: "tmpl1", Type: "tool", ToolName: "do_thing", DependsOn: []string{"map1"}},
@@ -924,6 +975,7 @@ func TestBuildDependencyGraph_MapTemplateToolNodeAllowed(t *testing.T) {
 }
 
 func TestBuildDependencyGraph_MapTemplateToolMissingName(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "map1", Type: "map", TemplateNode: "tmpl1", ItemsExpression: "{{x}}"},
 		{ID: "tmpl1", Type: "tool", DependsOn: []string{"map1"}},
@@ -938,6 +990,7 @@ func TestBuildDependencyGraph_MapTemplateToolMissingName(t *testing.T) {
 }
 
 func TestBuildDependencyGraph_MapTemplateWorkflowMissingName(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "map1", Type: "map", TemplateNode: "tmpl1", ItemsExpression: "{{x}}"},
 		{ID: "tmpl1", Type: "workflow", DependsOn: []string{"map1"}},
@@ -952,6 +1005,7 @@ func TestBuildDependencyGraph_MapTemplateWorkflowMissingName(t *testing.T) {
 }
 
 func TestBuildDependencyGraph_MapTemplateWorkflowNodeAllowed(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "map1", Type: "map", TemplateNode: "tmpl1", ItemsExpression: "{{x}}"},
 		{ID: "tmpl1", Type: "workflow", WorkflowName: "child", DependsOn: []string{"map1"}},
@@ -966,6 +1020,7 @@ func TestBuildDependencyGraph_MapTemplateWorkflowNodeAllowed(t *testing.T) {
 }
 
 func TestBuildDependencyGraph_SwitchDefaultValidation(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "sw", Type: "switch",
 			Cases:       []SwitchCase{{Condition: "true", Node: "a"}},
@@ -980,6 +1035,7 @@ func TestBuildDependencyGraph_SwitchDefaultValidation(t *testing.T) {
 }
 
 func TestValidateExitHandler_Valid(t *testing.T) {
+	t.Parallel()
 	g := &DependencyGraph{
 		Nodes: map[string]*NodeConfig{
 			"cleanup": {ID: "cleanup", Type: "agent"},
@@ -993,6 +1049,7 @@ func TestValidateExitHandler_Valid(t *testing.T) {
 }
 
 func TestValidateExitHandler_MissingNode(t *testing.T) {
+	t.Parallel()
 	g := &DependencyGraph{
 		Nodes: map[string]*NodeConfig{},
 	}
@@ -1003,6 +1060,7 @@ func TestValidateExitHandler_MissingNode(t *testing.T) {
 }
 
 func TestValidateExitHandler_Nil(t *testing.T) {
+	t.Parallel()
 	g := &DependencyGraph{Nodes: map[string]*NodeConfig{}}
 	if err := ValidateExitHandler(nil, g); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -1010,6 +1068,7 @@ func TestValidateExitHandler_Nil(t *testing.T) {
 }
 
 func TestParseNodeConfig_WithRetryStrategy(t *testing.T) {
+	t.Parallel()
 	raw := map[string]any{
 		"id":         "n1",
 		"type":       "agent",
@@ -1035,6 +1094,7 @@ func TestParseNodeConfig_WithRetryStrategy(t *testing.T) {
 }
 
 func TestParseNodeConfig_InheritsDefaultTimeout(t *testing.T) {
+	t.Parallel()
 	raw := map[string]any{
 		"id":         "n1",
 		"type":       "agent",
@@ -1050,6 +1110,7 @@ func TestParseNodeConfig_InheritsDefaultTimeout(t *testing.T) {
 }
 
 func TestParseNodeConfig_OverridesDefaultTimeout(t *testing.T) {
+	t.Parallel()
 	raw := map[string]any{
 		"id":         "n1",
 		"type":       "agent",
@@ -1066,6 +1127,7 @@ func TestParseNodeConfig_OverridesDefaultTimeout(t *testing.T) {
 }
 
 func TestCheckUnreachableNodes_AllReachable(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "a", Type: "agent", AgentName: "a1"},
 		{ID: "b", Type: "agent", AgentName: "a2", DependsOn: []string{"a"}},
@@ -1080,6 +1142,7 @@ func TestCheckUnreachableNodes_AllReachable(t *testing.T) {
 }
 
 func TestCheckUnreachableNodes_DetectsUnreachable(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "a", Type: "agent", AgentName: "a1"},
 		{ID: "b", Type: "agent", AgentName: "a2", DependsOn: []string{"a"}},
@@ -1101,6 +1164,7 @@ func TestCheckUnreachableNodes_DetectsUnreachable(t *testing.T) {
 }
 
 func TestCheckUnreachableNodes_ExitHandlerExempt(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "step1", Type: "agent", AgentName: "a1"},
 		{ID: "step2", Type: "agent", AgentName: "a2", DependsOn: []string{"step1"}},
@@ -1124,6 +1188,7 @@ func TestCheckUnreachableNodes_ExitHandlerExempt(t *testing.T) {
 }
 
 func TestCheckUnreachableNodes_InnerNodesExempt(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "map1", Type: "map", TemplateNode: "body", DependsOn: []string{}},
 		{ID: "body", Type: "agent", AgentName: "a1", DependsOn: []string{"map1"}},
@@ -1134,5 +1199,122 @@ func TestCheckUnreachableNodes_InnerNodesExempt(t *testing.T) {
 	}
 	if err := CheckUnreachableNodes(g, nil); err != nil {
 		t.Fatalf("inner node should be exempt, got: %v", err)
+	}
+}
+
+func volumeWorkflow(volumes any, node map[string]any) map[string]any {
+	raw := map[string]any{
+		"output_mapping": map[string]any{"result": "{{warm.output}}"},
+		"nodes":          []any{node},
+	}
+	if volumes != nil {
+		raw["volumes"] = volumes
+	}
+	return raw
+}
+
+func staticCachesSlot() []any {
+	return []any{map[string]any{"name": "caches", "provision": "static", "volume_id": "vol-caches", "allow_exec": true}}
+}
+
+func TestParseWorkflowConfig_ToolNodeVolumeBindings(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		bindingKey string
+	}{
+		{name: "snake case key binds the slot", bindingKey: "volume_bindings"},
+		{name: "camel case key binds the slot", bindingKey: "volumeBindings"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			raw := volumeWorkflow(staticCachesSlot(), map[string]any{
+				"id": "warm", "type": "tool", "tool_name": "warm_caches",
+				tt.bindingKey: map[string]any{"cache_dir": "caches"},
+			})
+
+			cfg, err := ParseWorkflowConfig("wf", "ns", raw)
+			if err != nil {
+				t.Fatalf("ParseWorkflowConfig() error = %v", err)
+			}
+
+			wantVolumes := []volumeslot.Slot{{Name: "caches", Provision: "static", VolumeID: "vol-caches", AllowExec: true}}
+			if diff := cmp.Diff(wantVolumes, cfg.Volumes); diff != "" {
+				t.Errorf("ParseWorkflowConfig() Volumes mismatch (-want +got):\n%s", diff)
+			}
+			wantBindings := map[string]string{"cache_dir": "caches"}
+			if diff := cmp.Diff(wantBindings, cfg.Nodes[0].VolumeBindings); diff != "" {
+				t.Errorf("ParseWorkflowConfig() node VolumeBindings mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestParseWorkflowConfig_RejectsBadVolumeConfig(t *testing.T) {
+	t.Parallel()
+	toolNode := func(bindings any) map[string]any {
+		return map[string]any{"id": "warm", "type": "tool", "tool_name": "warm_caches", "volume_bindings": bindings}
+	}
+	tests := []struct {
+		name    string
+		volumes any
+		node    map[string]any
+		wantErr string
+	}{
+		{
+			name:    "binding to an undeclared slot",
+			volumes: staticCachesSlot(),
+			node:    toolNode(map[string]any{"cache_dir": "mirrors"}),
+			wantErr: `workflow "wf": tool node "warm": volume binding "cache_dir" references unknown slot "mirrors"`,
+		},
+		{
+			name:    "binding with no volumes declared",
+			node:    toolNode(map[string]any{"cache_dir": "caches"}),
+			wantErr: `workflow "wf": tool node "warm": volume binding "cache_dir" references unknown slot "caches"`,
+		},
+		{
+			name:    "slot that is not static",
+			volumes: []any{map[string]any{"name": "scratch", "provision": "auto_create", "ttl": "1h"}},
+			node:    toolNode(nil),
+			wantErr: `workflow "wf": volumes: slot "scratch" uses provision "auto_create"; a workflow supports only static slots`,
+		},
+		{
+			name:    "static slot without a volume id",
+			volumes: []any{map[string]any{"name": "caches", "provision": "static"}},
+			node:    toolNode(nil),
+			wantErr: `workflow "wf": volumes: volume slot "caches": volume_id: required when provision is static`,
+		},
+		{
+			name:    "volumes that are not a list",
+			volumes: map[string]any{"name": "caches"},
+			node:    toolNode(nil),
+			wantErr: `workflow "wf": volumes must be a list of volume slots, got map[string]interface {}`,
+		},
+		{
+			name:    "binding that names no slot",
+			volumes: staticCachesSlot(),
+			node:    toolNode(map[string]any{"cache_dir": 7}),
+			wantErr: `workflow "wf": node[0]: tool node "warm": volume binding "cache_dir" must name a volume slot`,
+		},
+		{
+			name:    "bindings on an agent node",
+			volumes: staticCachesSlot(),
+			node:    map[string]any{"id": "warm", "type": "agent", "agent_name": "a", "volume_bindings": map[string]any{"cache_dir": "caches"}},
+			wantErr: `workflow "wf": node[0]: node "warm": volume_bindings is only for tool nodes`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := ParseWorkflowConfig("wf", "ns", volumeWorkflow(tt.volumes, tt.node))
+			gotErr := ""
+			if err != nil {
+				gotErr = err.Error()
+			}
+			if cfg != nil || gotErr != tt.wantErr {
+				t.Errorf("ParseWorkflowConfig() = (%v, %q), want (nil, %q)", cfg, gotErr, tt.wantErr)
+			}
+		})
 	}
 }

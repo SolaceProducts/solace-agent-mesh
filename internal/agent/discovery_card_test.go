@@ -56,7 +56,7 @@ func TestPublishAgentCard_StampsInstanceID(t *testing.T) {
 		t.Error("heartbeat card must not be marked removed")
 	}
 
-	a.publishRemovalCard(ctx)
+	a.PublishRemovalCard(ctx)
 	rmMsg, err := brk.Receive(ctx, q)
 	if err != nil {
 		t.Fatalf("receive removal card: %v", err)

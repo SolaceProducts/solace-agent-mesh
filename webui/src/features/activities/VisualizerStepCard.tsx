@@ -4,7 +4,7 @@
 // included in the LICENSE file.
 
 import { type CSSProperties, type FC, type KeyboardEvent, type MouseEvent, type ReactNode, useState } from "react";
-import { CircleCheckBig, ExternalLink, FileText, GitCommit, GitMerge, HardDrive, Link, List, MessageSquare, Share2, Signpost, Split, Terminal, User, Workflow, XCircle, Zap } from "lucide-react";
+import { CircleCheckBig, ExternalLink, FileText, GitCommit, GitMerge, HardDrive, Link, List, MessageCircle, Share2, Signpost, Split, Terminal, User, Workflow, XCircle, Zap } from "lucide-react";
 
 import { useFilteredChatArtifacts } from "@/api/artifacts";
 
@@ -164,7 +164,7 @@ const getStepIcon = (step: VisualizerStep): ReactNode => {
         case "WORKFLOW_MAP_PROGRESS":
             return <List className={`mr-2 ${NODE_COLORS.map}`} size={18} />;
         default:
-            return <MessageSquare className="mr-2 text-(--secondary-text-wMain)" size={18} />;
+            return <MessageCircle className="mr-2 text-(--secondary-text-wMain)" size={18} />;
     }
 };
 

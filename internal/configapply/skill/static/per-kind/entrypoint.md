@@ -76,8 +76,8 @@ setting and the bot's App Type first.
 (`slack`, `teams`). The machine entrypoints carry the same setting in
 camelCase: `values.runAs` on `webhook` and `mcp`, and a per-rule
 `event_rules[].runAs` on `event_mesh`. This section's examples use the chat
-spelling. It is config-only, so `sam config pull` is the only place
-you will see it on an existing entrypoint. It names a
+spelling. The web UI may not show it, so `sam config pull` is the
+reliable place to read it on an existing entrypoint. It names a
 `serviceAccount` resource by its bare name, which the platform resolves to the
 subject `system:<name>`, so `run_as: ops` means `system:ops`.
 
@@ -127,6 +127,29 @@ sender only with `use_user_identity_in_channels: true`.
 
 A blank `runAs` on the machine entrypoints resolves to `system:default` the
 same way.
+
+**Who can set it.** The platform refuses to save an entrypoint whose `run_as`
+or `runAs` adds a service account holding a scope the applying credential
+lacks, and the 403 lists the missing scopes. Where the setting applies, an
+empty value counts as `system:default`, so creating such an entrypoint
+without one needs `agent:*:invoke` and `workflow:*:invoke`. A value naming a service account
+that does not exist is refused too. A save is checked when it names a service
+account the entrypoint did not name or run as before, even one a setting such as
+`use_user_identity_in_channels` keeps unused, or makes the entrypoint run as
+one it did not run as before. Besides a change to `run_as` or `runAs`, the
+second case covers a save that turns off
+`use_user_identity_in_channels`, turns off MCP `enableAuth`, switches MCP to
+`stdio`, clears an MCP `defaultUserIdentity`, or adds an event rule or clears a
+rule's identity when that rule then runs as a service account that no other
+rule uses. Re-applying an unchanged entrypoint is not checked. `apply` creates and updates roles and service accounts
+before entrypoints, so one apply can declare a `serviceAccount` and the
+entrypoint that runs as it.
+
+The platform also refuses, with a 422, a `run_as`, `runAs` or
+`defaultUserIdentity` that names a service account beginning with `live-agent-`
+(subject `system:live-agent-`): those identities are reserved for ones the
+platform manages itself. An entrypoint that already names one is refused on
+every save that sends `values` until that value is changed.
 
 ### Resource shape: `type` goes inside `spec`
 

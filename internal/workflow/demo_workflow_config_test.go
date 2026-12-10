@@ -10,6 +10,7 @@ import (
 )
 
 func TestOrderExceptionWorkflow_SwitchConditions(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name        string
 		condition   string
@@ -64,6 +65,7 @@ func TestOrderExceptionWorkflow_SwitchConditions(t *testing.T) {
 }
 
 func TestOrderExceptionWorkflow_OutputMappingCoalesce(t *testing.T) {
+	t.Parallel()
 	coalesceMapping := map[string]any{
 		"coalesce": []any{
 			"{{execute_resolution.output.customer_response}}",

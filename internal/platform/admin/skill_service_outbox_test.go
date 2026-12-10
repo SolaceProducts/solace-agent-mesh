@@ -350,7 +350,7 @@ func TestSkillService_UpsertFromInit_EmitsRedeployOutboxWhenChanged(t *testing.T
 	}
 	f.drain(ctx, t)
 
-	f.svc.UpsertFromInit(ctx, remotetool.SkillInitParams{
+	initCurrentSkill(ctx, t, f.svc, remotetool.SkillInitParams{
 		SkillName:   sk.Name,
 		Description: "freshly discovered",
 		Toolsets:    []string{"toolset-new"},
@@ -405,7 +405,7 @@ func TestSkillService_UpsertFromInit_NoOutboxWhenUnchanged(t *testing.T) {
 	}
 	f.drain(ctx, t)
 
-	f.svc.UpsertFromInit(ctx, remotetool.SkillInitParams{
+	initCurrentSkill(ctx, t, f.svc, remotetool.SkillInitParams{
 		SkillName:   sk.Name,
 		Description: desc,
 		Toolsets:    []string{"t1"},
@@ -494,7 +494,7 @@ func TestSkillService_UpsertFromInit_NoOutboxWhenUnchanged_DatesShape(t *testing
 	bundled := makeDatesShapeBundledTools([]int{0, 1, 2, 3})
 	desc := "Deterministic date math and calendar rendering."
 
-	f.svc.UpsertFromInit(ctx, remotetool.SkillInitParams{
+	initCurrentSkill(ctx, t, f.svc, remotetool.SkillInitParams{
 		SkillName:    sk.Name,
 		Description:  desc,
 		BundledTools: bundled,
@@ -504,7 +504,7 @@ func TestSkillService_UpsertFromInit_NoOutboxWhenUnchanged_DatesShape(t *testing
 	}
 	f.drain(ctx, t)
 
-	f.svc.UpsertFromInit(ctx, remotetool.SkillInitParams{
+	initCurrentSkill(ctx, t, f.svc, remotetool.SkillInitParams{
 		SkillName:    sk.Name,
 		Description:  desc,
 		BundledTools: bundled,
@@ -530,7 +530,7 @@ func TestSkillService_UpsertFromInit_NoOutboxWhenUnchanged_DatesShapeReordered(t
 
 	desc := "Deterministic date math and calendar rendering."
 
-	f.svc.UpsertFromInit(ctx, remotetool.SkillInitParams{
+	initCurrentSkill(ctx, t, f.svc, remotetool.SkillInitParams{
 		SkillName:    sk.Name,
 		Description:  desc,
 		BundledTools: makeDatesShapeBundledTools([]int{0, 1, 2, 3}),
@@ -540,7 +540,7 @@ func TestSkillService_UpsertFromInit_NoOutboxWhenUnchanged_DatesShapeReordered(t
 	}
 	f.drain(ctx, t)
 
-	f.svc.UpsertFromInit(ctx, remotetool.SkillInitParams{
+	initCurrentSkill(ctx, t, f.svc, remotetool.SkillInitParams{
 		SkillName:    sk.Name,
 		Description:  desc,
 		BundledTools: makeDatesShapeBundledTools([]int{3, 1, 0, 2}),
@@ -639,7 +639,7 @@ func TestSkillService_UpsertFromInit_EmitsOutboxWhenBundledToolContentChanges(t 
 
 	desc := "Deterministic date math and calendar rendering."
 
-	f.svc.UpsertFromInit(ctx, remotetool.SkillInitParams{
+	initCurrentSkill(ctx, t, f.svc, remotetool.SkillInitParams{
 		SkillName:    sk.Name,
 		Description:  desc,
 		BundledTools: makeDatesShapeBundledTools([]int{0, 1, 2, 3}),
@@ -651,7 +651,7 @@ func TestSkillService_UpsertFromInit_EmitsOutboxWhenBundledToolContentChanges(t 
 
 	mutated := makeDatesShapeBundledTools([]int{0, 1, 2, 3})
 	mutated[0].Description = "MUTATED: " + mutated[0].Description
-	f.svc.UpsertFromInit(ctx, remotetool.SkillInitParams{
+	initCurrentSkill(ctx, t, f.svc, remotetool.SkillInitParams{
 		SkillName:    sk.Name,
 		Description:  desc,
 		BundledTools: mutated,

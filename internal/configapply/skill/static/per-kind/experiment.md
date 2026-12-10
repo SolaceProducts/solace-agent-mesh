@@ -4,14 +4,17 @@ from the CLI with `sam eval run <experiment-name>` (it polls the run
 to completion and prints a results summary).
 
 Cross-resource references — `datasetId`, `evaluatorIds`,
-`primaryEvaluatorId` — accept *names*, not platform UUIDs. The
-reconciler resolves names to IDs at apply time using the platform's
-list of datasets and evaluators; a dangling reference hard-errors at
-plan time with a clear message naming the missing resource.
+`primaryEvaluatorId`, `models[].modelConfigId` — take *names* rather than
+platform UUIDs. The reconciler resolves names to IDs at apply time using
+the platform's list of datasets, evaluators and models; a dangling
+reference hard-errors at plan time with a clear message naming the
+missing resource.
 
 The optional `models` field pins which model configs the agent runs
 under: a list (max 3) of maps, each keyed by `modelConfigId` naming a
-model config. Omit it to evaluate the agent's configured model.
+model by its name (the model's alias). A model's platform ID is also
+accepted, but it only applies to the installation it came from. Omit
+`models` to evaluate the agent's configured model.
 
 `runAs` names the service account the experiment's runs execute as. Give it a
 bare name (`runAs: reporting-evals`) and the platform stores the subject
@@ -30,19 +33,26 @@ authorization config, and service accounts and role grants provisioned as platfo
 records — so a `serviceAccount` you declare in the same manifest takes effect
 without touching any mounted YAML.
 
-The named service account does not have to exist when you apply: plan does not
-cross-reference it. It does have to hold a role by the time a run starts. A
+The named service account has to exist when the experiment is saved: the
+platform refuses a `runAs` naming one that does not. `apply` creates service
+accounts before experiments, so declare the `serviceAccount` in the same
+manifest. Saving also needs the applying credential to hold every scope that
+service account holds, and the 403 lists the missing ones. An unset `runAs`
+counts as `system:eval`, so creating an experiment without one, or clearing
+`runAs`, needs `agent:*:invoke`, `workflow:*:invoke`, and `tool:*:*`. An
+update that leaves `runAs` alone is not checked.
+
+The service account also has to hold a role by the time a run starts. A
 `runAs` that resolves to no scopes fails the run with a message naming the
-principal, rather than executing it under a broader grant, so declare the
-`serviceAccount` in the same manifest to avoid the gap. Check the platform log
+principal, rather than executing it under a broader grant. Check the platform log
 line `execution service: run publishing as principal` for the `runAs` a run
 actually used, and the signer's WARN for a refusal.
 
-`runAs` cannot name a built-in principal an entrypoint runs as (`system:default`,
-`system:channel`); `sam config plan` flags it and the platform rejects the write. Tool credentials
+`runAs` cannot name a built-in principal that other Agent Mesh features run as
+(`system:default`, `system:channel`, `system:evidence`); `sam config plan` flags it and the platform rejects the write. Tool credentials
 are keyed by principal, so an experiment naming one would share a credential
-slot with live traffic — and the Connect Tools panel would then offer to
-disconnect it out from under that traffic. Declare a service account of your own
+slot with those features — and the Connect Tools panel would then offer to
+disconnect it out from under them. Declare a service account of your own
 instead. Note that this rejection covers only the built-ins: reusing one custom
 service account across a live entrypoint's `run_as` and an experiment's `runAs`
 collides on the same credential key.

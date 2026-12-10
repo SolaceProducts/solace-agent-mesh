@@ -40,12 +40,13 @@ func taskRecordsInstanceMigrationBody(t *testing.T, db *DB) {
 	if err := db.MigrateUpTo(ctx, version); err != nil {
 		t.Fatalf("migrate up to %d: %v", version, err)
 	}
-	rec, err := NewTaskRecordRepo(db, "webui").Get(ctx, id)
-	if err != nil {
+	var instanceID string
+	var waiting *string
+	if err := db.QueryRowContext(ctx, `SELECT gateway_instance_id, waiting_request_id FROM task_records WHERE task_id = ?`, id).Scan(&instanceID, &waiting); err != nil {
 		t.Fatal(err)
 	}
-	if rec == nil || rec.GatewayInstanceID != "" || rec.WaitingRequestID != nil {
-		t.Fatalf("a row from before the migration is taken by nobody and has no waiting flag: %+v", rec)
+	if instanceID != "" || waiting != nil {
+		t.Fatalf("a row from before the migration is taken by nobody and has no waiting flag: instance %q, waiting %v", instanceID, waiting)
 	}
 	if _, err := db.ExecContext(ctx,
 		`INSERT INTO task_records (task_id, gateway_id, agent_name, user_id, last_seen_at, created_at)

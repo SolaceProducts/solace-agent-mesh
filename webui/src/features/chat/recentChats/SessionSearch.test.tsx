@@ -19,6 +19,9 @@ type SearchSession = {
     agentId?: string;
     isEphemeralTest?: boolean;
     source?: string;
+    scheduledTaskId?: string;
+    scheduledTaskName?: string;
+    project?: { id: string; name: string };
 };
 
 async function loadSearch() {
@@ -265,5 +268,17 @@ describe("SessionSearch", () => {
 
         expect(await screen.findByText("Search failed. Please try again.")).toBeInTheDocument();
         expect(screen.queryByText("No results found")).not.toBeInTheDocument();
+    });
+    test("labels a scheduled result with read-only schedule and project chips", async () => {
+        respondWith([{ ...plainChat, id: "s-scheduled", source: "scheduler", scheduledTaskId: "t1", scheduledTaskName: "Nightly", project: { id: "p1", name: "Finance" } }]);
+        const SessionSearch = await loadSearch();
+        render(<SessionSearch onSessionSelect={vi.fn()} activeTab="scheduler" />);
+
+        await typeQuery();
+
+        expect(await screen.findByText("Nightly")).toBeInTheDocument();
+        expect(screen.getByText("Finance")).toBeInTheDocument();
+        expect(screen.getByText("Schedule:")).toHaveClass("sr-only");
+        expect(screen.queryByRole("link")).not.toBeInTheDocument();
     });
 });

@@ -35,7 +35,11 @@ func (h workflowToolinitHost) Tools() *tool.Set { return h.w.tools }
 func (h workflowToolinitHost) AddSubComponent(sc toolinit.Startable) { h.w.addSubComponent(sc) }
 
 func (h workflowToolinitHost) RegisterAuthHandler(handler tool.AuthResponseHandler) {
-	h.w.toolAuth.register(handler)
+	h.SwapAuthHandler(nil, handler)
+}
+
+func (h workflowToolinitHost) SwapAuthHandler(previous, next tool.AuthResponseHandler) {
+	h.w.toolAuth.swap(previous, next).Log(h.w.logger)
 }
 
 func (h workflowToolinitHost) DeregisterAuthHandler(credentialKey string) {
@@ -43,7 +47,7 @@ func (h workflowToolinitHost) DeregisterAuthHandler(credentialKey string) {
 }
 
 func (h workflowToolinitHost) RegisterMCPAuthHandler(handler tool.AuthResponseHandler) {
-	h.w.toolAuth.register(handler)
+	h.RegisterAuthHandler(handler)
 }
 
 func (w *WorkflowInstance) addSubComponent(sc toolinit.Startable) {

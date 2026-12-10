@@ -37,8 +37,8 @@ async function chunkIsGone(url: string | undefined): Promise<boolean> {
         return false;
     }
     try {
-        const response = await fetch(url, { method: "HEAD", cache: "no-store" });
-        return response.status === 404;
+        const response = await fetch(url, { method: "HEAD", cache: "no-store", redirect: "manual" });
+        return response.status === 404 || response.type === "opaqueredirect";
     } catch {
         return false;
     }

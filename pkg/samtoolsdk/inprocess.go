@@ -56,6 +56,9 @@ type InProcessBindings struct {
 
 	// Chat backs ToolContext.Chat.
 	Chat func(ctx context.Context, messages []ChatMessage, opts ChatOptions) (*ChatResult, error)
+
+	// Speech backs ToolContext.Synthesize.
+	Speech func(ctx context.Context, req SpeechRequest) (*SpeechResult, error)
 }
 
 // SchemaJSON returns the same JSON document that `--schema` (or
@@ -107,6 +110,7 @@ func InvokeInProcess(
 		statusFn:      b.Status,
 		llmFn:         b.LLM,
 		chatFn:        b.Chat,
+		speechFn:      b.Speech,
 	}
 
 	artifactObjects, err := loadArtifacts(td.artifactInfo, b.ArtifactPaths, b.ArtifactMeta)

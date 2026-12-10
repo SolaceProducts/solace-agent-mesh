@@ -289,12 +289,11 @@ func TestARepauseThatRefusesEveryWaitDropsTheEarlySlotBeforeTheResumedTurnRuns(t
 	slotsDuringResumedTurn.Store(-1)
 	agent, mock := pausedOnABatch(t, store, []batchCall{
 		{id: personRequestCall, tool: remoteReportTool, reply: askingForAPersonWithID(heldElsewhereID)},
-	})
-	mock.preCallHook = func(callIndex int) {
+	}, beforeEachModelCall(func(agent *Agent, callIndex int) {
 		if callIndex == 1 {
 			slotsDuringResumedTurn.Store(int32(earlySlotCount(agent)))
 		}
-	}
+	}))
 
 	if !waitUntil(func() bool { return finishedWithAnswer(agent, mock) }) {
 		t.Fatalf("the task did not finish: %d LLM calls", len(mock.getCalls()))

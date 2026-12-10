@@ -11,7 +11,7 @@ pip install "sam-link-sdk[openai-agents]"
 
 ## Minimal agent
 
-This is the whole agent, `examples/minimal_openai_agents.py`. Set `OPENAI_API_KEY` (and `OPENAI_BASE_URL` for an OpenAI-compatible endpoint) and the SAM variables from the [quick start](../../README.md#quick-start), then run it with `python minimal_openai_agents.py`:
+This is the whole agent, `examples/minimal_openai_agents.py`. Set `OPENAI_API_KEY` (and `OPENAI_BASE_URL` for an OpenAI-compatible endpoint) and the Solace Agent Mesh variables from the [quick start](../../README.md#quick-start), then run it with `python minimal_openai_agents.py`:
 
 ```python
 import asyncio
@@ -98,12 +98,15 @@ async def handle(ctx):
 - **Failed tools:** the SDK catches a tool's exception (or, with `timeout_behavior="error_as_result"`, its timeout)
   inside the tool and gives the model a message instead, so no hook sees the exception. `hooks.agent` has copies of
   the function tools whose failure formatter records the call before returning the tool's own message, so the step
-  shows as failed with the text the model saw, whatever `failure_error_function` the tool has. This covers the agents
+  shows as failed with the text the model saw, whatever `failure_error_function` the tool has. A tool on the SDK's
+  default formatter is given the SDK's own text where it carries the error; where openai-agents 0.26 gives only "An
+  error occurred while running the tool.", it is given "An error occurred while running the tool. Please try again.
+  Error: <its error>", as earlier releases word it. This covers the agents
   it hands off to, listed directly or through `handoff(...)`. Not copied, so their failures show as results: tools with
   an output schema (programmatic tool calling) and tools an agent loads from MCP servers.
 - **Per-tool scopes:** a tool the user lacks the scopes for ([security.md](../security.md#required-scopes-rbac)) is left
   out of `hooks.agent` and of every agent it hands off to, so the model is not offered it. A call to it anyway is a tool
-  the SDK does not find: `run_agent` gives the model SAM's refusal as the call's result and reports the call as refused,
+  the SDK does not find: `run_agent` gives the model Agent Mesh's refusal as the call's result and reports the call as refused,
   as every adapter does. The SDK runs a tool the hooks could not take off the agent (an MCP server's) without asking;
   such a call is refused when it starts, by ending the run with `ToolAccessDenied`.
 - **Nested runs:** agents a run hands off to, directly or through `handoff(...)`, run in the same `Runner` and are
@@ -228,5 +231,5 @@ The file reaches the user with the answer.
 - Agent tool steps nested under the tool call that ran them: Agent Mesh's steps carry no parent, so they show in
   order between the call's start and result (see Steps).
 - Streaming an answer while an output guardrail checks it (see Streaming).
-- A guardrail function or a tool whose own code calls `Runner.run` on another agent: that run is outside SAM (its
+- A guardrail function or a tool whose own code calls `Runner.run` on another agent: that run is outside Agent Mesh (its
   steps, tokens and tool calls are not seen). Give the agent to this one as a handoff.

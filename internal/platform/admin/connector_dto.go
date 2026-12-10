@@ -25,19 +25,20 @@ type TestConnectorConnectionRequest struct {
 }
 
 type ConnectorResponse struct {
-	ID          string    `json:"id" cfgapply:"read-only"`
-	Name        string    `json:"name"`
-	Description string    `json:"description"`
-	Type        string    `json:"type" cfgapply:"discriminator"`
-	Subtype     string    `json:"subtype" cfgapply:"discriminator"`
-	Values      any       `json:"values" cfgapply:"secret"`
-	AgentCount  int       `json:"agentCount,omitempty" cfgapply:"read-only"`
-	HasResource bool      `json:"hasResource,omitempty" cfgapply:"read-only"`
-	ContentHash string    `json:"contentHash,omitempty" cfgapply:"read-only"`
-	CreatedBy   string    `json:"createdBy" cfgapply:"read-only"`
-	UpdatedBy   string    `json:"updatedBy" cfgapply:"read-only"`
-	CreatedTime Timestamp `json:"createdAt" cfgapply:"read-only"`
-	UpdatedTime Timestamp `json:"updatedAt" cfgapply:"read-only"`
+	ID             string    `json:"id" cfgapply:"read-only"`
+	Name           string    `json:"name"`
+	Description    string    `json:"description"`
+	Type           string    `json:"type" cfgapply:"discriminator"`
+	Subtype        string    `json:"subtype" cfgapply:"discriminator"`
+	Values         any       `json:"values" cfgapply:"secret"`
+	AgentCount     int       `json:"agentCount,omitempty" cfgapply:"read-only"`
+	LiveAgentCount int       `json:"liveAgentCount" cfgapply:"read-only"`
+	HasResource    bool      `json:"hasResource,omitempty" cfgapply:"read-only"`
+	ContentHash    string    `json:"contentHash,omitempty" cfgapply:"read-only"`
+	CreatedBy      string    `json:"createdBy" cfgapply:"read-only"`
+	UpdatedBy      string    `json:"updatedBy" cfgapply:"read-only"`
+	CreatedTime    Timestamp `json:"createdAt" cfgapply:"read-only"`
+	UpdatedTime    Timestamp `json:"updatedAt" cfgapply:"read-only"`
 
 	Warnings []string `json:"warnings,omitempty" cfgapply:"read-only"`
 

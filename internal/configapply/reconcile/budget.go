@@ -267,6 +267,12 @@ func planBudgets(desired []resolve.ResolvedResource, actual []wire.BudgetRespons
 	var mesh *wire.BudgetResponse
 	for i := range actual {
 		a := &actual[i]
+		if a.ManagedBy != nil {
+			if declared, clash := seen[store.BudgetNameLower(a.Name)]; clash {
+				return nil, fmt.Errorf("budget %q: a budget with this name is managed by %s and cannot be changed by sam config; rename the budget in this repo", declared, *a.ManagedBy)
+			}
+			continue
+		}
 		byName[store.BudgetNameLower(a.Name)] = a
 		if a.SubjectType == store.BudgetSubjectMesh {
 			mesh = a
@@ -313,7 +319,7 @@ func planBudgets(desired []resolve.ResolvedResource, actual []wire.BudgetRespons
 
 	for i := range actual {
 		a := &actual[i]
-		if matched[a.ID] || a.SubjectType == store.BudgetSubjectMesh {
+		if matched[a.ID] || a.SubjectType == store.BudgetSubjectMesh || a.ManagedBy != nil {
 			continue
 		}
 		op := budgetOp{Name: a.Name, SubjectType: a.SubjectType, ID: a.ID, Actual: a}

@@ -21,8 +21,9 @@ none of its own.`},
 			"Inherits": {Doc: `Inherits are the ids of the roles whose scopes this role also grants. Empty when it inherits
 none.`},
 			"Origin": {Doc: `Origin says who maintains the role: custom (created through the API), yaml (defined in the
-configuration), or builtin (shipped by Solace). Changing or deleting a role that is not custom
-fails with 409.`},
+configuration) or builtin (shipped by Solace). Other values are reserved for roles the platform
+maintains itself; treat them as read-only. Changing or deleting a role that is not custom fails with 409.
+A role with a reserved origin is never listed; it is returned only when fetched by its id.`},
 			"NameConflict": {Doc: `NameConflict is true when a role defined in the configuration and a custom or built-in role
 share this role's name. The two stay separate roles. The flag only points out the ambiguity.`},
 			"CreatedBy": {Doc: `CreatedBy identifies the user who created the role: their email, or their user ID when no

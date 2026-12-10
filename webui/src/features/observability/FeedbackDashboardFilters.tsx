@@ -3,12 +3,13 @@
 // Use of this software is governed by the Business Source License (BUSL-1.1)
 // included in the LICENSE file.
 
-import { Sparkles, X } from "lucide-react";
+import { X } from "lucide-react";
 
 import { Button } from "@/ui/button";
 import { Label } from "@/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/ui/select";
 
+import { AskAiButton } from "./AskAiButton";
 import { ALL_SUBJECTS, type DashboardDatePreset, type DateRange, subjectKindOf } from "./dashboardFilters";
 import { DateRangeFilter } from "./DateRangeFilter";
 import { SUBJECT_TYPE_ICONS } from "./feedbackLabels";
@@ -88,11 +89,7 @@ export function FeedbackDashboardFilters({
                 </Button>
             )}
 
-            {onAskAi && (
-                <Button variant="outline" className="ml-auto" onClick={onAskAi}>
-                    <Sparkles className="size-4" /> Ask AI
-                </Button>
-            )}
+            {onAskAi && <AskAiButton className="ml-auto" onClick={onAskAi} />}
         </div>
     );
 }

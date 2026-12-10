@@ -5,53 +5,8 @@
 
 import { describe, expect, test } from "vitest";
 
-import {
-    addAllCard,
-    addCard,
-    addComponent,
-    ALL_ID,
-    cardGrants,
-    cardIds,
-    COMPONENT_CORE_SCOPES,
-    COMPONENT_SCOPES,
-    componentIds,
-    ensureInvokeForCards,
-    ENTRYPOINT_SCOPES,
-    EVALUATION_SCOPES,
-    grantAllComponents,
-    hasAllCard,
-    hasAllComponents,
-    OPTIONAL_COMPONENT_BUNDLES,
-    removeCard,
-    removeComponent,
-    setCardGrant,
-} from "./bundles";
+import { addAllCard, addCard, addComponent, ALL_ID, cardGrants, cardIds, componentIds, ensureInvokeForCards, grantAllComponents, hasAllCard, hasAllComponents, isAccessTabScope, removeCard, removeComponent, setCardGrant } from "./bundles";
 import { EXAMPLE_ROLE_SCOPES } from "./fixtures";
-
-describe("bundle scope constants", () => {
-    test("Components core emits the canonical 3-segment grammar verbatim", () => {
-        expect(COMPONENT_CORE_SCOPES).toEqual(["agent_builder:*:*", "workflow_builder:*:*", "tool:*:*", "agent:*:invoke", "workflow:*:invoke", "connector:*:read", "skill:*:read", "toolset:*:read", "model_config:*:read"]);
-    });
-
-    test("optional sub-components layer the write verbs on the core read", () => {
-        expect(OPTIONAL_COMPONENT_BUNDLES.map(b => b.scopes)).toEqual([
-            ["connector:*:create", "connector:*:update", "connector:*:delete"],
-            ["skill:*:create", "skill:*:update", "skill:*:delete"],
-            ["toolset:*:create", "toolset:*:update", "toolset:*:delete"],
-            ["model_config:*:create", "model_config:*:update", "model_config:*:delete"],
-        ]);
-    });
-
-    test("COMPONENT_SCOPES is the core plus every optional add-on", () => {
-        expect(COMPONENT_SCOPES).toEqual([...COMPONENT_CORE_SCOPES, ...OPTIONAL_COMPONENT_BUNDLES.flatMap(b => b.scopes)]);
-    });
-
-    test("Entrypoints and Evaluations scopes", () => {
-        expect(ENTRYPOINT_SCOPES).toEqual(["entrypoint:*:*"]);
-        expect(EVALUATION_SCOPES.createRun).toEqual(["evaluation:*:*"]);
-        expect(EVALUATION_SCOPES.view).toEqual(["evaluation:*:read"]);
-    });
-});
 
 describe("per-instance grants", () => {
     const agentScope = "agent:agent_1:invoke";
@@ -235,5 +190,21 @@ describe("feedback grant cards", () => {
             const loaded = [fb("agent", "hr"), tr("hr"), fb("agent", "fin")];
             expect(removeCard(loaded, "agent", "hr")).toEqual([fb("agent", "fin")]);
         });
+    });
+});
+
+describe("isAccessTabScope", () => {
+    test.each([
+        ["agent:a1:invoke", true, true],
+        ["workflow:*:invoke", true, true],
+        ["agent:a1:read_trace", true, true],
+        ["agent:a1:read_trace", false, false],
+        ["workflow:w1:read_trace", true, false],
+        ["agent:*:*", true, false],
+        ["agent:sales-*:invoke", true, false],
+        ["agent:_:invoke", true, false],
+        ["agent_builder:*:read", true, false],
+    ])("%s with feedback grants %s is %s", (scope, withGrants, expected) => {
+        expect(isAccessTabScope(scope, withGrants)).toBe(expected);
     });
 });

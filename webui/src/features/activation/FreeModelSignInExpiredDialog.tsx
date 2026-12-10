@@ -24,7 +24,7 @@ function SignInExpiredDialog() {
         <Dialog open={!dismissed && !signedIn} onOpenChange={open => !open && setDismissed(true)}>
             <DialogContent>
                 <DialogHeader>
-                    <DialogTitle>Sign In Again to Keep Using Free Credits</DialogTitle>
+                    <DialogTitle>Sign In Again to Keep Using Free Trial Credits</DialogTitle>
                     <DialogDescription>The Solace ID sign-in for the free model has expired. Chats and agents on the free model stop until you sign in again.</DialogDescription>
                 </DialogHeader>
                 {waiting && <output className="mt-4 block text-sm text-(--secondary-text-wMain)">Finish signing in with Solace ID in your browser.</output>}

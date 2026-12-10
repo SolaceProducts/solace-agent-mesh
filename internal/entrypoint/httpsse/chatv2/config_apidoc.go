@@ -17,9 +17,12 @@ record, so it has no id.`,
 by itself mean a sign-in is required: a client starts a login only when it is true
 and loginUrl is not null. When it is false every request runs as one default user,
 so a client does not start a login.`},
-			"LoginURL": {Doc: `LoginURL is where a client sends the browser to start a login. It is null
-when no login is configured. The gateway fills in its own login route only when it
-runs the single sign-on login.`},
+			"LoginURL": {Doc: `LoginURL is where a client served from the gateway's own origin sends the
+browser to start a login; that login ends in a session cookie. It is null when no
+login is configured. The gateway fills in its own login route only when it runs the
+single sign-on login. A chat app on another origin does not use it: it starts an
+OAuth 2.0 login with PKCE at /api/v2/chat/oauth/authorize and calls the chat API
+with the Bearer token /api/v2/chat/oauth/token returns.`},
 			"IdentityServiceType": {Doc: `IdentityServiceType names the kind of identity service behind the login, such as
 "enterprise" for a single sign-on login or "noop" when sign-in is off.`},
 			"AppName": {Doc: `AppName is the product name to show on the sign-in screen.`},
@@ -66,7 +69,7 @@ func (ChatUser) APIDoc() apidoc.Doc {
 			"ID":         {Doc: `ID is the caller's user id. It is the id sessions and tasks are owned by.`},
 			"Type":       {Doc: `Type is always "user".`},
 			"Email":      {Doc: `Email is the caller's email address. It is null when the identity service holds none.`},
-			"AuthMethod": {Doc: `AuthMethod says how the caller signed in, such as "oidc". It is "development" when sign-in is off and every request runs as one default user.`},
+			"AuthMethod": {Doc: `AuthMethod says how the caller signed in, such as "oidc", or "chat_app" for a registered chat app calling with the token its OAuth login returned. It is "development" when sign-in is off and every request runs as one default user.`},
 			"Scopes":     {Doc: `Scopes are every scope the caller holds. A client matches a scope it needs against these: a scope of "*" matches everything; "_" as the second segment reads as "*"; a trailing "*" matches any longer scope with the same leading segments; and any segment may hold a "*" glob, as in agent:*:invoke. The list comes from the caller's roles, so it may be empty.`},
 			"Roles":      {Doc: `Roles are the roles the caller holds, which the scopes come from.`},
 		},
@@ -112,9 +115,12 @@ login. The gateway keeps one record, so it has no id.`,
 by itself mean a sign-in is required: a client starts a login only when it is true
 and loginUrl is not null. When it is false every request runs as one default user,
 so a client does not start a login.`},
-			"LoginURL": {Doc: `LoginURL is where a client sends the browser to start a login. It is null
-when no login is configured. The gateway fills in its own login route only when it
-runs the single sign-on login.`},
+			"LoginURL": {Doc: `LoginURL is where a client served from the gateway's own origin sends the
+browser to start a login; that login ends in a session cookie. It is null when no
+login is configured. The gateway fills in its own login route only when it runs the
+single sign-on login. A chat app on another origin does not use it: it starts an
+OAuth 2.0 login with PKCE at /api/v2/chat/oauth/authorize and calls the chat API
+with the Bearer token /api/v2/chat/oauth/token returns.`},
 			"IdentityServiceType": {Doc: `IdentityServiceType names the kind of identity service behind the login, such as
 "enterprise" for a single sign-on login or "noop" when sign-in is off.`},
 			"AppName": {Doc: `AppName is the product name to show.`},
@@ -130,6 +136,7 @@ nowhere to store the ratings, whatever the operator asked for.`},
 			"PersistenceEnabled": {Doc: `PersistenceEnabled is true when the gateway has a database. Without one, sessions, saved
 history and projects are not available.`},
 			"SchedulerEnabled":      {Doc: `SchedulerEnabled is true when scheduled tasks are available.`},
+			"VolumesAvailable":      {Doc: `VolumesAvailable is true when the volumes feature is on and the gateway has a volume store, so the /volumes routes are served. A client shows volumes as not set up when it is false.`},
 			"ActivationGateEnabled": {Doc: `ActivationGateEnabled is true when this installation must be activated before anyone can use the gateway.`},
 			"PeopleSearchAvailable": {Doc: `PeopleSearchAvailable is true when a search for other people could return
 anyone. It is false when no identity provider is configured to search, so

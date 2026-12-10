@@ -11,8 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,12 +28,14 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/backoff"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/config"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/features"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/idgen"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/llm"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/objectstore"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/observability"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/runtime"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/spend"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/strutil"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/volume"
 )
 
@@ -52,6 +56,10 @@ type Worker struct {
 	pendingSkillFetches    map[string]struct{}
 	packageFetchAllPending bool
 	skillFetchAllPending   bool
+	packageRemovals        map[string]struct{}
+	skillRemovals          map[string]struct{}
+	requestedPackages      map[string]struct{}
+	requestedSkills        map[string]struct{}
 
 	packageProcessor *PackageProcessor
 
@@ -69,6 +77,8 @@ type Worker struct {
 	subsMu               sync.Mutex
 	queue                broker.Queue
 	subscribedTools      map[string]struct{}
+	announcedTools       map[string]struct{}
+	goneReleased         map[string]struct{}
 	initRequestSubActive bool
 	wg                   sync.WaitGroup
 
@@ -85,8 +95,9 @@ type Worker struct {
 
 	stopped atomic.Bool
 
-	dispatchStarted atomic.Bool
-	dispatchExited  atomic.Bool
+	dispatchStarted   atomic.Bool
+	downloadsCaughtUp atomic.Bool
+	dispatchExited    atomic.Bool
 
 	leavingCalls atomic.Bool
 
@@ -106,6 +117,9 @@ type Worker struct {
 	embedResolveCheck EmbedResolveCheckFunc
 
 	reconcileTrigger chan reconcileReason
+	loadRetryTimer   *time.Timer
+
+	platform platformState
 
 	instanceID string
 }
@@ -116,12 +130,18 @@ func NewWorker(svc runtime.Services, cfg WorkerConfig) *Worker {
 		svc:                   svc,
 		logger:                svc.Logger().With("logger_name", "str-worker", "workerID", cfg.WorkerID),
 		subscribedTools:       make(map[string]struct{}),
+		announcedTools:        make(map[string]struct{}),
+		goneReleased:          make(map[string]struct{}),
 		unboundTools:          make(map[string]struct{}),
 		classes:               newClassPolicy(cfg),
 		releasedTools:         make(map[string]struct{}),
 		manifestReloadTrigger: make(chan struct{}, 1),
 		pendingPackageFetches: make(map[string]struct{}),
 		pendingSkillFetches:   make(map[string]struct{}),
+		packageRemovals:       make(map[string]struct{}),
+		skillRemovals:         make(map[string]struct{}),
+		requestedPackages:     make(map[string]struct{}),
+		requestedSkills:       make(map[string]struct{}),
 		reconcileTrigger:      make(chan reconcileReason, 1),
 		spend:                 spend.NewLazyPublisher(svc, cfg.Namespace),
 		missingSpend:          spend.NewWarnLimiter(missingSpendWarnInterval, time.Now),
@@ -251,10 +271,13 @@ func (w *Worker) followModelChanges() {
 }
 
 func (w *Worker) Init(ctx context.Context, _ config.Config) error {
+	sandboxCfg := w.cfg.Sandbox
+	reg := w.svc.FeatureRegistry()
+	sandboxCfg.volumeAdmission = reg != nil && reg.IsEnabled(features.KeyVolumes)
 	w.followModelChanges()
 
 	w.metrics = newSTRMetrics(w.svc.Metrics())
-	w.runner = NewSandboxRunner(w.cfg.Sandbox, w.logger, w.metrics)
+	w.runner = NewSandboxRunner(sandboxCfg, w.logger, w.metrics)
 	if w.runner.isolatedErr != nil {
 		return fmt.Errorf("sandbox: %w", w.runner.isolatedErr)
 	}
@@ -266,12 +289,18 @@ func (w *Worker) Init(ctx context.Context, _ config.Config) error {
 
 	w.runner.resolveFreshProcSupport(ctx, nil)
 
+	w.runner.volumesOff = !volumesFeatureEnabled()
 	if w.cfg.VolumeService != nil {
 		w.runner.volumeSvc = w.cfg.VolumeService
+	}
+	w.runner.objectVolumes = w.cfg.ObjectVolumes
+	if w.runner.objectVolumes.lacksRequiredCallIsolation(w.runner.cfg.Mode, w.runner.freshProc) {
+		w.logger.Warn("object-store volumes are unavailable without per-call isolation", "mode", w.runner.cfg.Mode, "freshProc", w.runner.freshProc)
 	}
 
 	w.runner.llmCall = w.newToolLLMCallback(w.svc.LLM(""))
 	w.runner.llmChat = w.newToolChatCallback(w.svc.LLM(""))
+	w.runner.speech = w.synthesizeForTool
 	w.runner.chatModelChoice = w.cfg.ToolChatModel
 	w.runner.toolModelAlias, _ = w.toolModelAlias()
 
@@ -301,6 +330,7 @@ func (w *Worker) Init(ctx context.Context, _ config.Config) error {
 	w.manifest.SetRunner(w.runner)
 	w.manifest.SetClassPolicy(w.classes)
 	w.manifest.SetBuiltinRoots(w.builtinRoots())
+	w.manifest.SetPackagesDir(w.cfg.ToolsetsDir)
 	if err := w.manifest.Load(ctx); err != nil {
 		return fmt.Errorf("load manifest: %w", err)
 	}
@@ -342,6 +372,9 @@ func (w *Worker) Init(ctx context.Context, _ config.Config) error {
 func (w *Worker) initPackageProcessor(ctx context.Context, dir string, logUploadWatch bool) string {
 	w.packageProcessor = NewPackageProcessor(dir, w.logger)
 	w.packageProcessor.SetDiscoveryFailedHook(w.publishFailedDiscovery)
+	w.packageProcessor.SetLoadFailedHook(w.publishToolsetLoadFailed)
+	w.packageProcessor.SetFetchPending(w.packageFetchPending)
+	w.packageProcessor.SetListing(w.toolsetListing)
 	w.packageProcessor.SetRunner(w.runner)
 	w.packageProcessor.SetClassPolicy(w.classes)
 	if _, _, err := w.packageProcessor.ProcessAll(ctx); err != nil {
@@ -385,6 +418,10 @@ func (w *Worker) ensureSkillProcessor() {
 		return
 	}
 	w.skillProcessor = NewSkillProcessor(w.cfg.SkillsDir, w.logger)
+	w.skillProcessor.SetLoadable(w.skillLoadable)
+	w.skillProcessor.SetLoadFailedHook(w.publishSkillLoadFailed)
+	w.skillProcessor.SetListedVersion(w.skillListedVersion)
+	w.skillProcessor.SetFetchPending(w.skillFetchPending)
 	if _, err := w.skillProcessor.ProcessAll(); err != nil {
 		w.logger.Warn("initial skill ZIP extraction failed", "error", err)
 	}
@@ -396,6 +433,7 @@ func (w *Worker) Start(ctx context.Context) error {
 	if err := w.syncSubscriptions(); err != nil {
 		return fmt.Errorf("initial subscription sync: %w", err)
 	}
+	w.releaseRetiredBuiltinTools()
 
 	cancelQueue, err := w.svc.Broker().CreateDirectSubscription()
 	if err != nil {
@@ -436,6 +474,9 @@ func (w *Worker) Start(ctx context.Context) error {
 	})
 	w.wg.Go(func() {
 		w.runner.runMemoryGuard(invokeCtx)
+	})
+	w.wg.Go(func() {
+		w.runner.runDiskGuard(invokeCtx)
 	})
 	w.wg.Go(func() {
 		w.runner.runWorkDirCleanup(runCtx)
@@ -487,6 +528,11 @@ func (w *Worker) Start(ctx context.Context) error {
 		w.mirrorRetryLoop(runCtx)
 	})
 
+	w.wg.Go(func() {
+		w.platformStateAskLoop(runCtx)
+	})
+
+	w.waitForPlatformState(runCtx)
 	w.runReconcile(runCtx, reconcileReasonBoot)
 
 	w.subsMu.Lock()
@@ -629,9 +675,68 @@ func (w *Worker) pendingFetchCounts() (pkgs, skills int, fetchAll bool) {
 	return len(w.pendingPackageFetches), len(w.pendingSkillFetches), w.packageFetchAllPending || w.skillFetchAllPending
 }
 
+func (w *Worker) bootFetchPending() bool {
+	w.pendingMu.Lock()
+	defer w.pendingMu.Unlock()
+	return w.packageFetchAllPending || w.skillFetchAllPending
+}
+
 func (w *Worker) fetchesPending() bool {
 	pkgs, skills, fetchAll := w.pendingFetchCounts()
 	return pkgs > 0 || skills > 0 || fetchAll
+}
+
+func (w *Worker) queuePackageRemoval(name string) {
+	w.pendingMu.Lock()
+	defer w.pendingMu.Unlock()
+	w.packageRemovals[name] = struct{}{}
+}
+
+func (w *Worker) queueSkillRemoval(name string) {
+	w.pendingMu.Lock()
+	defer w.pendingMu.Unlock()
+	w.skillRemovals[name] = struct{}{}
+}
+
+func (w *Worker) requestFetch(name string, isSkill bool) {
+	store := w.packageStore
+	if isSkill {
+		store = w.skillStore
+	}
+	if objectstore.IsNoop(store) {
+		return
+	}
+	w.pendingMu.Lock()
+	defer w.pendingMu.Unlock()
+	if isSkill {
+		w.requestedSkills[name] = struct{}{}
+		return
+	}
+	w.requestedPackages[name] = struct{}{}
+}
+
+func (w *Worker) takeRequestedFetches(fromSkills bool) []string {
+	w.pendingMu.Lock()
+	defer w.pendingMu.Unlock()
+	queued := w.requestedPackages
+	if fromSkills {
+		queued = w.requestedSkills
+	}
+	names := slices.Collect(maps.Keys(queued))
+	clear(queued)
+	return names
+}
+
+func (w *Worker) takeRemovals(fromSkills bool) []string {
+	w.pendingMu.Lock()
+	defer w.pendingMu.Unlock()
+	queued := w.packageRemovals
+	if fromSkills {
+		queued = w.skillRemovals
+	}
+	names := slices.Collect(maps.Keys(queued))
+	clear(queued)
+	return names
 }
 
 func (w *Worker) mirrorRetryLoop(ctx context.Context) {
@@ -643,54 +748,18 @@ func (w *Worker) mirrorRetryLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if _, _, fetchAll := w.pendingFetchCounts(); fetchAll {
+			if w.fetchesPending() {
 				w.signalReconcile(reconcileReasonPush)
-			}
-			pkgs, skills := w.pendingFetchSnapshot()
-			if len(pkgs) == 0 && len(skills) == 0 {
-				continue
-			}
-
-			w.logger.Debug("retrying failed mirror fetches",
-				"pendingPackages", len(pkgs), "pendingSkills", len(skills))
-
-			recoveredPkgs := 0
-			for _, name := range pkgs {
-				if err := w.packageStore.Fetch(ctx, name); err != nil {
-					w.logger.Warn("mirror retry fetch failed; will retry next tick",
-						"pkg", name, "error", err)
-					continue
-				}
-				w.clearPackageFetchPending(name)
-				w.logger.Debug("mirror retry fetch succeeded", "pkg", name)
-				recoveredPkgs++
-				w.signalReconcile(reconcileReasonPush)
-			}
-			if recoveredPkgs > 0 {
-				w.logger.Info("mirror retry fetches recovered", "recoveredPackages", recoveredPkgs)
-			}
-
-			recoveredSkills := 0
-			for _, name := range skills {
-				if err := w.skillStore.Fetch(ctx, name); err != nil {
-					w.logger.Warn("skill mirror retry fetch failed; will retry next tick",
-						"skill", name, "error", err)
-					continue
-				}
-				w.clearSkillFetchPending(name)
-				w.logger.Debug("skill mirror retry fetch succeeded", "skill", name)
-				recoveredSkills++
-				w.signalReconcile(reconcileReasonPush)
-			}
-			if recoveredSkills > 0 {
-				w.logger.Info("skill mirror retry fetches recovered", "recoveredSkills", recoveredSkills)
 			}
 		}
 	}
 }
 
 func (w *Worker) publishToolInits(ctx context.Context) {
-	pkgToolNames := groupPackageToolNames(w.manifest.SnapshotEntries())
+	if probe := w.cfg.ObjectVolumes.Probe; probe != nil {
+		probe.Check(ctx)
+	}
+	pkgToolNames := w.groupPackageToolNames(w.manifest.SnapshotEntries())
 	entries := w.manifest.Entries()
 	for _, entry := range entries {
 		w.publishOneToolInit(ctx, entry, pkgToolNames)
@@ -719,17 +788,48 @@ func (w *Worker) publishOneToolInit(ctx context.Context, entry *ManifestEntry, p
 	entrySnapshot := w.manifest.SnapshotEntry(entry)
 	entry = &entrySnapshot
 	if unservable, reason := w.manifest.UnservableState(live); unservable {
-		w.reportUnservable(entry.ToolName, reason, entry.isOurs())
+		w.reportUnservable(entry, reason)
 		return
 	}
 	w.unservableReported.Delete(entry.ToolName)
 	if w.invokeBindPending(entry.ToolName) {
 		return
 	}
-	if entry.Parameters == nil && entry.Instructions == "" {
+	if !w.toolHasAnnouncement(entry) {
 		return
 	}
 
+	topic := remotetool.InitTopic(w.cfg.Namespace, entry.ToolName)
+	if w.publishNotification(ctx, topic, remotetool.MethodInit, w.toolInitParams(entry, pkgToolNames), "init", "tool", entry.ToolName) {
+		w.logger.Debug("published tool init", "tool", entry.ToolName, "topic", topic)
+	}
+}
+
+func (w *Worker) toolHasAnnouncement(entry *ManifestEntry) bool {
+	return w.cfg.ObjectVolumes.configured() || entry.Parameters != nil || entry.Instructions != "" || len(entry.VolumeParams) > 0
+}
+
+func (w *Worker) announceBeforeSubscribing(toolName string, pkgToolNames map[string][]string) error {
+	live := w.manifest.GetTool(toolName)
+	if live == nil {
+		return nil
+	}
+	entry := w.manifest.SnapshotEntry(live)
+	if !w.toolHasAnnouncement(&entry) {
+		return nil
+	}
+	payload, err := json.Marshal(a2a.NewRequest("", remotetool.MethodInit, w.toolInitParams(&entry, pkgToolNames)))
+	if err != nil {
+		return fmt.Errorf("marshal init of %q: %w", toolName, err)
+	}
+	topic := remotetool.InitTopic(w.cfg.Namespace, toolName)
+	if err := w.svc.Broker().PublishGuaranteed(context.Background(), topic, &broker.Message{Payload: payload}); err != nil {
+		return fmt.Errorf("announce %q: %w", toolName, err)
+	}
+	return nil
+}
+
+func (w *Worker) toolInitParams(entry *ManifestEntry, pkgToolNames map[string][]string) remotetool.InitParams {
 	initParams := remotetool.InitParams{
 		ToolName:             entry.ToolName,
 		Description:          entry.Description,
@@ -741,17 +841,44 @@ func (w *Worker) publishOneToolInit(ctx context.Context, entry *ManifestEntry, p
 		RuntimeOS:            runtimeGOOS(),
 		RuntimeArch:          runtimeGOARCH(),
 		RuntimePythonVersion: strPythonVersion(),
-		PackageToolNames:     packageToolNamesFor(entry.ToolName, pkgToolNames),
+		PackageToolNames:     w.packageToolNamesFor(entry.ToolName, pkgToolNames),
 		VolumeParams:         volumeParamsToWire(entry.VolumeParams),
 		TimeoutSeconds:       advertisedExecTimeout(w.cfg.Sandbox, entry),
 		Effect:               entry.Effect,
 		InstanceID:           w.instanceID,
+		VolumeSync:           w.volumeSync(entry),
 	}
 	initParams.ArtifactParams = convertArtifactParams(entry.ArtifactParams)
+	owner := w.loadedOwnerVersion(entry)
+	initParams.Kind, initParams.Bundle, initParams.ContentHash, initParams.PackageComplete = owner.kind, owner.bundle, owner.contentHash, owner.complete
+	return initParams
+}
 
-	topic := remotetool.InitTopic(w.cfg.Namespace, entry.ToolName)
-	if w.publishNotification(ctx, topic, remotetool.MethodInit, initParams, "init", "tool", entry.ToolName) {
-		w.logger.Debug("published tool init", "tool", entry.ToolName, "topic", topic)
+type toolOwnerVersion struct {
+	kind        string
+	bundle      string
+	contentHash string
+	complete    bool
+}
+
+func (w *Worker) loadedOwnerVersion(entry *ManifestEntry) toolOwnerVersion {
+	if entry.ownerSkill != "" {
+		return toolOwnerVersion{
+			kind:        remotetool.BundleKindSkill,
+			bundle:      entry.ownerSkill,
+			contentHash: w.loadedSkillHash(entry.ownerSkill),
+			complete:    w.skillToolsComplete(entry.ownerSkill),
+		}
+	}
+	pkgName := w.loadedToolsetOf(entry.ToolName)
+	if pkgName == "" {
+		return toolOwnerVersion{}
+	}
+	return toolOwnerVersion{
+		kind:        remotetool.BundleKindToolset,
+		bundle:      pkgName,
+		contentHash: w.packageProcessor.loadedArchiveHash(pkgName),
+		complete:    w.packageProcessor.loadedComplete(pkgName),
 	}
 }
 
@@ -769,19 +896,52 @@ func (w *Worker) builtinRoots() []string {
 	return roots
 }
 
-func (w *Worker) reportUnservable(toolName, reason string, ours bool) {
+func (w *Worker) reportUnservable(entry *ManifestEntry, reason string) {
+	toolName := entry.ToolName
 	if prev, seen := w.unservableReported.Load(toolName); seen && prev == reason {
 		return
 	}
 	w.unservableReported.Store(toolName, reason)
-	if ours {
+	if entry.logsInFull() {
 		w.logger.Warn("tool cannot be served; reporting failed discovery",
 			"tool", toolName, "reason", reason)
 	} else {
 		w.logger.Warn("tool cannot be served; reporting failed discovery",
 			"tool", toolName, "reasonLen", len(reason))
 	}
-	w.publishFailedDiscoveryForTool(toolName, reason)
+	kind, bundle := w.toolOwner(entry)
+	w.publishFailedDiscoveryForTool(toolName, kind, bundle, reason)
+}
+
+func (w *Worker) toolOwner(entry *ManifestEntry) (kind, bundle string) {
+	if entry.ownerSkill != "" {
+		return remotetool.BundleKindSkill, entry.ownerSkill
+	}
+	if pkgName := w.loadedToolsetOf(entry.ToolName); pkgName != "" {
+		return remotetool.BundleKindToolset, pkgName
+	}
+	return "", ""
+}
+
+func (w *Worker) loadedToolsetOf(toolName string) string {
+	if w.packageProcessor == nil {
+		return ""
+	}
+	if owner, exact := w.packageProcessor.toolPackage(toolName); exact {
+		return owner
+	}
+	return ""
+}
+
+func (w *Worker) toolsetOf(toolName string) string {
+	owner := ""
+	if w.packageProcessor != nil {
+		var exact bool
+		if owner, exact = w.packageProcessor.toolPackage(toolName); exact {
+			return owner
+		}
+	}
+	return longerOwner(owner, w.platform.listedOwner(toolName, false), toolName)
 }
 
 func (w *Worker) Stop(ctx context.Context) error {
@@ -843,6 +1003,21 @@ func (w *Worker) Health() error {
 		return fmt.Errorf("mirror fetch pending: %d package(s), %d skill(s), boot fetch incomplete %t: %w",
 			pkgs, skills, fetchAll, runtime.ErrDegraded)
 	}
+	if err := w.runner.diskGuard.lowDiskErr(); err != nil {
+		return fmt.Errorf("%w: %w", err, runtime.ErrDegraded)
+	}
+	volumes := w.cfg.ObjectVolumes
+	reason := volumes.Unavailable
+	if volumes.Probe != nil {
+		volumes.Probe.recheckInBackground()
+		reason = volumes.Probe.unavailable()
+	}
+	if w.runner != nil && w.runner.objectVolumes.lacksRequiredCallIsolation(w.runner.cfg.Mode, w.runner.freshProc) {
+		reason = joinVolumeReasons(volumeIsolationReason, reason)
+	}
+	if reason != "" && !volumes.Disabled {
+		return fmt.Errorf("volume store unavailable: %s: %w", reason, runtime.ErrDegraded)
+	}
 	return nil
 }
 
@@ -850,7 +1025,10 @@ func (w *Worker) ReadinessOpen() bool {
 	if !w.dispatchStarted.Load() || w.dispatchExited.Load() {
 		return false
 	}
-	return broker.Bound(w.svc.Broker(), w.queue) && !w.fetchesPending()
+	if w.bootFetchPending() || (!w.downloadsCaughtUp.Load() && w.fetchesPending()) {
+		return false
+	}
+	return broker.Bound(w.svc.Broker(), w.queue)
 }
 
 func (w *Worker) dispatchLoop(ctx, invokeCtx context.Context) {
@@ -885,6 +1063,13 @@ func (w *Worker) dispatchLoop(ctx, invokeCtx context.Context) {
 			continue
 		}
 
+		if remotetool.HoppedOnAnotherQueue(msg.UserProperties, w.queue.Name()) {
+			w.logger.Debug("call passed on by an STR of another queue; dropping this copy",
+				"traceID", remotetool.DecodeUserProperties(msg.UserProperties).TraceID, "topic", msg.Topic)
+			msg.Ack()
+			continue
+		}
+
 		if isInitRequestTopic(msg.Topic) {
 			w.wg.Go(func() {
 				w.handleInitRequest(ctx, msg)
@@ -908,13 +1093,19 @@ func (w *Worker) dispatchLoop(ctx, invokeCtx context.Context) {
 			msg.Ack()
 			continue
 		}
+		var afterAuth func()
+		if entry == nil {
+			entry, afterAuth = w.connectorEntryFromCall(toolName, msg.Payload)
+		}
 		if entry == nil {
 			callLog := w.logger.With("traceID", remotetool.DecodeUserProperties(msg.UserProperties).TraceID, "tool", toolName)
-			callLog.Warn("tool not in manifest; returning error, leaving subscription intact", "topic", msg.Topic)
-			w.answerCall(msg, callLog, func() error {
-				return w.publishError(msg, remotetool.ErrToolNotFound,
-					fmt.Sprintf("tool %q is not currently available on this worker", toolName))
-			})
+			if w.noSTRWillServe(toolName) {
+				callLog.Debug("the platform names the tool gone or its bundle failed; answering instead of passing the call on")
+				w.answerCallNoSTRServes(msg, callLog, toolName)
+				continue
+			}
+			callLog.Debug("tool not in manifest; passing the call on, leaving subscription intact", "topic", msg.Topic)
+			w.hopCall(ctx, msg, callLog, func() { w.answerCallNoSTRServes(msg, callLog, toolName) })
 			continue
 		}
 
@@ -928,18 +1119,20 @@ func (w *Worker) dispatchLoop(ctx, invokeCtx context.Context) {
 
 		if unservable, reason := w.manifest.UnservableState(entry); unservable {
 			callLog := w.logger.With("traceID", remotetool.DecodeUserProperties(msg.UserProperties).TraceID, "tool", toolName)
-			callLog.Warn("invoke for unservable tool; returning error", "reason", reason)
-			w.answerCall(msg, callLog, func() error {
-				return w.publishError(msg, remotetool.ErrToolNotFound,
-					fmt.Sprintf("tool %q is not currently available on this worker", toolName))
-			})
+			if w.noSTRWillServe(toolName) {
+				callLog.Debug("the platform names the tool gone or its bundle failed; answering instead of passing the call on")
+				w.answerCallNoSTRServes(msg, callLog, toolName)
+				continue
+			}
+			callLog.Debug("invoke for unservable tool; passing the call on", unservableReasonAttrs(entry.logsInFull(), "reason", reason)...)
+			w.hopCall(ctx, msg, callLog, func() { w.answerCallNoSTRServes(msg, callLog, toolName) })
 			continue
 		}
 
 		w.inFlight.Add(1)
 		w.wg.Go(func() {
 			defer w.inFlight.Add(-1)
-			w.handleInvocation(invokeCtx, msg, entry)
+			w.handleInvocationThen(invokeCtx, msg, entry, afterAuth)
 		})
 	}
 }
@@ -969,6 +1162,10 @@ func durationMillis(d time.Duration) float64 {
 }
 
 func (w *Worker) handleInvocation(ctx context.Context, msg *broker.Message, entry *ManifestEntry) {
+	w.handleInvocationThen(ctx, msg, entry, nil)
+}
+
+func (w *Worker) handleInvocationThen(ctx context.Context, msg *broker.Message, entry *ManifestEntry, afterAuth func()) {
 	var req struct {
 		JSONRPC string          `json:"jsonrpc"`
 		ID      string          `json:"id"`
@@ -1003,18 +1200,25 @@ func (w *Worker) handleInvocation(ctx context.Context, msg *broker.Message, entr
 		"agentName", up.ClientID,
 	)
 
+	spanCtx, invSpan := w.startInvokeSpan(ctx, msg, entry, &params)
+	defer invSpan.end()
+	reject := func(code remotetool.ErrorCode, message string) {
+		invSpan.fail(code, message)
+		w.rejectCall(msg, log, req.ID, code, message)
+	}
+
 	var err error
 	var identity *auth.Identity
 	if up.AuthToken == "" {
 		if _, allowsEmpty := w.svc.Authenticator().(auth.EmptyTokenAuthenticator); !allowsEmpty {
+			log.Warn("tool call rejected: no auth token", "userFP", strutil.PIIFingerprint(up.UserID))
 			w.svc.AuditLogger().LogAuth(ctx, auth.AuthEvent{
 				UserID:  up.UserID,
 				TaskID:  params.TaskID,
 				Success: false,
 				Reason:  "missing auth token",
 			})
-			w.rejectCall(msg, log, req.ID, remotetool.ErrAuthenticationFailed,
-				"authentication failed: missing auth token")
+			reject(remotetool.ErrAuthenticationFailed, "authentication failed: missing auth token")
 			return
 		}
 	}
@@ -1025,11 +1229,11 @@ func (w *Worker) handleInvocation(ctx context.Context, msg *broker.Message, entr
 			identity, err = w.svc.Authenticator().Authenticate(ctx, up.AuthToken, params.TaskID)
 		}
 		if err != nil {
+			log.Warn("tool call authentication failed", "userFP", strutil.PIIFingerprint(up.UserID), "error", err)
 			w.svc.AuditLogger().LogAuth(ctx, auth.AuthEvent{
 				UserID: up.UserID, TaskID: params.TaskID, Success: false, Reason: err.Error(),
 			})
-			w.rejectCall(msg, log, req.ID, remotetool.ErrAuthenticationFailed,
-				fmt.Sprintf("authentication failed: %v", err))
+			reject(remotetool.ErrAuthenticationFailed, fmt.Sprintf("authentication failed: %v", err))
 			return
 		}
 		if identity != nil {
@@ -1052,13 +1256,25 @@ func (w *Worker) handleInvocation(ctx context.Context, msg *broker.Message, entr
 
 	w.resolveForwardedUserConfig(&params, up, identity)
 	pinSpendUser(params.Spend, identity, up.UserID)
-
+	params.Redelivered = msg.Redelivered
 	if identity != nil {
+		params.VerifiedUserID = identity.UserID
+		if len(params.VolumeBindings) > 0 {
+			if identity.UserID == "" || !artifact.SameOwner(params.UserID, identity.UserID) {
+				log.Warn("volume invocation user does not match the authenticated subject")
+				reject(remotetool.ErrAuthenticationFailed, "a volume-bound invocation must name the authenticated user")
+				return
+			}
+			params.UserID = identity.UserID
+		}
+
 		if authzErr := w.svc.ToolAuthorizer().AuthorizeTool(ctx, identity, entry.ToolName, nil); authzErr != nil {
-			w.rejectCall(msg, log, req.ID, remotetool.ErrAuthenticationFailed,
-				fmt.Sprintf("tool access denied: %v", authzErr))
+			reject(remotetool.ErrAuthenticationFailed, fmt.Sprintf("tool access denied: %v", authzErr))
 			return
 		}
+	}
+	if afterAuth != nil {
+		afterAuth()
 	}
 
 	statusCb := func(text string) {
@@ -1070,7 +1286,7 @@ func (w *Worker) handleInvocation(ctx context.Context, msg *broker.Message, entr
 		artifactSvc = w.svc.Artifacts()
 	}
 
-	invokeCtx, cancelInvoke := context.WithCancel(ctx)
+	invokeCtx, cancelInvoke := context.WithCancel(spanCtx)
 	w.registerInvocationCancel(req.ID, cancelInvoke)
 	defer w.unregisterInvocationCancel(req.ID)
 
@@ -1100,7 +1316,9 @@ func (w *Worker) handleInvocation(ctx context.Context, msg *broker.Message, entr
 		w.logger.Warn("network_bindings present but NOT enforceable on this dispatch arm (no sandbox/egress proxy); the bound egress allowlist is advisory for this tool",
 			"tool", entry.ToolName, "taskID", params.TaskID, "arm", arm, "bindings", len(params.NetworkBindings))
 	}
-	if entry.inProcess != nil {
+	if unsyncable := w.refuseUnsyncableVolumeCall(&params, entry); unsyncable != nil {
+		invokeErr = unsyncable
+	} else if entry.inProcess != nil {
 		result, invokeErr = w.executeInProcessTool(invokeCtx, &params, entry, artifactSvc, statusCb)
 	} else if entry.IsBuiltin {
 		result, invokeErr = w.executeBuiltinSkillTool(invokeCtx, &params, artifactSvc)
@@ -1114,16 +1332,25 @@ func (w *Worker) handleInvocation(ctx context.Context, msg *broker.Message, entr
 
 	if w.leavingCalls.Load() {
 		dispatchStatus = "cancelled"
+		invSpan.setOutcome(outcomeLeftForRedelivery)
 		log.Debug("tool call left for redelivery at stop", "duration_ms", durationMs)
 		return
 	}
 
+	if invokeErr != nil && invokeErr.NotLoadedHere {
+		dispatchStatus = "hopped"
+		invSpan.setOutcome(outcomeHopped)
+		w.hopCall(ctx, msg, log, func() {
+			w.rejectCall(msg, log, req.ID, remotetool.ErrToolNotAvailable, invokeErr.Message)
+		})
+		return
+	}
+
+	canceled := invokeCtx.Err() == context.Canceled
+
 	if identity != nil {
 		userID := identity.UserID
-		errMsg := ""
-		if invokeErr != nil {
-			errMsg = string(invokeErr.Code)
-		}
+		errMsg := auditErrorCode(invokeErr, canceled)
 		w.svc.AuditLogger().LogToolExecution(ctx, auth.ToolExecutionEvent{
 			UserID:       userID,
 			CredentialID: identity.CredentialID,
@@ -1142,21 +1369,24 @@ func (w *Worker) handleInvocation(ctx context.Context, msg *broker.Message, entr
 
 	if invokeErr != nil {
 		failAttrs := []any{"code", invokeErr.Code, "messageLen", len(invokeErr.Message), "duration_ms", durationMs, "toolCategory", entry.toolCategory()}
-		if entry.isOurs() && invokeErr.Site != "" {
+		if entry.logsInFull() && invokeErr.Site != "" {
 			failAttrs = append(failAttrs, "errorSite", invokeErr.Site)
 		}
-		log.Info("tool execution failed", failAttrs...)
-		if invokeCtx.Err() == context.Canceled {
+		log.Log(ctx, callFailureLevel(entry, invokeErr.Code, canceled), "tool execution failed", failAttrs...)
+		if canceled {
 			dispatchStatus = "cancelled"
+			invSpan.setOutcome(outcomeCanceled)
 			w.metrics.recordCancellation(entry.ToolName)
 		} else {
 			dispatchStatus = "error"
+			invSpan.fail(invokeErr.Code, invokeErr.Message)
 			w.metrics.recordError(entry.ToolName, string(invokeErr.Code))
 		}
 		w.answerCall(msg, log, func() error { return w.publishInvokeError(msg, req.ID, invokeErr) })
 		return
 	}
 	log.Debug("tool execution succeeded", "duration_ms", durationMs)
+	invSpan.setOutcome(outcomeOK)
 	publishCtx := context.WithoutCancel(ctx)
 	w.answerCall(msg, log, func() error { return w.publishResult(publishCtx, msg, up, req.ID, result, log) })
 }
@@ -1225,31 +1455,23 @@ func convertArtifactParams(in map[string]discoveredArtifactParam) map[string]rem
 	return out
 }
 
-func splitPackageToolName(toolName string) (packageName, bare string) {
-	idx := strings.Index(toolName, PackageToolSep)
-	if idx < 0 {
-		return "", toolName
-	}
-	return toolName[:idx], toolName[idx+len(PackageToolSep):]
-}
-
-func groupPackageToolNames(entries []ManifestEntry) map[string][]string {
+func (w *Worker) groupPackageToolNames(entries []ManifestEntry) map[string][]string {
 	out := make(map[string][]string)
 	for _, entry := range entries {
-		if entry.Delegated || (entry.Parameters == nil && entry.Instructions == "") {
+		if entry.Delegated || !w.toolHasAnnouncement(&entry) {
 			continue
 		}
-		pkgName, bare := splitPackageToolName(entry.ToolName)
+		pkgName := w.loadedToolsetOf(entry.ToolName)
 		if pkgName == "" {
 			continue
 		}
-		out[pkgName] = append(out[pkgName], bare)
+		out[pkgName] = append(out[pkgName], strings.TrimPrefix(entry.ToolName, pkgName+PackageToolSep))
 	}
 	return out
 }
 
-func packageToolNamesFor(toolName string, pkgToolNames map[string][]string) []string {
-	pkgName, _ := splitPackageToolName(toolName)
+func (w *Worker) packageToolNamesFor(toolName string, pkgToolNames map[string][]string) []string {
+	pkgName := w.loadedToolsetOf(toolName)
 	if pkgName == "" {
 		return nil
 	}
@@ -1339,7 +1561,7 @@ func (w *Worker) publishStatus(statusTo, taskID, text, traceID string) {
 }
 
 func (w *Worker) publishToolInitsForNames(ctx context.Context, names map[string]struct{}) {
-	pkgToolNames := groupPackageToolNames(w.manifest.SnapshotEntries())
+	pkgToolNames := w.groupPackageToolNames(w.manifest.SnapshotEntries())
 	for name := range names {
 		entry := w.manifest.GetTool(name)
 		if entry == nil {
@@ -1389,12 +1611,6 @@ func (w *Worker) applyManifestDiff(ctx context.Context, diff *ManifestDiff) {
 	if len(changed) > 0 {
 		w.publishToolInitsForNames(ctx, changed)
 	}
-	for name := range diff.Removed {
-		if _, elsewhere := diff.RemovedDelegated[name]; elsewhere {
-			continue
-		}
-		w.publishToolRemoved(ctx, name)
-	}
 }
 
 func (w *Worker) setupToolDirs(ctx context.Context, names map[string]struct{}) {
@@ -1403,8 +1619,8 @@ func (w *Worker) setupToolDirs(ctx context.Context, names map[string]struct{}) {
 		if entry == nil || entry.ToolDir == "" || entry.Delegated {
 			continue
 		}
-		if err := SetupToolDirWithOptions(ctx, w.runner, entry.ToolDir, entry.isOurs(), w.logger); err != nil {
-			w.logger.Warn("tool setup failed", append(failureLogAttrs(entry.isOurs(), err), "tool", name)...)
+		if err := setupToolDirLeavingPackageZips(ctx, w.runner, entry.ToolDir, w.cfg.ToolsetsDir, entry.logsInFull(), w.logger); err != nil {
+			w.logger.Warn("tool setup failed", append(failureLogAttrs(entry.logsInFull(), err), "tool", name)...)
 		}
 	}
 }
@@ -1445,7 +1661,7 @@ func (w *Worker) refreshSchemasOnce(ctx context.Context, now time.Time, lastRefr
 		refresh, err := w.manifest.RefreshToolSchema(name)
 		if err != nil {
 			w.logger.Warn("schema refresh failed",
-				append(failureLogAttrs(w.manifest.GetTool(name).isOurs(), err), "tool", name)...)
+				append(failureLogAttrs(w.manifest.GetTool(name).logsInFull(), err), "tool", name)...)
 			if refresh.Changed {
 				changed[name] = struct{}{}
 			}
@@ -1575,6 +1791,9 @@ func (w *Worker) publishFailedDiscovery(pkgName, binaryName, errMsg string) {
 		RuntimeOS:            runtimeGOOS(),
 		RuntimeArch:          runtimeGOARCH(),
 		RuntimePythonVersion: strPythonVersion(),
+		Kind:                 remotetool.BundleKindToolset,
+		Bundle:               pkgName,
+		ToolLevel:            true,
 	}
 	topic := remotetool.FailedDiscoveryTopic(w.cfg.Namespace, toolName)
 	if w.publishNotification(context.Background(), topic, remotetool.MethodFailedDiscovery, params, "failed-discovery", "tool", toolName) {
@@ -1582,7 +1801,62 @@ func (w *Worker) publishFailedDiscovery(pkgName, binaryName, errMsg string) {
 	}
 }
 
-func (w *Worker) publishFailedDiscoveryForTool(toolName, errMsg string) {
+func (w *Worker) publishLoadFailed(kind, name string, version bundleVersion, reason string) {
+	if w.svc == nil {
+		return
+	}
+	toolName := name + PackageToolSep + packageLevelFailureKey
+	params := remotetool.FailedDiscoveryParams{
+		ToolName:             toolName,
+		ErrorMessage:         reason,
+		ErrorCode:            string(remotetool.ErrSchemaFailed),
+		RuntimeOS:            runtimeGOOS(),
+		RuntimeArch:          runtimeGOARCH(),
+		RuntimePythonVersion: strPythonVersion(),
+		Kind:                 kind,
+		Bundle:               name,
+		ContentHash:          version.contentHash,
+		UploadNumber:         version.uploadNumber,
+	}
+	topic := remotetool.FailedDiscoveryTopic(w.cfg.Namespace, toolName)
+	if w.publishNotification(context.Background(), topic, remotetool.MethodFailedDiscovery, params, "failed-load", kind, name) {
+		w.logger.Debug("published failed load", "kind", kind, "name", name, "uploadNumber", version.uploadNumber)
+	}
+}
+
+func (w *Worker) publishToolsetLoadFailed(name string, version bundleVersion, reason string) {
+	w.publishLoadFailed(remotetool.BundleKindToolset, name, version, reason)
+}
+
+func (w *Worker) publishSkillLoadFailed(name string, version bundleVersion, reason string) {
+	w.publishLoadFailed(remotetool.BundleKindSkill, name, version, reason)
+}
+
+func (w *Worker) packageFetchPending(name string) bool {
+	w.pendingMu.Lock()
+	_, pending := w.pendingPackageFetches[name]
+	pending = pending || w.packageFetchAllPending
+	w.pendingMu.Unlock()
+	if pending {
+		return true
+	}
+	bundle, listed, _ := w.platform.toolset(name)
+	return listed && bundle.CopyPending
+}
+
+func (w *Worker) skillFetchPending(name string) bool {
+	w.pendingMu.Lock()
+	_, pending := w.pendingSkillFetches[name]
+	pending = pending || w.skillFetchAllPending
+	w.pendingMu.Unlock()
+	if pending {
+		return true
+	}
+	bundle, listed, _ := w.platform.skill(name)
+	return listed && bundle.CopyPending
+}
+
+func (w *Worker) publishFailedDiscoveryForTool(toolName, kind, bundle, errMsg string) {
 	if w.svc == nil {
 		return
 	}
@@ -1593,18 +1867,13 @@ func (w *Worker) publishFailedDiscoveryForTool(toolName, errMsg string) {
 		RuntimeOS:            runtimeGOOS(),
 		RuntimeArch:          runtimeGOARCH(),
 		RuntimePythonVersion: strPythonVersion(),
+		Kind:                 kind,
+		Bundle:               bundle,
+		ToolLevel:            kind != "",
 	}
 	topic := remotetool.FailedDiscoveryTopic(w.cfg.Namespace, toolName)
 	if w.publishNotification(context.Background(), topic, remotetool.MethodFailedDiscovery, params, "failed-discovery", "tool", toolName) {
 		w.logger.Debug("published failed-discovery notification", "tool", toolName, "topic", topic)
-	}
-}
-
-func (w *Worker) publishToolRemoved(ctx context.Context, toolName string) {
-	params := remotetool.RemovedParams{ToolName: toolName}
-	topic := remotetool.RemovedTopic(w.cfg.Namespace, toolName)
-	if w.publishNotification(ctx, topic, remotetool.MethodRemoved, params, "tool removed", "tool", toolName) {
-		w.logger.Info("published tool removed", "tool", toolName, "topic", topic)
 	}
 }
 
@@ -1618,18 +1887,28 @@ func (w *Worker) syncSubscriptions() error {
 
 	brk := w.svc.Broker()
 	var errs []error
+	pkgToolNames := w.groupPackageToolNames(w.manifest.SnapshotEntries())
 
 	for toolName := range manifestTools {
 		if _, ok := w.subscribedTools[toolName]; ok {
 			continue
 		}
 		topic := remotetool.InvokeTopic(w.cfg.Namespace, toolName)
+		if _, announced := w.announcedTools[toolName]; !announced {
+			if err := w.announceBeforeSubscribing(toolName, pkgToolNames); err != nil {
+				w.unboundTools[toolName] = struct{}{}
+				errs = append(errs, err)
+				continue
+			}
+			w.announcedTools[toolName] = struct{}{}
+		}
 		if err := brk.Subscribe(w.queue, topic); err != nil {
 			w.unboundTools[toolName] = struct{}{}
 			errs = append(errs, fmt.Errorf("subscribe %q: %w", topic, err))
 			continue
 		}
 		delete(w.unboundTools, toolName)
+		delete(w.goneReleased, toolName)
 		w.subscribedTools[toolName] = struct{}{}
 		w.logger.Debug("subscribed to tool", "tool", toolName, "topic", topic)
 	}
@@ -1650,7 +1929,7 @@ func (w *Worker) syncSubscriptions() error {
 	}
 
 	for toolName := range w.subscribedTools {
-		if _, ok := manifestTools[toolName]; ok {
+		if _, handedOff := delegated[toolName]; !handedOff {
 			continue
 		}
 		topic := remotetool.InvokeTopic(w.cfg.Namespace, toolName)
@@ -1659,10 +1938,10 @@ func (w *Worker) syncSubscriptions() error {
 			continue
 		}
 		delete(w.subscribedTools, toolName)
-		if _, handedOff := delegated[toolName]; handedOff && bound {
+		if bound {
 			w.releasedTools[toolName] = struct{}{}
 		}
-		w.logger.Debug("unsubscribed from tool", "tool", toolName)
+		w.logger.Debug("unsubscribed from a tool another STR serves", "tool", toolName)
 	}
 
 	if bound {
@@ -1706,8 +1985,11 @@ func (w *Worker) releaseOnceBound(ctx context.Context, grace time.Duration) {
 }
 
 func (w *Worker) servedByAnotherSTR(toolName string) bool {
-	pkgName, _ := splitPackageToolName(toolName)
-	return pkgName != "" && w.packageProcessor != nil && w.packageProcessor.servedElsewhere(pkgName)
+	if w.packageProcessor == nil {
+		return false
+	}
+	pkgName := w.toolsetOf(toolName)
+	return pkgName != "" && w.packageProcessor.servedElsewhere(pkgName)
 }
 
 func (w *Worker) callForAnotherSTR(toolName string, payload []byte) bool {
@@ -1725,6 +2007,55 @@ func (w *Worker) callForAnotherSTR(toolName string, payload []byte) bool {
 		return entry.Delegated
 	}
 	return w.servedByAnotherSTR(binary)
+}
+
+func (w *Worker) connectorBinaryEntry(toolName, binaryName string) *ManifestEntry {
+	if binaryName == "" || w.namedByListedToolset(toolName) {
+		return nil
+	}
+	return w.manifest.GetTool(binaryName)
+}
+
+func (w *Worker) namedByListedToolset(toolName string) bool {
+	pkgName := w.toolsetOf(toolName)
+	if pkgName == "" {
+		return false
+	}
+	_, listed, _ := w.platform.toolset(pkgName)
+	return listed
+}
+
+func (w *Worker) registerConnectorName(toolName, binaryName string, entry *ManifestEntry) error {
+	w.manifest.Register(toolName, entry)
+	w.subsMu.Lock()
+	defer w.subsMu.Unlock()
+	if _, already := w.subscribedTools[toolName]; already {
+		return nil
+	}
+	topic := remotetool.InvokeTopic(w.cfg.Namespace, toolName)
+	if err := w.svc.Broker().Subscribe(w.queue, topic); err != nil {
+		w.unboundTools[toolName] = struct{}{}
+		w.subsRetry = true
+		return err
+	}
+	delete(w.goneReleased, toolName)
+	w.subscribedTools[toolName] = struct{}{}
+	w.logger.Debug("subscribed to dynamic connector tool", "tool", toolName, "binary", binaryName)
+	return nil
+}
+
+func (w *Worker) connectorEntryFromCall(toolName string, payload []byte) (*ManifestEntry, func()) {
+	binaryName := connectorBinaryOf(payload)
+	entry := w.connectorBinaryEntry(toolName, binaryName)
+	if entry == nil || entry.Delegated {
+		return nil, nil
+	}
+	return entry, func() {
+		if err := w.registerConnectorName(toolName, binaryName, entry); err != nil {
+			w.logger.Warn("subscribe dynamic connector tool failed; serving the call, retrying on the next rebroadcast tick",
+				"tool", toolName, "strBinary", binaryName, "error", err)
+		}
+	}
 }
 
 func connectorBinaryOf(payload []byte) string {
@@ -1790,7 +2121,13 @@ func (w *Worker) unsubscribeTool(toolName string) {
 }
 
 func (w *Worker) handleInitRequest(ctx context.Context, msg *broker.Message) {
-	defer msg.Ack()
+	passedOn := false
+	defer func() {
+		if !passedOn {
+			msg.Ack()
+		}
+	}()
+	dropAtHopLimit := func() { msg.Ack() }
 	start := time.Now()
 
 	var req a2a.Request
@@ -1829,16 +2166,16 @@ func (w *Worker) handleInitRequest(ctx context.Context, msg *broker.Message) {
 	aliasFor := ""
 	if entry == nil {
 		binaryName, _ := params.ToolConfig["_str_binary"].(string)
-		if binaryName != "" {
-			entry = w.manifest.GetTool(binaryName)
+		if entry = w.connectorBinaryEntry(params.ToolName, binaryName); entry != nil {
 			aliasFor = binaryName
 		}
 		if entry == nil {
-			w.logger.Debug("init_request for tool not in manifest, ignoring",
-				"tool", params.ToolName,
+			log.Debug("init_request for tool not in manifest, passing it on",
 				"strBinary", binaryName,
 				"manifestToolCount", len(w.manifest.AllToolNames()),
 			)
+			passedOn = true
+			w.hopCall(ctx, msg, log, dropAtHopLimit)
 			return
 		}
 	}
@@ -1850,10 +2187,10 @@ func (w *Worker) handleInitRequest(ctx context.Context, msg *broker.Message) {
 	}
 
 	if unservable, reason := w.manifest.UnservableState(entry); unservable {
-		log.Warn("init_request for unservable tool, not responding",
-			"strBinary", aliasFor,
-			"reason", reason,
-		)
+		log.Debug("init_request for unservable tool, passing it on",
+			append(unservableReasonAttrs(entry.logsInFull(), "reason", reason), "strBinary", aliasFor)...)
+		passedOn = true
+		w.hopCall(ctx, msg, log, dropAtHopLimit)
 		return
 	}
 
@@ -1865,21 +2202,7 @@ func (w *Worker) handleInitRequest(ctx context.Context, msg *broker.Message) {
 	}
 
 	if aliasFor != "" {
-		w.manifest.Register(params.ToolName, entry)
-		w.subsMu.Lock()
-		var subErr error
-		if _, already := w.subscribedTools[params.ToolName]; !already {
-			topic := remotetool.InvokeTopic(w.cfg.Namespace, params.ToolName)
-			if subErr = w.svc.Broker().Subscribe(w.queue, topic); subErr != nil {
-				w.unboundTools[params.ToolName] = struct{}{}
-				w.subsRetry = true
-			} else {
-				w.subscribedTools[params.ToolName] = struct{}{}
-				w.logger.Debug("subscribed to dynamic connector tool", "tool", params.ToolName, "binary", aliasFor)
-			}
-		}
-		w.subsMu.Unlock()
-		if subErr != nil {
+		if subErr := w.registerConnectorName(params.ToolName, aliasFor, entry); subErr != nil {
 			log.Warn("subscribe dynamic connector tool failed, not responding; retrying on the next rebroadcast tick",
 				"strBinary", aliasFor, "error", subErr)
 			return
@@ -1907,6 +2230,7 @@ func (w *Worker) handleInitRequest(ctx context.Context, msg *broker.Message) {
 	}
 
 	initParams.ToolName = params.ToolName
+	initParams.VolumeSync = w.volumeSync(entry)
 
 	resp := a2a.NewResponse(req.ID, initParams)
 	payload, err := json.Marshal(resp)
@@ -1949,7 +2273,7 @@ func (w *Worker) resolveConfigAwareToolSchema(log *slog.Logger, entry *ManifestE
 
 	discovered, err := probeSchema(w.runner, entry.Executable, entry.ToolDir, PythonPathFor(entry.ToolDir), []string{tmpDir}, "--schema", "--config", configPath)
 	if err != nil {
-		log.Warn("--schema --config failed; falling back to config-less parameters", "error", err)
+		log.Warn("--schema --config failed; falling back to config-less parameters", failureLogAttrs(entry.logsInFull(), err)...)
 		return w.resolveStaticToolSchema(entry)
 	}
 

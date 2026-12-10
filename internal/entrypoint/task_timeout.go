@@ -256,29 +256,45 @@ func (g *GatewayCore) startTaskTimeout(taskID string) {
 		return
 	}
 	info := g.tasks.Get(taskID)
-	waiting := info != nil && info.WaitingRequestID != ""
-	idleTimeout := time.Duration(g.cfg.TaskTimeoutSeconds) * time.Second
-
-	idleSec := g.cfg.TaskTimeoutSeconds
-	hardSec := g.cfg.TaskHardTimeoutSeconds
-	hardTimeout := time.Duration(hardSec) * time.Second
-	if waiting {
-		g.taskTimers.startOrReset(taskID,
-			0, nil,
-			hardTimeout, func(ctx context.Context) { g.onTaskHardTimeout(ctx, taskID, hardSec) })
+	hardTimeout := g.hardTimeout(info)
+	hardSec := int(hardTimeout / time.Second)
+	fireHard := func(ctx context.Context) { g.onTaskHardTimeout(ctx, taskID, hardSec) }
+	if info.inLongWait() {
+		g.taskTimers.startOrReset(taskID, 0, nil, hardTimeout, fireHard)
 		return
 	}
+	idleSec := g.cfg.TaskTimeoutSeconds
 	g.taskTimers.startOrReset(taskID,
-		idleTimeout, func(ctx context.Context) { g.onTaskIdleWarning(ctx, taskID, idleSec) },
-		hardTimeout, func(ctx context.Context) { g.onTaskHardTimeout(ctx, taskID, hardSec) })
+		time.Duration(idleSec)*time.Second, func(ctx context.Context) { g.onTaskIdleWarning(ctx, taskID, idleSec) },
+		hardTimeout, fireHard)
+}
+
+const (
+	maxTaskWait = 30 * 24 * time.Hour
+	wakeGrace   = time.Second
+)
+
+func (g *GatewayCore) hardTimeout(info *TaskInfo) time.Duration {
+	base := time.Duration(g.cfg.TaskHardTimeoutSeconds) * time.Second
+	if info == nil || info.WaitUntil == nil || base <= 0 {
+		return base
+	}
+	wait := maxTaskWait
+	if *info.WaitUntil != store.WaitUnbounded {
+		if untilWake := time.Until(time.UnixMilli(*info.WaitUntil)); untilWake < maxTaskWait {
+			wait = min(maxTaskWait, max(0, untilWake+wakeGrace))
+		}
+	}
+	return base + wait
 }
 
 func (g *GatewayCore) armHardTimeoutIfAbsent(taskID string) {
-	if g.cfg == nil || g.cfg.TaskTimeoutSeconds <= 0 || g.taskTimers == nil {
+	if g.cfg == nil || g.cfg.TaskTimeoutSeconds <= 0 || g.taskTimers == nil || g.tasks == nil {
 		return
 	}
-	hardSec := g.cfg.TaskHardTimeoutSeconds
-	g.taskTimers.armHardIfAbsent(taskID, time.Duration(hardSec)*time.Second,
+	hardTimeout := g.hardTimeout(g.tasks.Get(taskID))
+	hardSec := int(hardTimeout / time.Second)
+	g.taskTimers.armHardIfAbsent(taskID, hardTimeout,
 		func(ctx context.Context) { g.onTaskHardTimeout(ctx, taskID, hardSec) })
 }
 
@@ -301,13 +317,43 @@ func (g *GatewayCore) taskTimerState(taskID string) (running, mine, known bool) 
 }
 
 func (g *GatewayCore) startTaskTimeoutFromEvent(taskID string) {
-	if taker, ok := g.tasks.(taskRecordTaker); ok && g.eventBindActive.Load() {
-		if !g.tasks.Holds(taskID) {
-			taker.take(taskID, g.instanceID)
-		} else if info := g.tasks.Get(taskID); info != nil && info.WaitingRequestID != "" {
-			taker.refreshWaiting(taskID)
-		}
+	g.holdTaskForEvent(taskID)
+	if g.tasks == nil {
+		return
 	}
+	if info := g.tasks.Get(taskID); info != nil && info.WaitUntil != nil && info.WaitingRequestID == "" {
+		g.tasks.SetWaitUntil(taskID, nil)
+	}
+	g.startTaskTimeout(taskID)
+}
+
+func (g *GatewayCore) holdTaskForEvent(taskID string) {
+	taker, ok := g.tasks.(taskRecordTaker)
+	if !ok || !g.eventBindActive.Load() {
+		return
+	}
+	if !g.tasks.Holds(taskID) {
+		taker.take(taskID, g.instanceID)
+	} else if g.tasks.Get(taskID).inLongWait() {
+		taker.refreshWaiting(taskID)
+	}
+}
+
+func (g *GatewayCore) waitTaskTimeout(taskID string, until int64) {
+	if g.tasks == nil {
+		return
+	}
+	g.holdTaskForEvent(taskID)
+	logger := g.taskScopedLogger(taskID)
+	if !g.tasks.Holds(taskID) {
+		logger.Debug("workflow wait not recorded: task not held by this instance")
+		return
+	}
+	if until == store.WaitUnbounded || time.Until(time.UnixMilli(until)) > maxTaskWait {
+		logger.Debug("workflow wait is longer than the longest wait the gateway holds a task for; the task ends then unless the run reports back",
+			"maxWait", maxTaskWait.String())
+	}
+	g.tasks.SetWaitUntil(taskID, &until)
 	g.startTaskTimeout(taskID)
 }
 
@@ -318,12 +364,18 @@ func (g *GatewayCore) cancelTaskTimeout(taskID string) {
 	g.taskTimers.cancel(taskID)
 }
 
-func (g *GatewayCore) pauseTaskTimeoutForUserInput(taskID, requestID string) {
+func (g *GatewayCore) pauseTaskTimeoutForUserInput(taskID, requestID string, expiresAtMs int64) {
 	if requestID == "" || g.tasks == nil {
 		g.cancelTaskTimeout(taskID)
 		return
 	}
 	g.tasks.SetWaiting(taskID, requestID)
+	if expiresAtMs > 0 {
+		if info := g.tasks.Get(taskID); info == nil || info.WaitUntil == nil ||
+			(*info.WaitUntil != store.WaitUnbounded && *info.WaitUntil < expiresAtMs) {
+			g.tasks.SetWaitUntil(taskID, &expiresAtMs)
+		}
+	}
 	g.startTaskTimeout(taskID)
 }
 
@@ -386,6 +438,7 @@ func (g *GatewayCore) onTaskHardTimeout(ctx context.Context, taskID string, time
 	}
 	if !mine {
 		g.logger.Debug("task timer dropped: another instance holds the task", "taskID", taskID)
+		g.forgetRequestSpan(taskID)
 		g.cancelTaskTimeout(taskID)
 		return
 	}
@@ -432,6 +485,7 @@ func (g *GatewayCore) endTaskWithError(ctx context.Context, taskID string, a2aEr
 		raw = nil
 	}
 
+	g.endRequestSpan(taskID, nil, a2aErr)
 	g.relayTaskEvent(ctx, taskID, relayedResponse, raw)
 	g.adapter.OnError(ctx, taskID, a2aErr, raw)
 	g.fireTaskCompleteHooks(taskID, nil, a2aErr)

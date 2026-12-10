@@ -16,8 +16,8 @@ workflow kind reference for the node shape.
 
 A connector subtype carries a maturity stage. The `mongodb` subtype of
 `document_db` is in the Beta stage, and `web_search` (both subtypes) is in
-the Early Access stage. The `dynamodb` subtype, `graph_db` and `search` are
-Experimental, and the generated field reference below tags them
+the Early Access stage. The `dynamodb` subtype, `graph_db`, `search` and the
+`aws_context` subtype of `mcp` are Experimental, and the generated field reference below tags them
 `*(experimental)*`. It leaves Beta and Early Access subtypes untagged, so an
 untagged subtype is not necessarily generally available.
 
@@ -43,6 +43,7 @@ as a sub-map keyed by the tool name the MCP server advertises:
 ```yaml
 spec:
   type: mcp
+  subtype: remote
   values:
     server_url: "https://mcp.atlassian.com/v1/mcp"
     hil:

@@ -39,20 +39,25 @@ type TaskRecord struct {
 	CreatedAt          int64   `db:"created_at"`
 	GatewayInstanceID  string  `db:"gateway_instance_id"`
 	WaitingRequestID   *string `db:"waiting_request_id"`
+	OpenRequestIDs     *string `db:"open_request_ids"`
+	WaitUntil          *int64  `db:"wait_until"`
 }
 
+const WaitUnbounded int64 = 0
+
 func (r *TaskRecord) WaitingOn() string {
-	if r.WaitingRequestID == nil {
-		return ""
-	}
-	return *r.WaitingRequestID
+	return openQuestionsOf(r.WaitingRequestID, r.OpenRequestIDs)
+}
+
+func (r *TaskRecord) WaitingRecorded() bool {
+	return r.WaitingRequestID != nil || r.OpenRequestIDs != nil
 }
 
 const taskRecordColumns = `task_id, gateway_id, agent_name, user_id, session_id, trace_id, trigger_kind,
 	system_initiated, machine_ingress, surface, agent_type, analytics_session_id,
 	model_family, model_provider, model_served_from, run_reported,
 	last_seen_at, cancel_requested_at, cancel_claimed_at, created_at,
-	gateway_instance_id, waiting_request_id`
+	gateway_instance_id, waiting_request_id, open_request_ids, wait_until`
 
 const CancelClaimLease = 2 * time.Minute
 
@@ -75,7 +80,7 @@ func (r *TaskRecordRepo) Upsert(ctx context.Context, rec *TaskRecord) (*TaskReco
 	rec.GatewayID = r.gatewayID
 	row, err := dbutil.QueryRow[TaskRecord](ctx, r.db,
 		`INSERT INTO task_records (`+taskRecordColumns+`)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT (task_id) DO UPDATE SET
 		   last_seen_at         = EXCLUDED.last_seen_at,
 		   trace_id             = CASE WHEN task_records.trace_id = ''     THEN EXCLUDED.trace_id             ELSE task_records.trace_id END,
@@ -92,7 +97,7 @@ func (r *TaskRecordRepo) Upsert(ctx context.Context, rec *TaskRecord) (*TaskReco
 		rec.Surface, rec.AgentType, rec.AnalyticsSessionID,
 		rec.ModelFamily, rec.ModelProvider, rec.ModelServedFrom,
 		dbutil.BoolToInt(rec.RunReported), rec.LastSeenAt, rec.CancelRequestedAt, rec.CancelClaimedAt, rec.CreatedAt,
-		rec.GatewayInstanceID, rec.WaitingRequestID,
+		rec.GatewayInstanceID, rec.WaitingRequestID, rec.OpenRequestIDs, rec.WaitUntil,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("TaskRecordRepo.Upsert(%s): %w", rec.TaskID, err)
@@ -224,8 +229,14 @@ func (r *TaskRecordRepo) TakeAll(ctx context.Context, instanceID string) ([]Task
 }
 
 func (r *TaskRecordRepo) SetWaiting(ctx context.Context, taskID, requestID string) error {
-	if _, err := r.db.ExecContext(ctx,
-		`UPDATE task_records SET waiting_request_id = ? WHERE task_id = ?`, requestID, taskID); err != nil {
+	if requestID == "" {
+		return nil
+	}
+	if _, err := r.updateWaiting(ctx, taskID, func(w waitingColumns) waitingColumns {
+		open := AddOpenQuestion(w.openQuestions(), requestID)
+		latest := lastOpenQuestion(open)
+		return waitingColumns{latest: &latest, open: &open}
+	}); err != nil {
 		return fmt.Errorf("TaskRecordRepo.SetWaiting(%s): %w", taskID, err)
 	}
 	return nil
@@ -235,18 +246,80 @@ func (r *TaskRecordRepo) ClearWaiting(ctx context.Context, taskID, requestID str
 	if requestID == "" {
 		return false, nil
 	}
-	result, err := r.db.ExecContext(ctx,
-		`UPDATE task_records SET waiting_request_id = ''
-		 WHERE task_id = ? AND (waiting_request_id IS NULL OR waiting_request_id = ?)`,
-		taskID, requestID)
+	changed, err := r.updateWaiting(ctx, taskID, func(w waitingColumns) waitingColumns {
+		open := RemoveOpenQuestion(w.openQuestions(), requestID)
+		latest := lastOpenQuestion(open)
+		return waitingColumns{latest: &latest, open: &open}
+	})
 	if err != nil {
 		return false, fmt.Errorf("TaskRecordRepo.ClearWaiting(%s): %w", taskID, err)
 	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("TaskRecordRepo.ClearWaiting(%s) rows affected: %w", taskID, err)
+	return changed, nil
+}
+
+func (r *TaskRecordRepo) SetWaitUntil(ctx context.Context, taskID string, until *int64) error {
+	if _, err := r.db.ExecContext(ctx, `UPDATE task_records SET wait_until = ? WHERE task_id = ?`, until, taskID); err != nil {
+		return fmt.Errorf("TaskRecordRepo.SetWaitUntil(%s): %w", taskID, err)
 	}
-	return n == 1, nil
+	return nil
+}
+
+func (r *TaskRecordRepo) SetWaitUntilIfHeld(ctx context.Context, taskID, instanceID string, until *int64) (bool, error) {
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE task_records SET wait_until = ? WHERE task_id = ? AND gateway_instance_id IN (?, '')`,
+		until, taskID, instanceID)
+	if err != nil {
+		return false, fmt.Errorf("TaskRecordRepo.SetWaitUntilIfHeld(%s): %w", taskID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("TaskRecordRepo.SetWaitUntilIfHeld(%s): %w", taskID, err)
+	}
+	return n > 0, nil
+}
+
+type waitingColumns struct {
+	latest *string
+	open   *string
+}
+
+func (w waitingColumns) openQuestions() string {
+	return openQuestionsOf(w.latest, w.open)
+}
+
+func (r *TaskRecordRepo) updateWaiting(ctx context.Context, taskID string, next func(current waitingColumns) waitingColumns) (bool, error) {
+	changed := false
+	err := r.db.WithTx(ctx, func(tx *dbutil.Tx) error {
+		selectSQL := `SELECT waiting_request_id, open_request_ids FROM task_records WHERE task_id = ?`
+		if tx.Dialect() == "postgres" {
+			selectSQL += ` FOR UPDATE`
+		}
+		var current waitingColumns
+		if err := tx.QueryRowContext(ctx, selectSQL, taskID).Scan(&current.latest, &current.open); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		updated := next(current)
+		if sameString(current.latest, updated.latest) && sameString(current.open, updated.open) {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE task_records SET waiting_request_id = ?, open_request_ids = ? WHERE task_id = ?`,
+			updated.latest, updated.open, taskID); err != nil {
+			return err
+		}
+		changed = true
+		return nil
+	})
+	return changed, err
+}
+
+func sameString(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 func (r *TaskRecordRepo) ClaimCancels(ctx context.Context, limit int) ([]TaskRecord, error) {

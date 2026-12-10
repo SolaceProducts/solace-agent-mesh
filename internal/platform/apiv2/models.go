@@ -64,6 +64,7 @@ type ModelDependent struct {
 	DependentType    string `json:"dependentType" example:"agent"`
 	DeploymentStatus string `json:"deploymentStatus" example:"deployed"`
 	MayStillRun      bool   `json:"mayStillRun" example:"true"`
+	OwnedByLiveAgent bool   `json:"ownedByLiveAgent" example:"false"`
 }
 
 type CreateModelRequest struct {
@@ -549,6 +550,7 @@ func toModelDependent(dep entplatform.ModelDependentResponse) ModelDependent {
 		DependentType:    kind,
 		DeploymentStatus: dep.DeploymentStatus,
 		MayStillRun:      dep.MayStillRun,
+		OwnedByLiveAgent: dep.OwnedByLiveAgent,
 	}
 }
 

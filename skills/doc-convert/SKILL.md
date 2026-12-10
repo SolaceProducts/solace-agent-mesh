@@ -64,7 +64,7 @@ Given an **input artifact** (or raw text) and a desired **target**, evaluate in 
 4. **Input is text/Markdown/plain prose and target is audio (MP3)**
    - Single narrator → use `text_to_speech`.
    - Dialogue/script with multiple named speakers → use `multi_speaker_text_to_speech`.
-   - Both require `GEMINI_API_KEY` in tool configuration; if absent, the tool returns a clean error and you should tell the user.
+   - Both use the model configuration that `model` in tool configuration names. Without one they need `GEMINI_API_KEY` in tool configuration; if that is absent too, the tool returns a clean error and you should tell the user.
 
 5. **You have multiple audio artifacts and need to stitch them together** (e.g., concatenating TTS segments with pauses)
    → use `concatenate_audio`.
@@ -195,7 +195,7 @@ max_pages: 50       # optional cap
 text: "Hello, world."
 voice: "optional voice name, or omit"
 # Gender/tone params are optional; see the tool schema for the full list.
-# Requires GEMINI_API_KEY at invocation time.
+# Requires GEMINI_API_KEY unless tool_config `model` names a model alias.
 ```
 
 ### `multi_speaker_text_to_speech`
@@ -208,7 +208,7 @@ speakers:
     voice: "en-US-Wavenet-A"
   - name: "Bob"
     voice: "en-US-Wavenet-B"
-# Requires GEMINI_API_KEY.
+# Requires GEMINI_API_KEY unless tool_config `model` names a model alias.
 ```
 
 ### `concatenate_audio`

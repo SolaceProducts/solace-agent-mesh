@@ -56,7 +56,7 @@ func usageFact(model string, prompt int) session.CallUsage {
 
 func runRedelivered(t *testing.T, agent *Agent) *a2a.Response {
 	t.Helper()
-	resp, err := agent.handleTask(t.Context(), continuedTaskID, newUserMessage("make me a report"),
+	resp, _, err := agent.handleTask(t.Context(), continuedTaskID, newUserMessage("make me a report"),
 		a2a.UserProperties{ClientID: "user-1", UserID: "user-1"}, taskDelivery{redelivered: true})
 	if err != nil {
 		t.Fatalf("handleTask: %v", err)

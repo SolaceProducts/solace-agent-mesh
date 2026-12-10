@@ -23,7 +23,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-const ALL_TYPES = ["rest", "slack", "teams", "event_mesh", "email", "whatsapp", "google_chat", "mcp", "unrecognized"];
+const ALL_TYPES = ["rest", "webhook", "slack", "teams", "event_mesh", "email", "whatsapp", "google_chat", "mcp", "agent_link", "unrecognized"];
 
 export const AllTypes: Story = {
     args: { type: "mcp" },

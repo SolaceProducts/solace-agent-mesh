@@ -7,8 +7,10 @@ package eventmesh
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
@@ -47,6 +49,9 @@ func TestRemoveExternalQueues_DeletesTheSAMHandlerQueuesOnTheEventBroker(t *test
 	got := dataBroker.names()
 	if !slices.Contains(got, "ns/q/eventmesh/em-gw/orders") {
 		t.Fatalf("deleted %v, want the SAM queue of rule orders", got)
+	}
+	if !slices.Contains(got, "ns/q/eventmesh/em-gw/own") {
+		t.Fatalf("deleted %v, want the SAM queue of rule own too, which an earlier deploy created before the rule was bound to customer-queue", got)
 	}
 	if slices.Contains(got, "customer-queue") {
 		t.Fatalf("deleted %v, which includes the customer's own queue", got)
@@ -91,7 +96,29 @@ func TestRemoveHandlerQueues_ReportsWhatStopsIt(t *testing.T) {
 			t.Error("no error for a broker that cannot be reached")
 		}
 	})
+	t.Run("a broker that refuses to remove a rule's queue", func(t *testing.T) {
+		prev := removeHandlerBrokerFor
+		removeHandlerBrokerFor = func(map[string]any, *Config, string, *slog.Logger) (broker.Broker, error) {
+			return &queueKeepingBroker{DevBroker: broker.NewDevBroker()}, nil
+		}
+		t.Cleanup(func() { removeHandlerBrokerFor = prev })
+		err := removeHandlerQueues(t.Context(), map[string]any{
+			"namespace":                "ns",
+			"gateway_id":               "em-gw",
+			"event_mesh_broker_config": map[string]any{"broker_url": "tcp://customer:55555"},
+			"event_handlers":           handlers,
+		})
+		if !errors.Is(err, errQueueKept) || !strings.Contains(err.Error(), "ns/q/eventmesh/em-gw/orders") {
+			t.Errorf("error = %v, want the refused removal of the rule's queue", err)
+		}
+	})
 }
+
+var errQueueKept = errors.New("the broker keeps the queue")
+
+type queueKeepingBroker struct{ *broker.DevBroker }
+
+func (*queueKeepingBroker) DeprovisionQueue(string) error { return errQueueKept }
 
 type unreachableBroker struct{ *broker.DevBroker }
 

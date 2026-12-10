@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -20,7 +21,10 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a/remotetool"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/observability/tracing/spanrelay"
 )
 
 const sandboxModeKubernetesJob = "kubernetes-job"
@@ -34,6 +38,7 @@ const (
 	isolatedWaitGrace        = 15 * time.Second
 	isolatedFollowDrain      = 10 * time.Second
 	isolatedCleanupTimeout   = 15 * time.Second
+	isolatedDeletingJobWait  = 30 * time.Second
 	isolatedSweepAge         = time.Hour
 
 	isolatedImagePullGrace = 30 * time.Second
@@ -47,12 +52,13 @@ const (
 
 var (
 	errIsolatedInputArtifacts            = errors.New("isolated execution does not support input artifacts yet")
-	errIsolatedVolumes                   = errors.New("isolated execution does not support volume bindings yet")
+	errIsolatedVolumes                   = errors.New("this tool runs in an isolated pod, which cannot mount volumes")
 	errIsolatedNetworkBindings           = errors.New("isolated execution does not support network bindings yet")
 	errIsolatedNonNativeExecutable       = errors.New("isolated execution supports native executables only, not scripts")
 	errIsolatedExecutableOutsideToolsets = errors.New("isolated execution needs the tool executable under the toolsets dir the STR serves")
 	errIsolatedOutputArtifacts           = errors.New("isolated execution does not support output artifacts yet")
 	errIsolatedJobVanished               = errors.New("isolated job disappeared while it was awaited")
+	errIsolatedJobStillDeleting          = errors.New("an earlier isolated job of this call is still being deleted")
 	errIsolatedResultTooLarge            = fmt.Errorf("isolated execution cannot return a result larger than %d MiB", isolatedMaxResultBytes>>20)
 	errIsolatedResultUnread              = errors.New("isolated job finished but its result could not be read from the pod log")
 )
@@ -86,6 +92,7 @@ func (e *isolatedJobFailure) Error() string {
 type isolatedOutcome struct {
 	Result      []byte
 	OutputFiles int
+	Adopted     bool
 }
 
 type isolatedBackend struct {
@@ -96,9 +103,18 @@ type isolatedBackend struct {
 	pollInterval     time.Duration
 	fastPollInterval time.Duration
 	imagePullGrace   time.Duration
+	deletingJobWait  time.Duration
 }
 
 func newIsolatedBackend(cfg IsolatedConfig, logger *slog.Logger, metrics *strMetrics) (*isolatedBackend, error) {
+	if cfg.PackageURL == "" && cfg.ServeAddr != "" {
+		apiAddr := net.JoinHostPort(os.Getenv("KUBERNETES_SERVICE_HOST"), os.Getenv("KUBERNETES_SERVICE_PORT"))
+		ownURL, err := ownPackageURL(cfg.ServeAddr, apiAddr)
+		if err != nil {
+			return nil, fmt.Errorf("STR_JOB_PACKAGE_URL is unset and this pod's own address could not be worked out: %w", err)
+		}
+		cfg.PackageURL = ownURL
+	}
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
@@ -124,7 +140,25 @@ func newIsolatedBackend(cfg IsolatedConfig, logger *slog.Logger, metrics *strMet
 		pollInterval:     isolatedPollInterval,
 		fastPollInterval: isolatedFastPollInterval,
 		imagePullGrace:   isolatedImagePullGrace,
+		deletingJobWait:  isolatedDeletingJobWait,
 	}, nil
+}
+
+func ownPackageURL(serveAddr, reachableAddr string) (string, error) {
+	_, port, err := net.SplitHostPort(serveAddr)
+	if err != nil {
+		return "", fmt.Errorf("management address %q: %w", serveAddr, err)
+	}
+	conn, err := net.Dial("udp", reachableAddr)
+	if err != nil {
+		return "", fmt.Errorf("find the address this pod uses to reach %s: %w", reachableAddr, err)
+	}
+	defer func() { _ = conn.Close() }()
+	host, _, err := net.SplitHostPort(conn.LocalAddr().String())
+	if err != nil {
+		return "", err
+	}
+	return "http://" + net.JoinHostPort(host, port), nil
 }
 
 func startIsolatedBackend(cfg SandboxConfig, logger *slog.Logger, metrics *strMetrics) (*isolatedBackend, error) {
@@ -139,7 +173,8 @@ func startIsolatedBackend(cfg SandboxConfig, logger *slog.Logger, metrics *strMe
 		return nil, fmt.Errorf("kubernetes-job backend: %w", err)
 	}
 	logger.Info("kubernetes-job backend enabled",
-		"namespace", backend.cfg.Namespace, "image", backend.cfg.Image, "runtimeClass", backend.cfg.RuntimeClass,
+		"namespace", backend.cfg.Namespace, "image", backend.cfg.Image, "packageURL", backend.cfg.PackageURL,
+		"runtimeClass", backend.cfg.RuntimeClass,
 		"nodeSelector", backend.cfg.NodeSelector, "startTimeout_s", int(backend.cfg.startTimeout().Seconds()))
 	return backend, nil
 }
@@ -174,15 +209,19 @@ func (r *SandboxRunner) executeIsolated(
 		execLog.Warn("isolated execution refused", "error", err)
 		return nil, &remotetool.InvokeError{Code: remotetool.ErrInvalidRequest, Message: err.Error()}
 	}
-	toolURL, err := isolatedToolURL(r.cfg.Isolated.PackageURL, r.cfg.Isolated.ToolsetsDir, entry.Executable)
+	b := r.isolated
+	toolURL, err := isolatedToolURL(b.cfg.PackageURL, r.cfg.Isolated.ToolsetsDir, entry.Executable)
 	if err != nil {
 		execLog.Warn("isolated execution refused", "error", err)
 		return nil, &remotetool.InvokeError{Code: remotetool.ErrInvalidRequest, Message: err.Error()}
 	}
 
-	b := r.isolated
 	r.warnUnresolvedDispatchName(entry, execLog)
+	sandboxStart := time.Now()
+	spanCtx, sandboxSpan := r.startBackendSpan(ctx, entry.ToolName)
+	defer endSpan(sandboxSpan)
 	args := r.buildRunnerArgs(params, entry, nil, nil, "", "", "", "", nil)
+	args.Trace = spanrelay.ConfigFor(spanCtx)
 	argsData, err := marshalIsolatedArgs(args)
 	if err != nil {
 		return nil, &remotetool.InvokeError{Code: remotetool.ErrInternalError, Message: err.Error()}
@@ -196,6 +235,7 @@ func (r *SandboxRunner) executeIsolated(
 		resources:      b.cfg.Resources.withDefaults(),
 		toolURL:        toolURL,
 		runnerArgs:     argsData,
+		span:           sandboxSpan,
 
 		deadlineSeconds: timeout + int(b.cfg.startTimeout().Seconds()),
 	}
@@ -220,14 +260,14 @@ func (r *SandboxRunner) executeIsolated(
 	r.metrics.recordExecDuration(execElapsed, entry.ToolName, status)
 
 	if runErr != nil {
-		return nil, isolatedInvokeError(entry.ToolName, timeout, runErr, timedOut, entry.isOurs(), jobLog)
+		return nil, isolatedInvokeError(entry.ToolName, timeout, runErr, timedOut, entry.logsInFull(), jobLog)
 	}
 	if outcome.OutputFiles > 0 {
 		jobLog.Warn("isolated tool produced output files that cannot be collected", "files", outcome.OutputFiles)
 		return nil, newInvokeError(remotetool.ErrExecutionError, "tool %q: %v (%d file(s) written)", entry.ToolName, errIsolatedOutputArtifacts, outcome.OutputFiles)
 	}
 
-	resultFile := filepath.Join(workDir, "result.json")
+	resultFile := filepath.Join(workDir, resultFileName)
 	if len(outcome.Result) > 0 {
 		if writeErr := os.WriteFile(resultFile, outcome.Result, 0o600); writeErr != nil {
 			jobLog.Error("writing isolated result.json failed", "error", writeErr)
@@ -235,7 +275,13 @@ func (r *SandboxRunner) executeIsolated(
 		}
 	}
 	execTime := time.Since(start).Milliseconds()
-	return r.finishResult(ctx, toolCall{params: params, entry: entry, artifactSvc: call.artifactSvc, log: jobLog}, resultFile, filepath.Join(workDir, "output"), execTime)
+	call.log = jobLog
+	call.sandboxSpan = sandboxSpan
+	call.sandboxStart = sandboxStart
+	if outcome.Adopted {
+		call.sandboxSpan = nil
+	}
+	return r.finishResult(ctx, call, execTime)
 }
 
 func isolatedFailureAttrs(ours bool, failure *isolatedJobFailure) []any {
@@ -317,8 +363,8 @@ func (b *isolatedBackend) run(ctx context.Context, inv isolatedInvocation, statu
 }
 
 func (b *isolatedBackend) createOrAdopt(ctx context.Context, inv isolatedInvocation, log *slog.Logger) (*kubeJob, bool, error) {
-	const attempts = 2
-	for range attempts {
+	giveUpAt := time.Now().Add(b.deletingJobWait)
+	for {
 		job, err := b.kube.createJob(ctx, b.cfg.Namespace, buildIsolatedJob(b.cfg, inv))
 		if err == nil {
 			log.Debug("isolated job created")
@@ -328,18 +374,24 @@ func (b *isolatedBackend) createOrAdopt(ctx context.Context, inv isolatedInvocat
 			return nil, false, fmt.Errorf("create job: %w", err)
 		}
 		existing, getErr := b.kube.getJob(ctx, b.cfg.Namespace, inv.jobName)
-		if errors.Is(getErr, errKubeNotFound) {
-			continue
-		}
-		if getErr != nil {
+		if getErr != nil && !errors.Is(getErr, errKubeNotFound) {
 			return nil, false, fmt.Errorf("get existing job: %w", getErr)
 		}
-		_, _, finished := jobOutcome(existing)
-		log.Info("adopting isolated job created by an earlier delivery",
-			"jobAge_s", int(time.Since(existing.Metadata.CreationTimestamp).Seconds()), "finished", finished)
-		return existing, true, nil
+		if getErr == nil && existing.Metadata.DeletionTimestamp == nil {
+			_, _, finished := jobOutcome(existing)
+			log.Info("adopting isolated job created by an earlier delivery",
+				"jobAge_s", int(time.Since(existing.Metadata.CreationTimestamp).Seconds()), "finished", finished)
+			return existing, true, nil
+		}
+		if !time.Now().Before(giveUpAt) {
+			return nil, false, errIsolatedJobStillDeleting
+		}
+		select {
+		case <-ctx.Done():
+			return nil, false, ctx.Err()
+		case <-time.After(b.fastPollInterval):
+		}
 	}
-	return nil, false, errors.New("job kept appearing and disappearing while creating it")
 }
 
 func (b *isolatedBackend) ensureSecret(ctx context.Context, inv isolatedInvocation, jobUID string) error {
@@ -425,7 +477,7 @@ func (b *isolatedBackend) await(
 	if parser.resultTooLarge {
 		return nil, errIsolatedResultTooLarge
 	}
-	return &isolatedOutcome{Result: parser.resultBytes(), OutputFiles: parser.outputFiles}, nil
+	return &isolatedOutcome{Result: parser.resultBytes(), OutputFiles: parser.outputFiles, Adopted: adopted}, nil
 }
 
 type jobWatch struct {
@@ -708,12 +760,18 @@ func (b *isolatedBackend) recordTimings(inv isolatedInvocation, createStart time
 			startedAt = state.Terminated.StartedAt
 		}
 		if !startedAt.IsZero() {
+			if inv.span != nil {
+				inv.span.AddEvent(eventPodRunning, trace.WithTimestamp(startedAt))
+			}
 			running := max(startedAt.Sub(createStart), 0)
 			fields = append(fields, "createToRunning_ms", running.Milliseconds())
 			if !adopted {
 				b.metrics.recordIsolatedJob("running", running, inv.tool)
 			}
 		}
+	}
+	if inv.span != nil {
+		inv.span.AddEvent(eventJobDone)
 	}
 	if !adopted {
 		b.metrics.recordIsolatedJob("done", done, inv.tool)

@@ -8,6 +8,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
@@ -24,23 +25,40 @@ func NewAgentRepo(db *DB) *AgentRepo {
 
 func (r *AgentRepo) DB() *DB { return r.db }
 
+type AgentLinks struct {
+	Toolsets     []string
+	InputModes   []string
+	OutputModes  []string
+	ConnectorIDs []string
+	Exclusions   map[string]string
+}
+
 func (r *AgentRepo) Create(ctx context.Context, a *Agent, toolsets, inputModes, outputModes, connectorIDs []string, exclusions map[string]string) error {
 	return r.db.WithTx(ctx, func(tx *dbutil.Tx) error {
-		if err := insertAgentRow(ctx, tx, a); err != nil {
-			return err
-		}
-
-		if err := r.setToolsetsWithExclusions(ctx, tx, a.ID, toolsets, exclusions); err != nil {
-			return fmt.Errorf("AgentRepo.Create(%s) set toolsets: %w", a.ID, err)
-		}
-		if err := r.setInputModes(ctx, tx, a.ID, inputModes); err != nil {
-			return fmt.Errorf("AgentRepo.Create(%s) set input modes: %w", a.ID, err)
-		}
-		if err := r.setOutputModes(ctx, tx, a.ID, outputModes); err != nil {
-			return fmt.Errorf("AgentRepo.Create(%s) set output modes: %w", a.ID, err)
-		}
-		return r.setConnectors(ctx, tx, a.ID, connectorIDs)
+		return r.CreateInTx(ctx, tx, a, AgentLinks{
+			Toolsets:     toolsets,
+			InputModes:   inputModes,
+			OutputModes:  outputModes,
+			ConnectorIDs: connectorIDs,
+			Exclusions:   exclusions,
+		})
 	})
+}
+
+func (r *AgentRepo) CreateInTx(ctx context.Context, tx *dbutil.Tx, a *Agent, links AgentLinks) error {
+	if err := insertAgentRow(ctx, tx, a); err != nil {
+		return err
+	}
+	if err := r.setToolsetsWithExclusions(ctx, tx, a.ID, links.Toolsets, links.Exclusions); err != nil {
+		return fmt.Errorf("AgentRepo.Create(%s) set toolsets: %w", a.ID, err)
+	}
+	if err := r.setInputModes(ctx, tx, a.ID, links.InputModes); err != nil {
+		return fmt.Errorf("AgentRepo.Create(%s) set input modes: %w", a.ID, err)
+	}
+	if err := r.setOutputModes(ctx, tx, a.ID, links.OutputModes); err != nil {
+		return fmt.Errorf("AgentRepo.Create(%s) set output modes: %w", a.ID, err)
+	}
+	return r.setConnectors(ctx, tx, a.ID, links.ConnectorIDs)
 }
 
 func (r *AgentRepo) GetByName(ctx context.Context, name string) (*Agent, []string, []string, []string, []string, error) {
@@ -121,8 +139,9 @@ type AgentWithRelations struct {
 }
 
 func (r *AgentRepo) ListPaginated(ctx context.Context, pageNumber, pageSize int) ([]AgentWithRelations, int, error) {
-	total, err := dbutil.QueryVal[int](ctx, r.db,
-		`SELECT COUNT(*) FROM agents WHERE type NOT IN ('a2a_proxy', 'link') AND is_ephemeral = 0`)
+	shown, shownArgs := withheldAgentSQL.notHidden("agents.id")
+	listed := `type NOT IN ('a2a_proxy', 'link') AND is_ephemeral = 0` + andCondition(shown)
+	total, err := dbutil.QueryVal[int](ctx, r.db, `SELECT COUNT(*) FROM agents WHERE `+listed, shownArgs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("AgentRepo.ListPaginated count: %w", err)
 	}
@@ -132,8 +151,8 @@ func (r *AgentRepo) ListPaginated(ctx context.Context, pageNumber, pageSize int)
 		`SELECT id, name, description, type, system_prompt, skills, skill_refs, model_provider, additional_configurations,
 			created_by, updated_by, created_time, updated_time,
 			is_ephemeral, expires_at, source_session_id, source_component_name, source_component_kind
-		 FROM agents WHERE type NOT IN ('a2a_proxy', 'link') AND is_ephemeral = 0
-		 ORDER BY created_time DESC, id DESC LIMIT ? OFFSET ?`, pageSize, offset,
+		 FROM agents WHERE `+listed+`
+		 ORDER BY created_time DESC, id DESC LIMIT ? OFFSET ?`, slices.Concat(shownArgs, []any{pageSize, offset})...,
 	)
 	if err != nil {
 		return nil, 0, fmt.Errorf("AgentRepo.ListPaginated query: %w", err)
@@ -211,21 +230,34 @@ func (r *AgentRepo) GetAll(ctx context.Context) ([]*Agent, error) {
 	return r.getAll(ctx, `WHERE is_ephemeral = 0`)
 }
 
+func (r *AgentRepo) GetAllDisplayed(ctx context.Context) ([]*Agent, error) {
+	shown, args := withheldAgentSQL.notHidden("agents.id")
+	return r.getAll(ctx, `WHERE is_ephemeral = 0`+andCondition(shown), args...)
+}
+
 func (r *AgentRepo) GetAllWithEphemeral(ctx context.Context) ([]*Agent, error) {
 	return r.getAll(ctx, ``)
 }
 
-func (r *AgentRepo) getAll(ctx context.Context, where string) ([]*Agent, error) {
+func (r *AgentRepo) getAll(ctx context.Context, where string, args ...any) ([]*Agent, error) {
 	return dbutil.QueryRowPtrs[Agent](ctx, r.db,
 		`SELECT id, name, description, type, system_prompt, skills, skill_refs, model_provider, additional_configurations,
 			created_by, updated_by, created_time, updated_time,
 			is_ephemeral, expires_at, source_session_id, source_component_name, source_component_kind
-		 FROM agents `+where+` ORDER BY created_time DESC`,
+		 FROM agents `+where+` ORDER BY created_time DESC`, args...,
 	)
 }
 
 func (r *AgentRepo) Delete(ctx context.Context, id string) error {
-	result, err := r.db.ExecContext(ctx, `DELETE FROM agents WHERE id = ?`, id)
+	return r.deleteFrom(ctx, r.db, id)
+}
+
+func (r *AgentRepo) DeleteInTx(ctx context.Context, tx *dbutil.Tx, id string) error {
+	return r.deleteFrom(ctx, tx, id)
+}
+
+func (r *AgentRepo) deleteFrom(ctx context.Context, q dbutil.Querier, id string) error {
+	result, err := q.ExecContext(ctx, `DELETE FROM agents WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("AgentRepo.Delete(%s): %w", id, err)
 	}
@@ -330,10 +362,19 @@ func (r *AgentRepo) getConnectors(ctx context.Context, agentID string) ([]string
 }
 
 func (r *AgentRepo) ListByConnectorID(ctx context.Context, connectorID string, pageNumber, pageSize int) ([]AgentWithRelations, int, error) {
+	return r.listByConnectorID(ctx, connectorID, pageNumber, pageSize, "", nil)
+}
+
+func (r *AgentRepo) ListDisplayedByConnectorID(ctx context.Context, connectorID string, pageNumber, pageSize int) ([]AgentWithRelations, int, error) {
+	shown, args := withheldAgentSQL.notHidden("a.id")
+	return r.listByConnectorID(ctx, connectorID, pageNumber, pageSize, andCondition(shown), args)
+}
+
+func (r *AgentRepo) listByConnectorID(ctx context.Context, connectorID string, pageNumber, pageSize int, filter string, filterArgs []any) ([]AgentWithRelations, int, error) {
 	total, err := dbutil.QueryVal[int](ctx, r.db,
 		`SELECT COUNT(*) FROM agent_connectors ac
 		 JOIN agents a ON a.id = ac.agent_id
-		 WHERE ac.connector_id = ? AND a.type NOT IN ('a2a_proxy', 'link') AND a.is_ephemeral = 0`, connectorID)
+		 WHERE ac.connector_id = ? AND a.type NOT IN ('a2a_proxy', 'link') AND a.is_ephemeral = 0`+filter, slices.Concat([]any{connectorID}, filterArgs)...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("AgentRepo.ListByConnectorID(%s) count: %w", connectorID, err)
 	}
@@ -344,10 +385,10 @@ func (r *AgentRepo) ListByConnectorID(ctx context.Context, connectorID string, p
 			a.is_ephemeral, a.expires_at, a.source_session_id, a.source_component_name, a.source_component_kind
 		 FROM agents a
 		 JOIN agent_connectors ac ON a.id = ac.agent_id
-		 WHERE ac.connector_id = ? AND a.type NOT IN ('a2a_proxy', 'link') AND a.is_ephemeral = 0
+		 WHERE ac.connector_id = ? AND a.type NOT IN ('a2a_proxy', 'link') AND a.is_ephemeral = 0` + filter + `
 		 ORDER BY a.created_time DESC, a.id DESC LIMIT ? OFFSET ?`
 
-	agents, err := dbutil.QueryRowPtrs[Agent](ctx, r.db, query, connectorID, pageSize, offset)
+	agents, err := dbutil.QueryRowPtrs[Agent](ctx, r.db, query, slices.Concat([]any{connectorID}, filterArgs, []any{pageSize, offset})...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("AgentRepo.ListByConnectorID(%s) query: %w", connectorID, err)
 	}

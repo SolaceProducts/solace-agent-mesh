@@ -7,8 +7,8 @@ import { useEffect, useState } from "react";
 
 export type WizardStep = "config" | "tools" | "review";
 
-export const isMCPConnectorWizard = (schemaInfo?: { type: string }): boolean => {
-    return schemaInfo?.type === "mcp";
+export const isMCPConnectorWizard = (schemaInfo?: { type: string; subtype?: string }): boolean => {
+    return schemaInfo?.type === "mcp" && schemaInfo?.subtype === "remote";
 };
 
 export const isAPIConnectorWizard = (schemaInfo?: { type: string; subtype?: string }): boolean => {

@@ -107,6 +107,8 @@ type OAuthToken struct {
 	RefreshStartedAt int64 `json:"refresh_started_at,omitempty"`
 
 	GrantRef string `json:"grant_ref,omitempty"`
+
+	RequestedScopes []string `json:"requested_scopes"`
 }
 
 func (t *OAuthToken) IsExpired() bool {
@@ -117,6 +119,14 @@ func (t *OAuthToken) IsExpired() bool {
 		return false
 	}
 	return time.Now().Add(tokenExpiryBuffer).Unix() >= t.ExpiresAt
+}
+
+func (t *OAuthToken) scopesUnrecorded() bool {
+	return t.RequestedScopes == nil
+}
+
+func scopesToRecord(scopes []string) []string {
+	return append(make([]string, 0, len(scopes)), scopes...)
 }
 
 func GenerateVerifier() string {

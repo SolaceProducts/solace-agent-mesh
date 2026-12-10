@@ -83,8 +83,17 @@ func TestReconcileSkillChanges_RuntimeArrival(t *testing.T) {
 	worker.subsMu.Lock()
 	_, stillSubscribed := worker.subscribedTools[prefixedKey]
 	worker.subsMu.Unlock()
-	if stillSubscribed {
-		t.Errorf("after skill removal: worker still subscribed to %q invoke topic", prefixedKey)
+	if !stillSubscribed {
+		t.Errorf("after skill removal: worker dropped its subscription to %q before the platform listed the tool as gone", prefixedKey)
+	}
+
+	answerListsGone(&worker.platform, prefixedKey)
+	worker.releaseGoneTools()
+	worker.subsMu.Lock()
+	_, subscribedAfterGone := worker.subscribedTools[prefixedKey]
+	worker.subsMu.Unlock()
+	if subscribedAfterGone {
+		t.Errorf("after the platform listed %q as gone: worker is still subscribed", prefixedKey)
 	}
 }
 

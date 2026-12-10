@@ -260,6 +260,24 @@ function handleAuthenticationResult(messages: MessageFE[], data: AuthenticationR
     return messages.map(msg => (isPendingAuthMatch(msg, taskId, resultCredentialKey) ? { ...msg, authenticationLink: { ...msg.authenticationLink!, outcome } } : msg));
 }
 
+type UserInputRequestFE = NonNullable<MessageFE["userInputRequest"]>;
+
+function closedQuestion(request: UserInputRequestFE, status: string | undefined): UserInputRequestFE {
+    const expired = status === "timeout" || status === "timed_out";
+    const cancelled = status === "cancelled";
+    const answered = !expired && !cancelled;
+    return {
+        ...request,
+        responded: answered ? true : request.responded,
+        timedOut: expired ? true : request.timedOut,
+        cancelled: cancelled ? true : request.cancelled,
+    };
+}
+
+function handleUserInputClosed(messages: MessageFE[], requestId: string, status: string | undefined): MessageFE[] {
+    return messages.map(m => (m.userInputRequest?.requestId === requestId ? { ...m, userInputRequest: closedQuestion(m.userInputRequest, status) } : m));
+}
+
 function appendTimeoutWarning(messages: MessageFE[], taskId: string | undefined, message: string | undefined): MessageFE[] {
     const warningId = `timeout-warning-${taskId ?? "task"}`;
     if (messages.some(m => m.metadata?.messageId === warningId)) return messages;
@@ -598,7 +616,12 @@ export function processChatEvent(input: ChatEventInput): ChatEventOutput {
                                     metadata: { messageId: `hil-${requestId}` },
                                 };
                                 messages = messages.map(m =>
-                                    m.userInputRequest && !m.userInputRequest.responded && !m.userInputRequest.timedOut && !m.userInputRequest.cancelled && m.userInputRequest.requestId !== String(requestId)
+                                    m.userInputRequest &&
+                                    !m.userInputRequest.responded &&
+                                    !m.userInputRequest.timedOut &&
+                                    !m.userInputRequest.cancelled &&
+                                    m.userInputRequest.requestId !== String(requestId) &&
+                                    m.userInputRequest.taskId !== hilMessage.userInputRequest?.taskId
                                         ? { ...m, userInputRequest: { ...m.userInputRequest, cancelled: true } }
                                         : m
                                 );
@@ -610,18 +633,7 @@ export function processChatEvent(input: ChatEventInput): ChatEventOutput {
                             const requestId = (data as { request_id?: string; status?: string }).request_id;
                             const status = (data as { request_id?: string; status?: string }).status;
                             if (requestId) {
-                                messages = messages.map(m =>
-                                    m.userInputRequest?.requestId === String(requestId)
-                                        ? {
-                                              ...m,
-                                              userInputRequest: {
-                                                  ...m.userInputRequest,
-                                                  responded: true,
-                                                  timedOut: status === "timeout" ? true : m.userInputRequest.timedOut,
-                                              },
-                                          }
-                                        : m
-                                );
+                                messages = handleUserInputClosed(messages, String(requestId), status);
                             }
                             break;
                         }

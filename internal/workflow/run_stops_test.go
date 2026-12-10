@@ -382,6 +382,7 @@ func runRunStopCase(t *testing.T, tc runStopCase) (outcome string, failed []stri
 }
 
 func TestRunStopAnalysis_MirrorsTheExecutor(t *testing.T) {
+	t.Parallel()
 	for _, tc := range runStopCases {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, raw := parseRunStopBody(t, tc.body)
@@ -411,6 +412,7 @@ func TestRunStopAnalysis_MirrorsTheExecutor(t *testing.T) {
 }
 
 func TestUnknownToolNodeProblems_FatalFollowsTheAnalysis(t *testing.T) {
+	t.Parallel()
 	for _, tc := range runStopCases {
 		t.Run(tc.name, func(t *testing.T) {
 			_, raw := parseRunStopBody(t, tc.body)

@@ -231,6 +231,22 @@ describe("share service", () => {
             });
         });
 
+        test("asks for one invitee's view when the owner previews it", async () => {
+            mockGet.mockResolvedValue({ id: "s1" });
+
+            await service.viewSharedSession("s1", "invitee 1");
+
+            expect(mockGet).toHaveBeenCalledWith("/api/v1/share/s1?viewer=invitee%201", { credentials: "include" });
+        });
+
+        test("asks for an invitee's version of a shared file", async () => {
+            mockGet.mockResolvedValue({ ok: true, blob: () => Promise.resolve(new Blob(["x"])) });
+
+            await service.downloadSharedArtifact("s1", "report.pdf", "invitee-1");
+
+            expect(mockGet).toHaveBeenCalledWith("/api/v1/share/s1/artifacts/report.pdf?viewer=invitee-1", expect.any(Object));
+        });
+
         test("preserves snake_case keys inside full_payload (opaque A2A payload)", async () => {
             mockGet.mockResolvedValue({
                 id: "s1",
@@ -352,23 +368,21 @@ describe("share service", () => {
     });
 
     describe("updateShareSnapshot", () => {
-        test("calls POST with user email body and returns camelCased result", async () => {
+        test("calls POST without a body and returns the new snapshot time", async () => {
             mockPost.mockResolvedValue({ snapshotTime: 1700000000 });
 
-            const result = await service.updateShareSnapshot("s1", "user@test.com");
+            const result = await service.updateShareSnapshot("s1");
 
-            expect(mockPost).toHaveBeenCalledWith("/api/v1/share/s1/updateSnapshot", {
-                userEmail: "user@test.com",
-            });
+            expect(mockPost).toHaveBeenCalledWith("/api/v1/share/s1/updateSnapshot", undefined);
             expect(result).toEqual({ snapshotTime: 1700000000 });
         });
 
-        test("calls POST without body when no email provided", async () => {
+        test("names the invitee whose snapshot to update", async () => {
             mockPost.mockResolvedValue({ snapshotTime: 1700000000 });
 
-            await service.updateShareSnapshot("s1");
+            await service.updateShareSnapshot("s1", "viewer@example.com");
 
-            expect(mockPost).toHaveBeenCalledWith("/api/v1/share/s1/updateSnapshot", undefined);
+            expect(mockPost).toHaveBeenCalledWith("/api/v1/share/s1/updateSnapshot", { userEmail: "viewer@example.com" });
         });
     });
 

@@ -29,7 +29,7 @@ func newAPIKeyHandler(svc *APIKeyService, logger *slog.Logger) *apiKeyHandler {
 	return &apiKeyHandler{svc: svc, logger: withLoggerName(logger, "api-key-handler")}
 }
 
-var apiKeyReadRefusal = readRefusal{
+var apiKeyReadRefusal = gateRefusal{
 	logMessage: "api key read refused",
 	message:    "Reading API keys requires a super administrator",
 }

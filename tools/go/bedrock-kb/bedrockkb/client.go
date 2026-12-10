@@ -8,9 +8,11 @@ package bedrockkb
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/credentials/ec2rolecreds"
@@ -19,7 +21,33 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/awsretry"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/observability/tracing"
 )
+
+type doerTransport struct {
+	base aws.HTTPClient
+}
+
+func (d doerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return d.base.Do(req)
+}
+
+type tracedDoer struct {
+	transport http.RoundTripper
+}
+
+func (d tracedDoer) Do(req *http.Request) (*http.Response, error) {
+	return d.transport.RoundTrip(req)
+}
+
+func withClientSpans(cfg aws.Config) aws.Config {
+	base := cfg.HTTPClient
+	if base == nil {
+		base = awshttp.NewBuildableClient()
+	}
+	cfg.HTTPClient = tracedDoer{transport: tracing.Transport(doerTransport{base: base}, tracing.TransportOptions{SuppressPropagation: true})}
+	return cfg
+}
 
 func maskStaticAWSEnvForIRSA() func() {
 	if !irsaOrPodIdentityPresent() {
@@ -109,6 +137,7 @@ func loadAWSConfig(ctx context.Context, auth awsAuth) (aws.Config, error) {
 	if err != nil {
 		return aws.Config{}, fmt.Errorf("load aws config: %w", err)
 	}
+	baseCfg = withClientSpans(baseCfg)
 
 	if auth.roleARN != "" {
 		return assumeRoleConfig(ctx, baseCfg, auth)
@@ -139,7 +168,7 @@ func assumeRoleConfig(ctx context.Context, baseCfg aws.Config, auth awsAuth) (aw
 	}
 
 	creds := result.Credentials
-	return awsretry.Load(ctx,
+	assumedCfg, err := awsretry.Load(ctx,
 		awsconfig.WithRegion(auth.region),
 		awsconfig.WithCredentialsProvider(
 			credentials.NewStaticCredentialsProvider(
@@ -149,4 +178,8 @@ func assumeRoleConfig(ctx context.Context, baseCfg aws.Config, auth awsAuth) (aw
 			),
 		),
 	)
+	if err != nil {
+		return aws.Config{}, fmt.Errorf("load assumed role aws config: %w", err)
+	}
+	return withClientSpans(assumedCfg), nil
 }

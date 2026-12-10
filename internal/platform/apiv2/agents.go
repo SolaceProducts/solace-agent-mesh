@@ -269,7 +269,7 @@ func agentRoutes(deps *entplatform.RouteDeps, core *platpkg.PlatformCore, logger
 		{Method: http.MethodGet, Path: "/agents", Scope: rbac.ScopeAgentBuilderRead, AllowAPIKey: true, Published: true,
 			Stability: StabilityStable,
 			Doc: Doc{ID: "listAgents", Summary: "Get a list of agents",
-				Text: "Returns one page of agents, optionally only those that use one connector. Secret values are redacted.", Tag: agentsTag},
+				Text: "Returns one page of agents, optionally only those that use one connector. Secret values are redacted. Agents that Agent Mesh created for another resource it manages are left out, and so are they from the total.", Tag: agentsTag},
 			Handler: Handle(h.list, "Unable to list agents")},
 		{Method: http.MethodPost, Path: "/agents", Scope: rbac.ScopeAgentBuilderCreate, AllowAPIKey: true, Published: true,
 			Stability: StabilityStable,
@@ -279,23 +279,23 @@ func agentRoutes(deps *entplatform.RouteDeps, core *platpkg.PlatformCore, logger
 		{Method: http.MethodGet, Path: agentPath, Scope: rbac.ScopeAgentBuilderRead, AllowAPIKey: true, Published: true,
 			Stability: StabilityStable,
 			Doc: Doc{ID: "getAgent", Summary: "Get an agent",
-				Text: "Returns one agent with its deployment and runtime status. Secret values are redacted.", Tag: agentsTag},
+				Text: "Returns one agent with its deployment and runtime status. Secret values are redacted. An agent that Agent Mesh created for another resource it manages is returned only to that resource's owners and to callers who can read it; for anyone else the request fails with 404.", Tag: agentsTag},
 			Handler: Handle(h.get, "Unable to get agent")},
 		{Method: http.MethodPut, Path: agentPath, Scope: rbac.ScopeAgentBuilderUpdate, AllowAPIKey: true, Published: true,
 			Stability: StabilityStable,
 			Doc: Doc{ID: "replaceAgent", Summary: "Replace an agent",
-				Text: "Replaces the agent with the fields sent. A field left out is cleared, except toolsetConfigs and skillConfigs, which are kept unless sent as an empty array. The agent type cannot change. A deployed agent runs the new settings after an update through POST /agentDeployments.", Tag: agentsTag},
+				Text: "Replaces the agent with the fields sent. A field left out is cleared, except toolsetConfigs and skillConfigs, which are kept unless sent as an empty array. The agent type cannot change. A deployed agent runs the new settings after an update through POST /agentDeployments. For an agent that Agent Mesh created for another resource it manages, the request fails with 404 unless the caller owns that resource or can read or change it, and with 403 unless the caller owns it or can change it.", Tag: agentsTag},
 			Handler: Handle(h.update, "Unable to update agent")},
 		{Method: http.MethodDelete, Path: agentPath, Scope: rbac.ScopeAgentBuilderDelete, AllowAPIKey: true, Published: true,
 			Stability: StabilityStable,
 			Doc: Doc{ID: "deleteAgent", Summary: "Delete an agent",
-				Text: "Undeploys the agent if it is deployed, then deletes it. If the undeploy fails, the agent is kept and the request fails with 502.", Tag: agentsTag,
+				Text: "Undeploys the agent if it is deployed, then deletes it. If the undeploy fails, the agent is kept and the request fails with 502. An agent that Agent Mesh created for another resource it manages cannot be deleted on its own: the request fails with 409, or with 404 unless the caller owns that resource or can read it.", Tag: agentsTag,
 				Errors: []int{http.StatusBadGateway}},
 			Handler: Handle(h.delete, "Unable to delete agent")},
 		{Method: http.MethodPut, Path: "/agents/{id}/secretsDiff", Scope: rbac.ScopeAgentBuilderUpdate, AllowAPIKey: true, Published: true,
 			Stability: StabilityStable,
 			Doc: Doc{ID: "compareAgentSecrets", Summary: "Validate values against an agent's stored secrets",
-				Text: "Returns, for each secret setting of the agent's toolsets and skills, whether saving the values sent would keep the stored secret. Secret values are never returned.", Tag: agentsTag},
+				Text: "Returns, for each secret setting of the agent's toolsets and skills, whether saving the values sent would keep the stored secret. Secret values are never returned. For an agent that Agent Mesh created for another resource it manages, the request fails with 404 unless the caller owns that resource or can read or change it, and with 403 unless the caller owns it or can change it.", Tag: agentsTag},
 			Handler: Handle(h.secretsDiff, "Unable to compare agent secrets")},
 		{Method: http.MethodGet, Path: "/agentPlatformDefaults", Scope: rbac.ScopeAgentBuilderRead,
 			Stability: StabilityDraft,
@@ -305,18 +305,18 @@ func agentRoutes(deps *entplatform.RouteDeps, core *platpkg.PlatformCore, logger
 		{Method: http.MethodPost, Path: "/agentDeployments", Scope: rbac.ScopeAgentBuilderDeploy, AllowAPIKey: true, Published: true,
 			Stability: StabilityStable,
 			Doc: Doc{ID: "createAgentDeployment", Summary: "Initiate an agent deployment",
-				Text: "Deploys, updates, or undeploys an agent or remote agent and returns the deployment record. Send deploymentId to roll an agent back to the configuration an earlier deployment ran with. If the deploy runs and fails, the request fails with 502. If Agent Mesh refuses the settings while deploying, the request fails with 422. Both keep the deployment record, and the Location header links to it. If the server cannot deploy agents, the request fails with 503.", Tag: agentDeploymentsTag,
+				Text: "Deploys, updates, or undeploys an agent or remote agent and returns the deployment record. Send deploymentId to roll an agent back to the configuration an earlier deployment ran with. If the deploy runs and fails, the request fails with 502. If Agent Mesh refuses the settings while deploying, the request fails with 422. Both keep the deployment record, and the Location header links to it. If the server cannot deploy agents, the request fails with 503. For an agent that Agent Mesh created for another resource it manages, the request fails with 404 unless the caller owns that resource or can read or change it, and with 403 unless the caller owns it or can change it.", Tag: agentDeploymentsTag,
 				Errors: []int{http.StatusBadGateway, http.StatusServiceUnavailable}},
 			Handler: Handle(h.deploy, msgAgentDeployFailed)},
 		{Method: http.MethodGet, Path: "/agentDeployments", Scope: rbac.ScopeDeploymentRead, AllowAPIKey: true, Published: true,
 			Stability: StabilityStable,
 			Doc: Doc{ID: "listAgentDeployments", Summary: "Get a list of agent deployments",
-				Text: "Returns one page of agent and remote agent deployments, failed ones included, optionally only those of one agent.", Tag: agentDeploymentsTag},
+				Text: "Returns one page of agent and remote agent deployments, failed ones included, optionally only those of one agent. Deployments of an agent that Agent Mesh created for another resource it manages are left out, and counted out of the total, unless the caller owns that resource or can read it. Asking for such an agent with agentId returns an empty page for anyone else, as for an agent that does not exist.", Tag: agentDeploymentsTag},
 			Handler: Handle(h.listDeployments, "Unable to list agent deployments")},
 		{Method: http.MethodGet, Path: "/agentDeployments/{id}", Scope: rbac.ScopeDeploymentRead, AllowAPIKey: true, Published: true,
 			Stability: StabilityStable,
 			Doc: Doc{ID: "getAgentDeployment", Summary: "Get an agent deployment",
-				Text: "Returns one deployment of an agent or remote agent, with why it failed when it did.", Tag: agentDeploymentsTag},
+				Text: "Returns one deployment of an agent or remote agent, with why it failed when it did. A deployment of an agent that Agent Mesh created for another resource it manages is returned only to that resource's owners and to callers who can read it; for anyone else the request fails with 404.", Tag: agentDeploymentsTag},
 			Handler: Handle(h.getDeployment, "Unable to get agent deployment")},
 	}
 	if deps.UsersSvc != nil {
@@ -325,7 +325,7 @@ func agentRoutes(deps *entplatform.RouteDeps, core *platpkg.PlatformCore, logger
 			Stability:   StabilityDraft,
 			Deprecation: isSystemUserFieldDeprecation,
 			Doc: Doc{ID: "listAgentAccess", Summary: "Get a list of the users who can invoke a agent",
-				Text: "Returns one page of the users whose roles let them invoke the agent, optionally only those matching the search text. If user roles cannot be read, the request fails with 503.", Tag: agentsTag,
+				Text: "Returns one page of the users whose roles let them invoke the agent, optionally only those matching the search text. If user roles cannot be read, the request fails with 503. For an agent that Agent Mesh created for another resource it manages, the request fails with 404 unless the caller owns that resource or can read it.", Tag: agentsTag,
 				Errors: []int{http.StatusServiceUnavailable}},
 			Handler: Handle(h.access, "Unable to list agent access")})
 	}
@@ -376,7 +376,7 @@ func (h *agentHandler) create(ctx context.Context, req CreateAgentRequest) (Agen
 }
 
 func (h *agentHandler) get(ctx context.Context, req IDRequest) (Agent, error) {
-	resp, err := h.svc.GetByID(ctx, req.ID)
+	resp, err := h.svc.GetVisible(ctx, req.ID)
 	if err != nil {
 		return Agent{}, err
 	}
@@ -384,6 +384,9 @@ func (h *agentHandler) get(ctx context.Context, req IDRequest) (Agent, error) {
 }
 
 func (h *agentHandler) update(ctx context.Context, req UpdateAgentRequest) (Agent, error) {
+	if err := h.svc.RequireChangeable(ctx, req.ID); err != nil {
+		return Agent{}, err
+	}
 	skillIDs := nonNilList(req.SkillIDs)
 	update := entplatform.UpdateAgentRequest{
 		Name:                     req.Name,
@@ -451,6 +454,9 @@ func (h *agentHandler) secretsDiff(ctx context.Context, req AgentSecretsDiffRequ
 		ToolsetConfigs: toToolsetConfigBindings(req.Values.ToolsetConfigs),
 		SkillConfigs:   toSkillConfigBindings(req.Values.SkillConfigs),
 	}
+	if err := h.svc.RequireChangeable(ctx, req.ID); err != nil {
+		return SecretsDiffResult{}, err
+	}
 	diff, err := h.svc.GetOverlaySecretsDiff(ctx, req.ID, candidate)
 	if err != nil {
 		return SecretsDiffResult{}, err
@@ -487,6 +493,9 @@ func (h *agentHandler) platformDefaults(context.Context, struct{}) (AgentPlatfor
 }
 
 func (h *agentHandler) access(ctx context.Context, req componentAccessRequest) (List[UserAccess], error) {
+	if err := h.svc.RequireVisible(ctx, req.ID); err != nil {
+		return List[UserAccess]{}, err
+	}
 	resp, err := h.users.ListAgentAccess(ctx, req.ID, accessQuery(req))
 	if err != nil {
 		return List[UserAccess]{}, err

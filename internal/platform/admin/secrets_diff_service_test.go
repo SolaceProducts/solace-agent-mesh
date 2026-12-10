@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"testing"
 
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/runas"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 )
 
@@ -28,7 +29,7 @@ func TestGatewayService_GetValuesCleartext_ReturnsUnredacted(t *testing.T) {
 		Description: "Gateway for cleartext-accessor testing",
 		Type:        "slack",
 		Values:      map[string]any{"bot_token": "xoxb-stored", "app_token": "xapp-stored", "channel": "#ops"},
-	}, "user1")
+	}, runas.PlatformCaller("user1"))
 	if err != nil {
 		t.Fatalf("create gateway: %v", err)
 	}

@@ -822,7 +822,7 @@ func TestRunResultsRouteReadsAWorkflowTrialsCostFromTheSpendLedger(t *testing.T)
 		t.Fatalf("file spend: %v", err)
 	}
 
-	rec := f.api.call(http.MethodGet, fmt.Sprintf(resultsOfRunFormat, f.runID), nil, rbac.ScopeEvaluationRead)
+	rec := f.api.call(http.MethodGet, fmt.Sprintf(resultsOfRunFormat, f.runID), nil, rbac.ScopeEvaluationRead, rbac.ScopeReadUsage)
 
 	expectStatus(t, rec, http.StatusOK)
 	var body struct {

@@ -238,6 +238,7 @@ func TestTwoSTRs_ToolIsBoundToTheOneThatServesIt(t *testing.T) {
 	if err := os.Rename(filepath.Join(dirA, "alphapkg"), filepath.Join(dirB, "alphapkg")); err != nil {
 		t.Fatal(err)
 	}
+	answerListsGone(&strA.platform, alphaTool)
 	strA.signalReconcile(reconcileReasonPush)
 	strB.signalReconcile(reconcileReasonPush)
 

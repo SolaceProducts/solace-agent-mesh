@@ -13,6 +13,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/runas"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 )
 
@@ -89,7 +90,7 @@ func acceptsALinkAgentOnlyWhileItIsDeployed(t *testing.T, h *linkE2E) {
 	t.Helper()
 	created, err := h.gatewaySvc.Create(h.ctx, CreateGatewayRequest{
 		Name: "partner-link", Description: partnerLinkDescription, Type: "agent_link",
-	}, "alice@example.com")
+	}, runas.PlatformCaller("alice@example.com"))
 	if err != nil {
 		t.Fatalf("create the agent_link entrypoint: %v", describeValidationError(err))
 	}
@@ -193,7 +194,7 @@ func anotherLinkAgentStaysConnected(t *testing.T, h *linkE2E) {
 	t.Helper()
 	created, err := h.gatewaySvc.Create(h.ctx, CreateGatewayRequest{
 		Name: "partner-link", Description: partnerLinkDescription, Type: "agent_link",
-	}, "alice@example.com")
+	}, runas.PlatformCaller("alice@example.com"))
 	if err != nil {
 		t.Fatalf("create the agent_link entrypoint: %v", describeValidationError(err))
 	}

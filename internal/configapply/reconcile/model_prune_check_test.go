@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/configapply/wire"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/apiv2"
 )
 
 func pruningModelPlan() *PlanResult {
@@ -27,11 +28,16 @@ func decisionAppConfig(nested bool, key, alias string) map[string]any {
 	return map[string]any{"decision": decision, "nodes": []any{}}
 }
 
+func toolModelOverride(alias string) []apiv2.ToolsetConfig {
+	return []apiv2.ToolsetConfig{{ToolsetName: "ledger", ConfigValues: map[string]any{"summarize": map[string]any{"_model_alias": alias}}}}
+}
+
 func TestCheckPrunedModelReferences_Conflicts(t *testing.T) {
 	cases := []struct {
 		name     string
 		agents   *agentKindPlan
 		wfs      *workflowKindPlan
+		toolsets *toolsetPlan
 		wantKind string
 		wantName string
 	}{
@@ -65,11 +71,41 @@ func TestCheckPrunedModelReferences_Conflicts(t *testing.T) {
 			wfs:      &workflowKindPlan{Unchanged: []workflowOp{{Name: "triage", Create: wire.CreateWorkflowRequest{AppConfig: decisionAppConfig(false, "modelAlias", "old-m")}}}},
 			wantKind: "workflow", wantName: "triage",
 		},
+		{
+			name:     "agent create overriding a toolset tool's model",
+			agents:   &agentKindPlan{Creates: []agentOp{{Name: "fresh", Create: wire.CreateAgentRequest{ToolsetConfigs: toolModelOverride("old-m")}}}},
+			wantKind: "agent", wantName: "fresh",
+		},
+		{
+			name:     "agent update overriding a skill tool's model",
+			agents:   &agentKindPlan{Updates: []agentOp{{Name: "keeper", Update: wire.UpdateAgentRequest{SkillConfigs: []apiv2.SkillConfig{{SkillID: "s1", ConfigValues: map[string]map[string]any{"render": {"_model_alias": "old-m"}}}}}}}},
+			wantKind: "agent", wantName: "keeper",
+		},
+		{
+			name:     "unchanged agent overriding a toolset tool's model",
+			agents:   &agentKindPlan{Unchanged: []agentOp{{Name: "idle", Actual: &wire.AgentResponse{ToolsetConfigs: toolModelOverride("old-m")}}}},
+			wantKind: "agent", wantName: "idle",
+		},
+		{
+			name:     "toolset create with a flat tool model",
+			toolsets: &toolsetPlan{Creates: []toolsetOp{{Name: "ledger", Desired: &toolsetDesired{config: map[string]any{"_model_alias": "old-m"}}}}},
+			wantKind: "toolset", wantName: "ledger",
+		},
+		{
+			name:     "toolset update with a per-tool model",
+			toolsets: &toolsetPlan{Updates: []toolsetOp{{Name: "ledger", Desired: &toolsetDesired{config: map[string]any{"summarize": map[string]any{"_model_alias": "old-m"}}}}}},
+			wantKind: "toolset", wantName: "ledger",
+		},
+		{
+			name:     "unchanged toolset naming the model",
+			toolsets: &toolsetPlan{Unchanged: []toolsetOp{{Name: "ledger", Desired: &toolsetDesired{config: map[string]any{"_model_alias": "old-m", "summarize": map[string]any{"_model_alias": "old-m"}}}}}},
+			wantKind: "toolset", wantName: "ledger",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			plan := pruningModelPlan()
-			plan.Agents, plan.Workflows = tc.agents, tc.wfs
+			plan.Agents, plan.Workflows, plan.Toolsets = tc.agents, tc.wfs, tc.toolsets
 			err := checkPrunedModelReferences(plan)
 			want := `model "old-m" is deleted by this apply but ` + tc.wantKind + ` "` + tc.wantName + `" still uses it; point it at another model or keep the model`
 			if err == nil || err.Error() != want {

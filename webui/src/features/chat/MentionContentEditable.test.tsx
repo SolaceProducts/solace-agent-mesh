@@ -124,3 +124,49 @@ describe("MentionContentEditable paste handling", () => {
         expect(document.execCommand).toHaveBeenCalled();
     });
 });
+
+describe("MentionContentEditable accessibility semantics", () => {
+    test("is a named multi-line textbox exposing its placeholder", () => {
+        renderEditable();
+        const input = screen.getByRole("textbox", { name: "Message" });
+        expect(input).toHaveAttribute("aria-multiline", "true");
+        expect(input).toHaveAttribute("aria-placeholder", "Type here...");
+        expect(input).not.toHaveAttribute("aria-disabled");
+    });
+
+    test("hides the visual placeholder overlay so the placeholder is read once", () => {
+        renderEditable();
+        expect(screen.getByText("Type here...")).toHaveAttribute("aria-hidden", "true");
+    });
+
+    test("is in the tab order while enabled", () => {
+        renderEditable();
+        expect(screen.getByRole("textbox")).toHaveAttribute("tabindex", "0");
+    });
+
+    test("leaves the tab order while disabled", () => {
+        renderEditable({ disabled: true });
+        expect(screen.getByRole("textbox")).toHaveAttribute("tabindex", "-1");
+    });
+
+    test("uses a custom accessible name and marks itself disabled", () => {
+        renderEditable({ ariaLabel: "Reply", disabled: true });
+        expect(screen.getByRole("textbox", { name: "Reply" })).toHaveAttribute("aria-disabled", "true");
+    });
+
+    test("has no autocomplete or descendant references without an active mention", () => {
+        renderEditable();
+        const input = screen.getByRole("textbox");
+        expect(input).not.toHaveAttribute("aria-autocomplete");
+        expect(input).not.toHaveAttribute("aria-controls");
+        expect(input).not.toHaveAttribute("aria-activedescendant");
+    });
+
+    test("points at the mention listbox and its active option", () => {
+        renderEditable({ activeMention: { listboxId: "lb", optionId: "lb-option-1" } });
+        const input = screen.getByRole("textbox");
+        expect(input).toHaveAttribute("aria-autocomplete", "list");
+        expect(input).toHaveAttribute("aria-controls", "lb");
+        expect(input).toHaveAttribute("aria-activedescendant", "lb-option-1");
+    });
+});

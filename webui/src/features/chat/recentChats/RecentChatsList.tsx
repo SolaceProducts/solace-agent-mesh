@@ -6,29 +6,26 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { cva } from "class-variance-authority";
 import { AlertCircle, MessageCircle, Share2 } from "lucide-react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useLocation } from "react-router-dom";
 
-import { useMarkSessionViewed, useRecentSessions } from "@/api/sessions";
-import { useMarkShareViewed, useSharedWithMe } from "@/api/share";
+import { useMarkSessionViewed } from "@/api/sessions";
+import { useMarkShareViewed } from "@/api/share";
 
+import { useChatSessionHref } from "@/providers/chat/useChatSessionNavigation";
 import { useChatContext, useConfigContext } from "@/providers/contexts";
 
-import { clickableNodeProps } from "@/utils/nodeInteraction";
-
-import type { SharedWithMeItem } from "@/types/share";
-
 import { useSessionActions, useTitleAnimation } from "@/features/chat/hooks";
-import { isSessionUserVisible } from "@/features/chat/recentChats/recentChatsPageUtils";
 import { MAX_RECENT_CHATS } from "@/features/navigation/constants";
 
-import { SessionIcon } from "@/common";
-import { useBuilderEnabled, useChatRoute, useIsAutoTitleGenerationEnabled, useIsChatSharingEnabled } from "@/hooks";
+import { ChatRowLink, SessionIcon } from "@/common";
+import { useIsAutoTitleGenerationEnabled, useIsChatSharingEnabled } from "@/hooks";
 import type { Session } from "@/types";
 import { Spinner, Tooltip, TooltipContent, TooltipTrigger } from "@/ui";
-import { hasUnseenShare, hasUnseenUpdates, resolveAgentSessionRoute, toEpochMs } from "@/utils";
+import { cn, hasUnseenShare, hasUnseenUpdates, resolveAgentSessionRoute, sharedChatPath, toEpochMs } from "@/utils";
 
-import { mergeRecentEntries, type RecentEntry } from "./recentEntries";
+import { isActiveSession, isActiveShare, useActiveChatEntry } from "./activeChatEntry";
 import { SessionActionMenu } from "./SessionActionMenu";
+import { useVisibleRecentEntries } from "./useVisibleRecentEntries";
 
 const sessionButtonStyles = cva(["relative", "flex", "h-[42px]", "w-full", "cursor-pointer", "items-center", "gap-2", "pr-4", "pl-6", "text-left", "transition-colors", "hover:bg-(--darkSurface-bgHover)"], {
     variants: {
@@ -109,24 +106,16 @@ interface RecentChatsListProps {
 }
 
 export function RecentChatsList({ maxItems = MAX_RECENT_CHATS, agentId }: Readonly<RecentChatsListProps>) {
-    const navigate = useNavigate();
     const location = useLocation();
-    const { sessionId, handleSwitchSession, currentTaskId, agentSessionRoutes, sessionListExcludeAgentIds } = useChatContext();
+    const { sessionId, currentTaskId, agentSessionRoutes } = useChatContext();
     const { persistenceEnabled } = useConfigContext();
     const chatSharingEnabled = useIsChatSharingEnabled();
-    const chatRoute = useChatRoute();
+    const sessionHref = useChatSessionHref();
+    const activeEntry = useActiveChatEntry();
 
-    const builderEnabled = useBuilderEnabled();
-    const { editingSessionId, editingSessionName, setEditingSessionName, inputRef, beginRename, commitRename, cancelRename, renameWithAI, regeneratingTitleForSession, move, remove, goToProject, share } = useSessionActions();
+    const { editingSessionId, editingSessionName, setEditingSessionName, inputRef, beginRename, commitRename, cancelRename, renameWithAI, regeneratingTitleForSession, move, remove, goToProject, goToSchedule, share } = useSessionActions();
 
-    const { data: rawSessionsData, isLoading, isFetching, isError, refetch } = useRecentSessions(maxItems, agentId);
-    const rawSessions = useMemo(() => rawSessionsData ?? [], [rawSessionsData]);
-
-    const sessions = useMemo(() => {
-        const excludeSet = new Set(sessionListExcludeAgentIds ?? []);
-        return rawSessions.filter(s => isSessionUserVisible(s, builderEnabled) && (!s.agentId || !excludeSet.has(s.agentId)));
-    }, [rawSessions, sessionListExcludeAgentIds, builderEnabled]);
-    const { data: sharedItems = [] } = useSharedWithMe();
+    const { data: rawSessionsData, sessions, entries, isLoading, isFetching, isError, refetch } = useVisibleRecentEntries(maxItems, agentId);
     const markViewedMutation = useMarkSessionViewed();
     const markShareViewedMutation = useMarkShareViewed();
 
@@ -173,32 +162,14 @@ export function RecentChatsList({ maxItems = MAX_RECENT_CHATS, agentId }: Readon
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [currentTaskId, taskMapVersion]);
 
-    const entries = useMemo<RecentEntry[]>(() => mergeRecentEntries(sessions, sharedItems, { maxItems, includeShared: chatSharingEnabled && !agentId }), [sessions, sharedItems, chatSharingEnabled, maxItems, agentId]);
-
-    const handleSessionClick = async (clickedSession: Session) => {
-        const route = resolveAgentSessionRoute(clickedSession, agentSessionRoutes) || "/chat";
-        if (route !== "/chat") {
-            window.dispatchEvent(
-                new CustomEvent("agent-session-navigate", {
-                    detail: { sessionId: clickedSession.id, route, agentId: clickedSession.agentId, isEphemeralTest: clickedSession.isEphemeralTest === true },
-                })
-            );
-            return;
-        }
-        navigate(chatRoute);
-        await handleSwitchSession(clickedSession.id);
-        markViewedMutation.mutate(clickedSession.id);
-    };
-
-    const handleSharedClick = async (item: SharedWithMeItem) => {
-        markShareViewedMutation.mutate(item.id);
-        const isEditor = item.accessLevel === "resource_editor" && item.sessionId;
-        if (isEditor && item.sessionId) {
-            navigate(chatRoute);
-            await handleSwitchSession(item.sessionId);
-        } else {
-            navigate(`/shared-chat/${item.id}`);
-        }
+    const handleSessionClick = (clickedSession: Session) => {
+        const route = resolveAgentSessionRoute(clickedSession, agentSessionRoutes);
+        if (!route) return;
+        window.dispatchEvent(
+            new CustomEvent("agent-session-navigate", {
+                detail: { sessionId: clickedSession.id, route, agentId: clickedSession.agentId, isEphemeralTest: clickedSession.isEphemeralTest === true },
+            })
+        );
     };
 
     const recentNotReady = rawSessionsData === undefined && isFetching;
@@ -237,7 +208,7 @@ export function RecentChatsList({ maxItems = MAX_RECENT_CHATS, agentId }: Readon
                 if (entry.kind === "session") {
                     const { session } = entry;
                     const displayName = session.name?.trim() || "New Chat";
-                    const isActive = session.id === sessionId;
+                    const isActive = isActiveSession(activeEntry, session.id);
                     const hasUnseen = !isActive && hasUnseenUpdates(session);
 
                     if (editingSessionId === session.id) {
@@ -268,7 +239,13 @@ export function RecentChatsList({ maxItems = MAX_RECENT_CHATS, agentId }: Readon
                     return (
                         <Tooltip key={`session-${session.id}`}>
                             <TooltipTrigger asChild>
-                                <div {...clickableNodeProps(() => handleSessionClick(session))} className={`${sessionButtonStyles({ active: isActive })} group`}>
+                                <ChatRowLink
+                                    to={sessionHref(session)}
+                                    onActivate={() => handleSessionClick(session)}
+                                    onFollow={() => markViewedMutation.mutate(session.id)}
+                                    aria-current={isActive ? "page" : undefined}
+                                    className={cn(sessionButtonStyles({ active: isActive }), "group")}
+                                >
                                     {hasUnseen && <span aria-label="Unseen updates" className="absolute top-1/2 left-[10px] h-[38px] w-1 -translate-y-1/2 rounded-sm bg-(--info-wMain)" />}
                                     <SessionIcon session={session} className="text-(--darkSurface-textMuted)" />
                                     <div className="min-w-0 flex-1">
@@ -281,11 +258,12 @@ export function RecentChatsList({ maxItems = MAX_RECENT_CHATS, agentId }: Readon
                                         onMove={move}
                                         onDelete={remove}
                                         onGoToProject={goToProject}
+                                        onGoToSchedule={goToSchedule}
                                         onShare={chatSharingEnabled ? share : undefined}
                                         isRegeneratingTitle={regeneratingTitleForSession === session.id}
                                         triggerClassName="text-(--darkSurface-textMuted) opacity-0 hover:text-(--darkSurface-text) group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 max-md:opacity-100"
                                     />
-                                </div>
+                                </ChatRowLink>
                             </TooltipTrigger>
                             <TooltipContent side="right">{displayName}</TooltipContent>
                         </Tooltip>
@@ -293,16 +271,17 @@ export function RecentChatsList({ maxItems = MAX_RECENT_CHATS, agentId }: Readon
                 }
 
                 const { shared } = entry;
+                const isSharedActive = isActiveShare(activeEntry, shared.id);
                 return (
                     <Tooltip key={`shared-${shared.id}`}>
                         <TooltipTrigger asChild>
-                            <button onClick={() => handleSharedClick(shared)} className={sessionButtonStyles({ active: false })}>
+                            <ChatRowLink to={sharedChatPath(shared.id)} onFollow={() => markShareViewedMutation.mutate(shared.id)} aria-current={isSharedActive ? "page" : undefined} className={sessionButtonStyles({ active: isSharedActive })}>
                                 {hasUnseenShare(shared) && <span aria-label="Unseen updates" className="absolute top-1/2 left-[10px] h-[38px] w-1 -translate-y-1/2 rounded-sm bg-(--info-wMain)" />}
                                 <Share2 className="h-4 w-4 flex-shrink-0 text-(--darkSurface-textMuted)" aria-label="Shared with me" />
                                 <div className="min-w-0 flex-1">
-                                    <span className={sessionTextStyles({ active: false, animation: "none" })}>{shared.title}</span>
+                                    <span className={sessionTextStyles({ active: isSharedActive, animation: "none" })}>{shared.title}</span>
                                 </div>
-                            </button>
+                            </ChatRowLink>
                         </TooltipTrigger>
                         <TooltipContent side="right">
                             Shared by {shared.ownerEmail}: {shared.title}

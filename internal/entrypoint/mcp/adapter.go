@@ -35,6 +35,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/httputil"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/idgen"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/observability"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/observability/tracing"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/taxonomy"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/tool"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/trust"
@@ -397,7 +398,10 @@ func (a *Adapter) wrapCORS(h http.Handler) http.Handler {
 		origins = a.cfg.CORSAllowedOrigins
 		re = a.cfg.compiledCORSRegex
 	}
-	return httputil.CORSMiddlewareWithExposedHeaders(origins, re, mcpExposedHeaders)(h)
+	if len(origins) == 0 {
+		origins = []string{"*"}
+	}
+	return httputil.CORSMiddlewareWithoutCredentials(origins, re, mcpExposedHeaders)(h)
 }
 
 var mcpExposedHeaders = []string{server.HeaderKeySessionID, server.HeaderKeyProtocolVersion}
@@ -908,6 +912,16 @@ func toolCallAttribution(caller *auth.Subject) string {
 	return mcpNoIdentityUserID
 }
 
+func inboundTraceContext(request mcp.CallToolRequest) (string, string) {
+	if meta := request.Params.Meta; meta != nil {
+		if traceparent, _ := meta.AdditionalFields[tracing.PropTraceParent].(string); traceparent != "" {
+			tracestate, _ := meta.AdditionalFields[tracing.PropTraceState].(string)
+			return traceparent, tracestate
+		}
+	}
+	return request.Header.Get(tracing.PropTraceParent), request.Header.Get(tracing.PropTraceState)
+}
+
 func (a *Adapter) callTool(ctx context.Context, toolName string, request mcp.CallToolRequest) (*mcp.CallToolResult, string, error) {
 	message := request.GetString("message", "")
 	if message == "" {
@@ -973,9 +987,10 @@ func (a *Adapter) callTool(ctx context.Context, toolName string, request mcp.Cal
 		return nil, entrypoint.SubmitFailureReason(err), fmt.Errorf("record task: %w", err)
 	}
 
-	if err := a.core.SubmitTaskAttributedTo(ctx, mapping.agentName, taskID, msg, caller, userID); err != nil {
+	if err := a.core.SubmitTaskAttributedTo(ctx, mapping.agentName, taskID, msg, caller, userID,
+		entrypoint.WithInboundTraceContext(inboundTraceContext(request))); err != nil {
 		a.removeTask(taskID)
-		if entrypoint.IsBudgetRefusal(err) || entrypoint.IsBudgetUnconfirmed(err) || entrypoint.IsAgentNotAvailable(err) {
+		if entrypoint.IsBudgetRefusal(err) || entrypoint.IsBudgetUnconfirmed(err) || entrypoint.IsAgentNotAvailable(err) || entrypoint.IsAccessUnconfirmed(err) {
 			return mcp.NewToolResultError(a.core.SubmitFailureText(err, false)), entrypoint.SubmitFailureReason(err), nil
 		}
 		return nil, entrypoint.SubmitFailureReason(err), fmt.Errorf("submit task: %w", err)

@@ -20,6 +20,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/control"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/auth"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/store"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/features"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/idgen"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/runtime"
 )
@@ -155,7 +156,7 @@ func TestActiveSweepArmsTheHardTimeoutForAHeldTaskWithNoTimer(t *testing.T) {
 	if err := active.tasks.Register(taskID, "agent-a", "user-1", TaskIdentity{}); err != nil {
 		t.Fatal(err)
 	}
-	active.pauseTaskTimeoutForUserInput(taskID, "req-1")
+	active.pauseTaskTimeoutForUserInput(taskID, "req-1", 0)
 	standby.tasks.ClearWaiting(taskID, "req-1")
 
 	active.takeAppTasks(t.Context(), active.tasks.(taskRecordSweeper))
@@ -311,10 +312,182 @@ func TestSweepEndsTheAppsTasksAtAnUndeployedAgent(t *testing.T) {
 	}
 }
 
+type restartedGateway struct {
+	core    *GatewayCore
+	adapter *recordingAdapter
+}
+
+func restartOverTheSameDatabase(t *testing.T, durableResume bool, oldTasks func(previous *GatewayCore), wrap func(broker.Broker) broker.Broker) restartedGateway {
+	t.Helper()
+	dbURL := store.TestDBURL(t)
+	reg := features.NewRegistry()
+	reg.Register(features.Definition{Key: features.KeyDurableTaskResume, Name: "durable", Default: durableResume})
+	newCore := func(brk broker.Broker, adapter *recordingAdapter) *GatewayCore {
+		if err := brk.Connect(t.Context()); err != nil {
+			t.Fatalf("connect broker: %v", err)
+		}
+		core := NewGatewayCore(adapter, map[string]any{
+			"namespace":            "test-ns",
+			"gateway_id":           "test-gw",
+			"task_timeout_seconds": 60,
+			"session_service":      map[string]any{"type": "sql", "database_url": dbURL},
+		})
+		core.SetServices(runtime.NewRuntime(brk, nil, runtime.WithFeatureRegistry(reg)).Services())
+		if err := core.Init(t.Context(), nil); err != nil {
+			t.Fatalf("Init: %v", err)
+		}
+		core.logger = silentLogger()
+		t.Cleanup(func() { _ = core.db.Close() })
+		return core
+	}
+
+	oldTasks(newCore(broker.NewDevBroker(), &recordingAdapter{}))
+
+	adapter := &recordingAdapter{}
+	restarted := newCore(wrap(startedAfterTheOldTasks(broker.NewDevBroker())), adapter)
+	restarted.eventBindActive.Store(true)
+	restarted.agents.AddOrUpdate(a2a.AgentCard{Name: "agent-a"})
+	return restartedGateway{core: restarted, adapter: adapter}
+}
+
+func (r restartedGateway) register(t *testing.T, taskIDs ...string) {
+	t.Helper()
+	for _, id := range taskIDs {
+		if err := r.core.tasks.Register(id, "agent-a", "user-1", TaskIdentity{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func (r restartedGateway) firstSweep(t *testing.T) {
+	t.Helper()
+	r.core.takeAppTasks(t.Context(), r.core.tasks.(taskRecordSweeper))
+}
+
+func (r restartedGateway) sweepAt(t *testing.T, now time.Time) {
+	t.Helper()
+	held, ok := r.core.tasks.(taskRecordSweeper).takeAll(t.Context(), r.core.instanceID)
+	if !ok {
+		t.Fatal("takeAll failed")
+	}
+	r.core.endTasksLostWithTheBroker(t.Context(), held, now)
+}
+
+func (r restartedGateway) lostOnRestartErrors() int {
+	r.adapter.mu.Lock()
+	defer r.adapter.mu.Unlock()
+	n := 0
+	for _, e := range r.adapter.errors {
+		if e.Code == TaskLostWithTheBrokerErrorCode && e.Message == TaskLostOnRestartText {
+			n++
+		}
+	}
+	return n
+}
+
+func (r restartedGateway) wantRunning(t *testing.T, want bool, taskIDs ...string) {
+	t.Helper()
+	for _, id := range taskIDs {
+		if got := r.core.IsTaskRunning(id); got != want {
+			t.Errorf("task %s running = %v, want %v", id, got, want)
+		}
+		if want {
+			r.core.cancelTaskTimeout(id)
+		}
+	}
+}
+
+const taskRecordTimePrecision = time.Millisecond
+
+type restartedInMemoryBroker struct {
+	broker.Broker
+	startedAt time.Time
+}
+
+func (b restartedInMemoryBroker) InMemorySince() (time.Time, bool) { return b.startedAt, true }
+
+func startedAfterTheOldTasks(b broker.Broker) broker.Broker {
+	return restartedInMemoryBroker{Broker: b, startedAt: time.Now().Add(taskRecordTimePrecision)}
+}
+
+func sameBroker(b broker.Broker) broker.Broker { return b }
+
+type redeliveringBroker struct {
+	broker.Broker
+}
+
+func TestRestartWithoutDurableResumeEndsTheTasksTheBrokerLost(t *testing.T) {
+	lost, paused, fresh := idgen.New(), idgen.New(), idgen.New()
+	r := restartOverTheSameDatabase(t, false, func(previous *GatewayCore) {
+		for _, id := range []string{lost, paused} {
+			if err := previous.tasks.Register(id, "agent-a", "user-1", TaskIdentity{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		previous.tasks.SetWaiting(paused, "req-1")
+	}, sameBroker)
+	r.register(t, fresh)
+
+	r.firstSweep(t)
+
+	r.wantRunning(t, false, lost, paused)
+	r.wantRunning(t, true, fresh)
+	if got := r.lostOnRestartErrors(); got != 2 {
+		t.Errorf("lost-on-restart errors sent = %d, want 2", got)
+	}
+}
+
+func TestRestartWithDurableResumeGivesOldTasksTimeToBeAdopted(t *testing.T) {
+	silent, adopted, paused, fresh := idgen.New(), idgen.New(), idgen.New(), idgen.New()
+	r := restartOverTheSameDatabase(t, true, func(previous *GatewayCore) {
+		for _, id := range []string{silent, adopted, paused} {
+			if err := previous.tasks.Register(id, "agent-a", "user-1", TaskIdentity{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		previous.tasks.SetWaiting(paused, "req-1")
+	}, sameBroker)
+	r.register(t, fresh)
+	start := time.Now()
+
+	r.firstSweep(t)
+	r.wantRunning(t, true, silent, adopted, paused, fresh)
+
+	r.core.handleStatusEvent(t.Context(), workingStatusMessage(t, adopted))
+	r.core.tasks.ClearWaiting(paused, "req-1")
+	r.sweepAt(t, start.Add(adoptionGrace-time.Second))
+	r.wantRunning(t, true, silent)
+
+	r.sweepAt(t, time.Now().Add(adoptionGrace))
+
+	r.wantRunning(t, false, silent)
+	r.wantRunning(t, true, adopted, paused, fresh)
+	if got := r.lostOnRestartErrors(); got != 1 {
+		t.Errorf("lost-on-restart errors sent = %d, want 1 for the task no agent picked up", got)
+	}
+}
+
+func TestRestartOnARedeliveringBrokerLeavesOldTasksAlone(t *testing.T) {
+	old := idgen.New()
+	r := restartOverTheSameDatabase(t, false, func(previous *GatewayCore) {
+		if err := previous.tasks.Register(old, "agent-a", "user-1", TaskIdentity{}); err != nil {
+			t.Fatal(err)
+		}
+	}, func(b broker.Broker) broker.Broker { return redeliveringBroker{Broker: b} })
+
+	r.firstSweep(t)
+	r.sweepAt(t, time.Now().Add(adoptionGrace))
+
+	r.wantRunning(t, true, old)
+	if got := r.lostOnRestartErrors(); got != 0 {
+		t.Errorf("lost-on-restart errors sent = %d, want none when the broker redelivers", got)
+	}
+}
+
 func TestHardTimeoutDefersWhenTheRowCannotBeRead(t *testing.T) {
 	db := store.TestDB(t)
 	core, adapter := newCapturingCoreWithHard(t, 1, 2)
-	core.tasks = NewDBTaskRegistry(store.NewTaskRecordRepo(db, "gw-test"), silentLogger())
+	core.tasks = NewDBTaskRegistry(store.NewTaskRecordRepo(db, "gw-test"), silentLogger(), "")
 	taskID := idgen.New()
 	if err := core.tasks.Register(taskID, "agent-a", "user-1", TaskIdentity{}); err != nil {
 		t.Fatal(err)
@@ -342,7 +515,7 @@ func TestHardTimeoutDefersWhenTheRowCannotBeRead(t *testing.T) {
 func TestHardTimeoutRetryKeepsTimersArmedMeanwhile(t *testing.T) {
 	db := store.TestDB(t)
 	core, adapter := newCapturingCoreWithHard(t, 60, 120)
-	core.tasks = NewDBTaskRegistry(store.NewTaskRecordRepo(db, "gw-test"), silentLogger())
+	core.tasks = NewDBTaskRegistry(store.NewTaskRecordRepo(db, "gw-test"), silentLogger(), "")
 	fresh, waiting := idgen.New(), idgen.New()
 	for _, id := range []string{fresh, waiting} {
 		if err := core.tasks.Register(id, "agent-a", "user-1", TaskIdentity{}); err != nil {
@@ -380,7 +553,7 @@ func TestTimerCallbacksLeaveATaskAnotherInstanceHolds(t *testing.T) {
 	db := store.TestDB(t)
 	repo := store.NewTaskRecordRepo(db, "gw-test")
 	core, adapter := newCapturingCoreWithHard(t, 60, 120)
-	core.tasks = NewDBTaskRegistry(repo, silentLogger())
+	core.tasks = NewDBTaskRegistry(repo, silentLogger(), "")
 	taskID := idgen.New()
 	if err := core.tasks.Register(taskID, "", "user-1", TaskIdentity{}); err != nil {
 		t.Fatal(err)
@@ -413,7 +586,7 @@ func TestTimerCallbacksLeaveATaskAnotherInstanceHolds(t *testing.T) {
 
 func TestClearWaitingRetriesOnTheNextSweep(t *testing.T) {
 	db := store.TestDB(t)
-	reg := NewDBTaskRegistry(store.NewTaskRecordRepo(db, "gw-test"), silentLogger()).(*dbTaskRegistry)
+	reg := NewDBTaskRegistry(store.NewTaskRecordRepo(db, "gw-test"), silentLogger(), "").(*dbTaskRegistry)
 	ctx := t.Context()
 	taskID := idgen.New()
 	if err := reg.Register(taskID, "agent-a", "user-1", TaskIdentity{}); err != nil {
@@ -484,7 +657,7 @@ func TestEventBindState_StandbyClearsTimersAndActiveRearms(t *testing.T) {
 func TestSoftWarningSkipsWhenTheRowCannotBeRead(t *testing.T) {
 	db := store.TestDB(t)
 	core, adapter := newCapturingCoreWithHard(t, 1, 2)
-	core.tasks = NewDBTaskRegistry(store.NewTaskRecordRepo(db, "gw-test"), silentLogger())
+	core.tasks = NewDBTaskRegistry(store.NewTaskRecordRepo(db, "gw-test"), silentLogger(), "")
 	taskID := idgen.New()
 	if err := core.tasks.Register(taskID, "agent-a", "user-1", TaskIdentity{}); err != nil {
 		t.Fatal(err)
@@ -519,7 +692,7 @@ func TestTimerCallbacksDoNothingOnStandby(t *testing.T) {
 
 func TestRemoveRetriesAFailedDeleteOnTheNextSweep(t *testing.T) {
 	db := store.TestDB(t)
-	reg := NewDBTaskRegistry(store.NewTaskRecordRepo(db, "gw-test"), silentLogger()).(*dbTaskRegistry)
+	reg := NewDBTaskRegistry(store.NewTaskRecordRepo(db, "gw-test"), silentLogger(), "").(*dbTaskRegistry)
 	ctx := t.Context()
 	taskID := idgen.New()
 	if err := reg.Register(taskID, "agent-a", "user-1", TaskIdentity{}); err != nil {
@@ -561,7 +734,7 @@ func TestRemoveRetriesAFailedDeleteOnTheNextSweep(t *testing.T) {
 
 func TestRegisterAfterAFailedDeleteKeepsTheRow(t *testing.T) {
 	db := store.TestDB(t)
-	reg := NewDBTaskRegistry(store.NewTaskRecordRepo(db, "gw-test"), silentLogger()).(*dbTaskRegistry)
+	reg := NewDBTaskRegistry(store.NewTaskRecordRepo(db, "gw-test"), silentLogger(), "").(*dbTaskRegistry)
 	ctx := t.Context()
 	taskID := idgen.New()
 	if err := reg.Register(taskID, "agent-a", "user-1", TaskIdentity{}); err != nil {
@@ -626,7 +799,7 @@ func TestTimerCallbacksRunUnderADeadlineOnABoundedPool(t *testing.T) {
 func TestDBTaskRegistry_WaitingFollowsTheRow(t *testing.T) {
 	db := store.TestDB(t)
 	repo := store.NewTaskRecordRepo(db, "gw-test")
-	reg := NewDBTaskRegistry(repo, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	reg := NewDBTaskRegistry(repo, slog.New(slog.NewTextHandler(io.Discard, nil)), "")
 	taskID := idgen.New()
 	if err := reg.Register(taskID, "agent-a", "user-1", TaskIdentity{}); err != nil {
 		t.Fatal(err)
@@ -652,7 +825,7 @@ func TestDBTaskRegistry_WaitingFollowsTheRow(t *testing.T) {
 func TestPendingUserInput_ThreeStates(t *testing.T) {
 	db := store.TestDB(t)
 	core, _ := newCapturingCoreWithHard(t, 1, 2)
-	core.tasks = NewDBTaskRegistry(store.NewTaskRecordRepo(db, "gw-test"), silentLogger())
+	core.tasks = NewDBTaskRegistry(store.NewTaskRecordRepo(db, "gw-test"), silentLogger(), "")
 	taskID := idgen.New()
 	if err := core.tasks.Register(taskID, "agent-a", "user-1", TaskIdentity{}); err != nil {
 		t.Fatal(err)

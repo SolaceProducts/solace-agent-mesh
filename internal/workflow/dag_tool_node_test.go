@@ -14,6 +14,7 @@ import (
 )
 
 func TestClassifyToolResult(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name      string
 		result    *tool.Result
@@ -94,6 +95,7 @@ func TestClassifyToolResult(t *testing.T) {
 }
 
 func TestParseNodeConfigToolType(t *testing.T) {
+	t.Parallel()
 	cfg, err := ParseWorkflowConfig("wf", "ns", map[string]any{
 		"output_mapping": map[string]any{"x": "${nodes.t.output.message}"},
 		"nodes": []any{
@@ -116,6 +118,7 @@ func TestParseNodeConfigToolType(t *testing.T) {
 }
 
 func TestParseNodeConfigToolType_MissingToolName(t *testing.T) {
+	t.Parallel()
 	_, err := ParseWorkflowConfig("wf", "ns", map[string]any{
 		"output_mapping": map[string]any{"x": "${nodes.t.output.message}"},
 		"nodes": []any{
@@ -131,6 +134,7 @@ func TestParseNodeConfigToolType_MissingToolName(t *testing.T) {
 }
 
 func TestShouldRetryNode_ToolNodeSkipsRetry(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{
 		Name: "wf", Namespace: "ns",
 		RetryStrategy: &RetryStrategy{Limit: 5, RetryPolicy: "Always"},
@@ -153,6 +157,7 @@ func TestShouldRetryNode_ToolNodeSkipsRetry(t *testing.T) {
 }
 
 func TestBuildToolContext_ForwardsToolConfigAsACopy(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{{ID: "n", Type: "tool", ToolName: "web_request"}}
 	cfg := &WorkflowConfig{Name: "wf", Namespace: "ns", Nodes: nodes}
 	dag, err := BuildDependencyGraph(nodes)
@@ -208,6 +213,7 @@ var _ = (*DAGExecutor).dispatchToolNode
 var _ = context.Background
 
 func TestParseNodeConfigToolType_ConnectorRefWithoutToolName(t *testing.T) {
+	t.Parallel()
 	_, err := ParseWorkflowConfig("wf", "ns", map[string]any{
 		"output_mapping": map[string]any{"x": "${nodes.t.output.message}"},
 		"nodes": []any{

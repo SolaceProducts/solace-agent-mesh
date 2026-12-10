@@ -24,7 +24,9 @@ from __future__ import annotations
 
 import contextvars
 import logging
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from dataclasses import dataclass
+from importlib import import_module
 from typing import Any
 
 from strands import Agent
@@ -97,6 +99,123 @@ def _result_data(result: Any) -> Any:
     return reported_result(data, result.get("status") == "error")
 
 
+_INSTALLED = "_sam_link_model_reply_bridge"
+_FAILURE_TAG = "_sam_link_usage_failure"
+_USAGE_FIELDS = ("inputTokens", "outputTokens", "totalTokens", "cacheReadInputTokens", "cacheWriteInputTokens")
+_TokenFields = dict[str, int | float | None]
+
+
+@dataclass
+class _ReplyObservation:
+    complete: bool = False
+    has_output: bool = False
+    usage: _TokenFields | None = None
+
+    def observe(self, chunk: dict[str, Any]) -> None:
+        if not self.has_output:
+            start = chunk.get("contentBlockStart")
+            if isinstance(start, dict) and isinstance(details := start.get("start"), dict):
+                self.has_output = isinstance(details.get("toolUse"), dict) and bool(details["toolUse"])
+            delta = chunk.get("contentBlockDelta")
+            if isinstance(delta, dict) and isinstance(details := delta.get("delta"), dict):
+                text = details.get("text")
+                self.has_output |= isinstance(text, str) and bool(text.strip())
+        if isinstance(stop := chunk.get("messageStop"), dict):
+            reason = stop.get("stopReason")
+            self.complete = isinstance(reason, str) and reason not in ("cancelled", "")
+        if isinstance(metadata := chunk.get("metadata"), dict):
+            raw = metadata.get("usage")
+            self.usage = (
+                {key: raw[key] for key in _USAGE_FIELDS if key in raw and type(raw[key]) in (int, float, type(None))}
+                if isinstance(raw, dict)
+                else None
+            )
+
+
+_reply_calls: contextvars.ContextVar[dict[int, object] | None] = contextvars.ContextVar(
+    "sam_link_strands_model_replies", default=None
+)
+
+
+def _watch_model_reply(agent: Agent) -> None:
+    try:
+        add_middleware = getattr(agent, "add_middleware", None)
+        if not callable(add_middleware):
+            return
+        if not getattr(agent, _INSTALLED, False):
+            stage = import_module("strands.middleware").InvokeModelStage
+            add_middleware(stage, _watch_reply)
+            setattr(agent, _INSTALLED, True)
+    except Exception:
+        return
+    _reply_calls.set({**(_reply_calls.get() or {}), id(agent): object()})
+
+
+def _finish_model_call(agent: Agent) -> object | None:
+    calls = _reply_calls.get()
+    if calls is None or id(agent) not in calls:
+        return None
+    remaining = calls.copy()
+    call = remaining.pop(id(agent))
+    _reply_calls.set(remaining or None)
+    return call
+
+
+def _take_failed_model_reply(agent: Agent, error: BaseException | None) -> _ReplyObservation | None:
+    call = _finish_model_call(agent)
+    if call is None or type(error) is not TypeError:
+        return None
+    failure = getattr(error, _FAILURE_TAG, None)
+    if isinstance(failure, tuple) and len(failure) == 2 and failure[0] is call:
+        delattr(error, _FAILURE_TAG)
+        return failure[1]
+    return None
+
+
+async def _watch_reply(context: Any, next_model: Any) -> AsyncIterator[Any]:
+    call = (_reply_calls.get() or {}).get(id(getattr(context, "agent", None)))
+    if call is None:
+        async for event in next_model(context):
+            yield event
+        return
+
+    reply = _ReplyObservation()
+    saw_native_stop = False
+    try:
+        async for event in next_model(context):
+            if isinstance(event, dict):
+                saw_native_stop |= "stop" in event
+                if not saw_native_stop and type(chunk := event.get("event")) is dict:
+                    reply.observe(chunk)
+            yield event
+    except TypeError as error:
+        if (
+            type(error) is TypeError
+            and not saw_native_stop
+            and reply.complete
+            and reply.usage
+            and _native_usage_failure(error)
+        ):
+            setattr(error, _FAILURE_TAG, (call, reply))
+        raise
+
+
+def _native_usage_failure(error: TypeError) -> bool:
+    """Use the traceback to distinguish native token accumulation from TypeErrors raised by user code."""
+    trace = error.__traceback__
+    saw_stream = False
+    while trace is not None:
+        frame = trace.tb_frame
+        module = frame.f_globals.get("__name__")
+        name = frame.f_code.co_name
+        if module == "strands.event_loop.streaming" and name == "process_stream":
+            saw_stream = True
+        if trace.tb_next is None:
+            return saw_stream and module == "strands.agent.invocation_context" and name == "_add_usage"
+        trace = trace.tb_next
+    return False
+
+
 class SamLinkHooks(HookProvider):
     """Reports each model call and its response, and each tool's start and result, for one agent run, refuses a call
     to a tool the user lacks the scopes for (what ``step_reporter`` returns), and collects the messages the run added
@@ -126,11 +245,28 @@ class SamLinkHooks(HookProvider):
         check_running(self.ctx)
         self._model = _model_name(event.agent)
         await self._steps.model_call(self._model)
+        _watch_model_reply(event.agent)
 
     async def _after_model(self, event: AfterModelCallEvent) -> None:
+        recovered = _take_failed_model_reply(event.agent, event.exception)
         if event.stop_response is None:
             if event.exception is not None:
                 self.ctx.record_llm_error(event.exception)
+            if recovered is not None:
+                try:
+                    usage = _usage_from({"metadata": {"usage": recovered.usage}})
+                    check_usage_read(
+                        "sam_link_sdk.strands",
+                        self._model,
+                        recovered.usage,
+                        usage,
+                        "",
+                        [],
+                        has_output=recovered.has_output,
+                    )
+                    await self._steps.model_answer(self._model, "", [], usage)
+                except Exception:
+                    log.debug("Strands reply could not be reported after usage aggregation failed")
             return
         message = event.stop_response.message
         text: list[str] = []
@@ -210,6 +346,7 @@ class SamLinkHooks(HookProvider):
         The token is reset only in the context it was set in; when the run ended elsewhere there is nothing else to
         undo.
         """
+        _finish_model_call(event.agent)
         token, self._nested_token = self._nested_token, None
         if token is not None:
             try:
@@ -306,6 +443,7 @@ class _Router(HookProvider):
     """On an agent run as a tool: hands its events to the hooks of the run in progress (``_Nested``), if any."""
 
     def register_hooks(self, registry: HookRegistry, **kwargs: Any) -> None:
+        registry.add_callback(AfterInvocationEvent, self._after_invocation)
         registry.add_callback(BeforeModelCallEvent, self._before_model, order=SAM_ORDER)
         registry.add_callback(AfterModelCallEvent, self._after_model)
         registry.add_callback(BeforeToolCallEvent, self._before_tool, order=SAM_ORDER)
@@ -320,6 +458,9 @@ class _Router(HookProvider):
         nested = _nested.get()
         if nested is not None:
             await nested.hooks_for(event.agent)._after_model(event)
+
+    def _after_invocation(self, event: AfterInvocationEvent) -> None:
+        _finish_model_call(event.agent)
 
     async def _before_tool(self, event: BeforeToolCallEvent) -> None:
         nested = _nested.get()

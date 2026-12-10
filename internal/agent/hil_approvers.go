@@ -21,18 +21,59 @@ func (a *Agent) askForApproval(ctx context.Context, sp *StatusPublisher, hr hilR
 	if !gate.Approvers.Configured() {
 		return a.waitForUserInput(ctx, sp, hr, timeout), nil, ""
 	}
-	if reason := a.approverSetUnavailable(); reason != "" {
-		a.logger.Warn("tool approval refused: the gate names approvers but they cannot be asked",
-			"tool", toolName, "requestID", hr.requestID, "reason", reason)
-		return nil, tool.Error(fmt.Sprintf("Tool %q requires approval from its configured approvers, but %s. "+
-			"Denied for safety.", toolName, reason)), tool.RefusalNoApprovalRoute
+	if refused := a.refuseUnreachableApprovers(hr, toolName); refused != nil {
+		return nil, refused, tool.RefusalNoApprovalRoute
 	}
 	resp, sent := a.waitForApprovers(ctx, sp, hr, gate.Approvers, timeout)
 	if !sent {
-		return nil, tool.Error(fmt.Sprintf("Tool %q requires approval from its configured approvers, but the request to them "+
-			"could not be sent. Denied for safety.", toolName)), tool.RefusalPromptFailed
+		return nil, approverRequestNotSent(toolName), tool.RefusalPromptFailed
 	}
 	return resp, nil, ""
+}
+
+func (a *Agent) refuseUnreachableApprovers(hr hilRequest, toolName string) *tool.Result {
+	reason := a.approverSetUnavailable()
+	if reason == "" {
+		return nil
+	}
+	a.logger.Warn("tool approval refused: the gate names approvers but they cannot be asked",
+		"tool", toolName, "requestID", hr.requestID, "reason", reason)
+	return tool.Error(fmt.Sprintf("Tool %q requires approval from its configured approvers, but %s. "+
+		"Denied for safety.", toolName, reason))
+}
+
+func approverRequestNotSent(toolName string) *tool.Result {
+	return tool.Error(fmt.Sprintf("Tool %q requires approval from its configured approvers, but the request to them "+
+		"could not be sent. Denied for safety.", toolName))
+}
+
+func (a *Agent) askApproversWithoutWaiting(ctx context.Context, sp *StatusPublisher, hr hilRequest, toolName string, approvers tool.HILApprovers, timeout time.Duration) (*tool.Result, tool.ApprovalRefusal) {
+	if refused := a.refuseUnreachableApprovers(hr, toolName); refused != nil {
+		return refused, tool.RefusalNoApprovalRoute
+	}
+	expiresAt := time.Now().Add(timeout).UTC().Format(time.RFC3339)
+	req, err := approverSetNotifyRequest(a.cfg.Namespace, a.cfg.Name, hr, approvers, expiresAt)
+	if err != nil {
+		a.logger.Error("tool approval: could not build the approver request; refusing the call",
+			"requestID", hr.requestID, "error", err)
+		return approverRequestNotSent(toolName), tool.RefusalPromptFailed
+	}
+	a.expectApproverAnswer(sp.TaskID(), hr.requestID, timeout)
+	if a.publishNotification(ctx, req) != nil {
+		a.early.forget(sp.TaskID(), hr.requestID)
+		return approverRequestNotSent(toolName), tool.RefusalPromptFailed
+	}
+	sp.PublishProgressUpdateWithPartMeta(ctx, msgWaitingForApprovers, approvalWaitMeta(hr, approvers, timeout))
+	a.logger.Info("tool approval: paused for an approver set",
+		"requestID", hr.requestID, "approverCount", len(approvers.Users), "placeCount", len(approvers.Places))
+	return nil, ""
+}
+
+func (a *Agent) withdrawApprovalRequest(ctx context.Context, requestID string) {
+	a.withdrawApproval(ctx, a2a.NotifyRequest{
+		RequestID:     requestID,
+		RequesterAddr: a2a.NotifyResponseTopic(a.cfg.Namespace, a.cfg.Name, requestID),
+	})
 }
 
 func approverRefusalMessage(toolName string, resp *a2a.UserInputResponseData) (message string, refused bool) {
@@ -95,10 +136,13 @@ func (a *Agent) waitForApprovers(ctx context.Context, sp *StatusPublisher, hr hi
 	if a.publishNotification(ctx, req) != nil {
 		return nil, false
 	}
-	sp.PublishProgressUpdate(ctx, "Waiting for one of the configured approvers to answer.")
+	sp.PublishProgressUpdateWithPartMeta(ctx, msgWaitingForApprovers, approvalWaitMeta(hr, approvers, timeout))
 	a.logger.Info("tool approval: waiting on an approver set",
 		"requestID", hr.requestID, "approverCount", len(approvers.Users), "placeCount", len(approvers.Places))
 	resp = awaitHILResponse(ctx, ch, hr.requestID, timeout)
+	if hr.reportsWait {
+		publishApprovalWaitEnded(ctx, sp, hr.requestID)
+	}
 	if ctx.Err() != nil {
 		a.withdrawApproval(ctx, req)
 	}
@@ -106,6 +150,28 @@ func (a *Agent) waitForApprovers(ctx context.Context, sp *StatusPublisher, hr hi
 }
 
 const withdrawApprovalTimeout = 5 * time.Second
+
+const (
+	msgWaitingForApprovers = "Waiting for one of the configured approvers to answer."
+	msgApprovalWaitEnded   = "The wait for an approver's answer has ended."
+)
+
+func approvalWaitMeta(hr hilRequest, approvers tool.HILApprovers, timeout time.Duration) map[string]any {
+	if !hr.reportsWait {
+		return nil
+	}
+	now := time.Now()
+	return map[string]any{a2a.PartMetaAwaitingApproval: a2a.AwaitingApproval{
+		RequestID: hr.requestID, Approvers: approvers.Users,
+		SinceMs: now.UnixMilli(), ExpiresAtMs: now.Add(timeout).UnixMilli(),
+	}}
+}
+
+func publishApprovalWaitEnded(ctx context.Context, sp *StatusPublisher, requestID string) {
+	sp.PublishProgressUpdateWithPartMeta(ctx, msgApprovalWaitEnded, map[string]any{a2a.PartMetaAwaitingApproval: a2a.AwaitingApproval{
+		RequestID: requestID, SinceMs: time.Now().UnixMilli(), Ended: true,
+	}})
+}
 
 func (a *Agent) withdrawApproval(ctx context.Context, req a2a.NotifyRequest) {
 	payload, err := json.Marshal(a2a.UserInputResponseData{

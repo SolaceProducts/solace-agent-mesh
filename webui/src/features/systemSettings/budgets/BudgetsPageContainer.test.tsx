@@ -12,6 +12,7 @@ import type { Budget } from "@/api/budgets";
 
 import { CAPABILITIES, type Capability } from "@/providers/contexts/UserContext";
 
+import { mockFreeCredits, mockFreeModelRowV2, mockOnFreeModel } from "@/testing/data";
 import { disableWailsRuntime, enableWailsRuntime } from "@/testing/helpers";
 import { getPaginatedMeta, paginatedResponse } from "@/testing/helpers/handlers";
 import { platformFetch } from "@/testing/helpers/platformFetch";
@@ -48,7 +49,7 @@ const standard = makeBudget({ id: "b-std", name: "Standard Monthly", amount: "20
 function renderContainer(
     capabilities: Capability[] = [CAPABILITIES.readBudgets, CAPABILITIES.createBudgets, CAPABILITIES.updateBudgets, CAPABILITIES.deleteBudgets, CAPABILITIES.assignBudgets],
     gcTime?: number,
-    { usageDashboard = false }: { usageDashboard?: boolean } = {}
+    { usageDashboard = false, activationGate = false }: { usageDashboard?: boolean; activationGate?: boolean } = {}
 ) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime }, mutations: { retry: false } } });
     renderWithProviders(
@@ -60,6 +61,7 @@ function renderContainer(
         </QueryClientProvider>,
         {
             userContextValues: { userHasCapability: cap => capabilities.includes(cap), hasScope: () => false, scopes: usageDashboard ? ["*:*:read_usage"] : [] },
+            configContextValues: { activationGateEnabled: activationGate },
         }
     );
 }
@@ -111,6 +113,34 @@ describe("BudgetsPageContainer", () => {
         platform.get.mockImplementation(async () => v2Error(503, "Service unavailable"));
         renderContainer();
         expect(await screen.findByText("Couldn't Load Budgets")).toBeInTheDocument();
+    });
+
+    describe("on the free models", () => {
+        const FREE_MODELS_EXCLUDED = "Budgets do not include usage of the free models.";
+        const ownGeneral = { ...mockFreeModelRowV2("general"), modelName: "claude", apiBase: "https://api.anthropic.com", authType: "apikey", authConfig: { type: "apikey" } };
+
+        function withSavedModels(models: unknown[]) {
+            platform.get.mockImplementation(async (url: string) => {
+                if (url.startsWith("/api/v1/activation")) return mockOnFreeModel;
+                if (url.startsWith("/api/v1/freeModel")) return mockFreeCredits(72);
+                if (url.startsWith("/api/v2/platform/models")) return paginatedResponse(models, 20);
+                return paginatedResponse(url.includes("subjectType=mesh") ? meshBudgets : userBudgets, 20);
+            });
+        }
+
+        test("says budgets leave out the free models' usage", async () => {
+            withSavedModels([mockFreeModelRowV2("general"), mockFreeModelRowV2("planning")]);
+            renderContainer(undefined, undefined, { activationGate: true });
+            expect(await screen.findByText(FREE_MODELS_EXCLUDED)).toBeInTheDocument();
+        });
+
+        test("says nothing once the person's own models replaced them", async () => {
+            withSavedModels([ownGeneral]);
+            renderContainer(undefined, undefined, { activationGate: true });
+            await screen.findByText("Engineering");
+            await waitFor(() => expect(platform.get).toHaveBeenCalledWith(expect.stringMatching(/^\/api\/v2\/platform\/models/)));
+            expect(screen.queryByText(FREE_MODELS_EXCLUDED)).not.toBeInTheDocument();
+        });
     });
 
     test("Delete takes assign beside delete", async () => {

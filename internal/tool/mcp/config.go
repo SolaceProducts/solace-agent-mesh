@@ -6,10 +6,12 @@
 package mcp
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -83,6 +85,10 @@ type ToolsetConfig struct {
 
 	Headers map[string]string
 
+	SigV4 *AWSSigV4Config
+
+	FixedArguments map[string]any
+
 	ToolConfig map[string]any
 
 	RequiredScopes []string
@@ -92,6 +98,8 @@ type ToolsetConfig struct {
 	TrustAnnotations bool
 
 	ClientID string
+
+	dialContext func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 type MCPAuthConfig = toolauth.AuthConfig
@@ -145,6 +153,9 @@ func parseToolsetConfig(raw map[string]any, loadManifest manifestFileLoader) (*T
 	if err := parseToolFiltering(cfg, raw); err != nil {
 		return nil, err
 	}
+	if err := parseFixedArguments(cfg, raw); err != nil {
+		return nil, err
+	}
 
 	if authCfg, ok := raw["auth"].(map[string]any); ok {
 		cfg.AuthType, _ = authCfg["type"].(string)
@@ -153,6 +164,9 @@ func parseToolsetConfig(raw map[string]any, loadManifest manifestFileLoader) (*T
 			(cfg.ConnectionType == connTypeSSE || cfg.ConnectionType == connTypeStreamableHTTP) {
 			cfg.AuthConfig.ResourceURL = cfg.URL
 		}
+	}
+	if err := rejectAuthCombinedWithSigV4(cfg); err != nil {
+		return nil, err
 	}
 	if tc, ok := raw["tool_config"].(map[string]any); ok {
 		cfg.ToolConfig = tc
@@ -285,6 +299,43 @@ func parseHTTPConnection(cfg *ToolsetConfig, connParams map[string]any) error {
 	}
 
 	parseStaticHeaders(cfg, connParams)
+	return parseSigV4Signing(cfg, connParams)
+}
+
+func parseSigV4Signing(cfg *ToolsetConfig, connParams map[string]any) error {
+	authRaw, _ := connParams["auth"].(map[string]any)
+	if authRaw["type"] != AuthTypeAWSSigV4 {
+		return nil
+	}
+	sig, err := parseAWSSigV4Auth(authRaw)
+	if err != nil {
+		return err
+	}
+	if _, err := awsSigningHost(cfg.URL); err != nil {
+		return err
+	}
+	cfg.SigV4 = sig
+	return nil
+}
+
+func rejectAuthCombinedWithSigV4(cfg *ToolsetConfig) error {
+	if cfg.AuthType == AuthTypeAWSSigV4 {
+		return fmt.Errorf("mcp tool config: auth type %s belongs under connection_params.auth, not the top-level auth block",
+			AuthTypeAWSSigV4)
+	}
+	if cfg.SigV4 == nil {
+		return nil
+	}
+	if cfg.AuthType != "" || cfg.AuthConfig != nil {
+		return fmt.Errorf("mcp tool config: connection_params.auth type %s cannot be combined with a top-level auth block",
+			AuthTypeAWSSigV4)
+	}
+	for name := range cfg.Headers {
+		if strings.EqualFold(name, "Authorization") {
+			return fmt.Errorf("mcp tool config: connection_params.auth type %s signs the Authorization header itself; remove it from connection_params.headers",
+				AuthTypeAWSSigV4)
+		}
+	}
 	return nil
 }
 
@@ -517,10 +568,27 @@ func (cfg *ToolsetConfig) BuildHTTPClient() (*http.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &http.Client{Transport: &http.Transport{
+	transport := &http.Transport{
 		Proxy:           http.ProxyFromEnvironment,
 		TLSClientConfig: tlsCfg,
-	}}, nil
+	}
+	if cfg.dialContext != nil {
+		transport.Proxy = nil
+		transport.DialContext = cfg.dialContext
+	}
+	var rt http.RoundTripper = transport
+	if cfg.SigV4 != nil {
+		host, err := awsSigningHost(cfg.URL)
+		if err != nil {
+			return nil, err
+		}
+		rt = cfg.SigV4.signingTransport(rt, host)
+	}
+	return &http.Client{Transport: rt}, nil
+}
+
+func (cfg *ToolsetConfig) needsOwnHTTPClient() bool {
+	return cfg.HasSSLConfig() || cfg.SigV4 != nil
 }
 
 func (cfg *ToolsetConfig) ShouldIncludeTool(name string) bool {

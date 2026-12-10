@@ -8,6 +8,8 @@ import { User } from "lucide-react";
 
 import { useUIModeContext } from "@/providers/contexts";
 
+import { AGENT_MODE_RECENT_CHATS_PATH, agentModeQuery } from "@/utils/chatRoutes";
+
 import { MAX_RECENT_CHATS } from "@/features/navigation/constants";
 import { iconStyles, iconWrapperStyles, navButtonStyles, navTextStyles } from "@/features/navigation/navigationStyles";
 import { SettingsDialog } from "@/features/settings/SettingsDialog";
@@ -24,7 +26,7 @@ export const RecentChatsSidePanel = ({ viewAllDisabled = false }: Readonly<Recen
 
     const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 
-    const viewAllTo = pinnedAgentName ? `/agent-mode/recent-chats?agent=${encodeURIComponent(pinnedAgentName)}` : "/agent-mode/recent-chats";
+    const viewAllTo = `${AGENT_MODE_RECENT_CHATS_PATH}${agentModeQuery(pinnedAgentName)}`;
 
     return (
         <div className="flex h-full w-100 flex-col border-r border-(--darkSurface-border) bg-(--darkSurface-bg)">

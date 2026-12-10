@@ -190,29 +190,6 @@ func TestAnUnreadableBindingIsWarnedOfButAnUnboundAliasIsNot(t *testing.T) {
 	}
 }
 
-func TestAToolNamedBindingWhoseConfigCannotBeReadRunsOnItWithoutAConfigurationID(t *testing.T) {
-	f := newSpendFixture(t, true)
-	bound := bindModels(t, f, map[string]string{"agent-alias": "agent-model", "phase-alias": "phase-provider-model"})
-	f.agent.svc.(*mockServices).bindings = unreadableBindings{bound.registry, map[string]error{"phase-alias": errors.New("platform unreachable")}}
-	logs := captureAgentLogs(f.agent)
-	tool := &llm.SpendAttribution{UserSub: "user-1", Surface: string(spend.SurfaceTool), ToolName: "deep_research", TaskID: "task-1"}
-
-	if _, err := f.agent.internalLLMCall(t.Context(), internalCallSinks{attribution: tool}, "phase-alias", "sys", "user", 0.1); err != nil {
-		t.Fatalf("internal call: %v", err)
-	}
-
-	if calls := bound.clients["phase-provider-model"].calls; len(calls) != 1 {
-		t.Errorf("phase binding calls = %+v, want the one call", calls)
-	}
-	events := f.recordedCount(t, 1)
-	if len(events) != 1 || events[0].ModelKey != "phase-alias" || events[0].ModelConfigID != "" {
-		t.Errorf("events = %+v, want one keyed to phase-alias with no configuration id", events)
-	}
-	if warnings := logs.records(configIDUnavailableLog); len(warnings) == 0 || warnings[0]["alias"] != "phase-alias" {
-		t.Errorf("no warning names the binding whose configuration id was lost:\n%s", logs)
-	}
-}
-
 func TestAToolNamedModelRoutedToABindingIsLoggedAtDebug(t *testing.T) {
 	f := newSpendFixture(t, true)
 	bindModels(t, f, map[string]string{"agent-alias": "agent-model", "phase-alias": "phase-provider-model"})

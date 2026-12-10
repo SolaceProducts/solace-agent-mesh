@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -39,6 +40,23 @@ func IsTransient(err error) bool {
 	state := pgErr.Code
 	return slices.Contains(transientSQLStates, state) ||
 		(len(state) >= 2 && slices.Contains(transientSQLStateClasses, state[:2]))
+}
+
+const connectionExceptionSQLStateClass = "08"
+
+var unavailableSQLStates = []string{"57P01", "57P02", "57P03", "25006"}
+
+func IsUnavailable(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
+		return strings.HasPrefix(pgErr.Code, connectionExceptionSQLStateClass) || slices.Contains(unavailableSQLStates, pgErr.Code)
+	}
+	_, isNetErr := errors.AsType[net.Error](err)
+	_, isConnectErr := errors.AsType[*pgconn.ConnectError](err)
+	return isNetErr || isConnectErr || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, driver.ErrBadConn) ||
+		errors.Is(err, sql.ErrConnDone) || errors.Is(err, pgconn.ErrConnClosed)
 }
 
 var rejectedSQLStateClasses = []string{"22", "23"}

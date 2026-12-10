@@ -33,5 +33,5 @@ export function useFreeModel() {
     const { data: status } = useFreeModelStatus(anyOnFreeModel);
     const freeModelLabel = (model: ModelConfig) => (isFreeModel(model) ? labelFor(model, status) : undefined);
     const known = freeModel === undefined || models !== undefined;
-    return { chosen: freeModel !== undefined, inUse, known, isFreeModel, freeModelLabel };
+    return { chosen: freeModel !== undefined, inUse, anyOnFreeModel, known, isFreeModel, freeModelLabel };
 }

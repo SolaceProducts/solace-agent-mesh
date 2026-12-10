@@ -17,6 +17,7 @@ import (
 )
 
 func TestResolveAgentName(t *testing.T) {
+	t.Parallel()
 	w := &WorkflowInstance{
 		cfg:    &WorkflowConfig{},
 		logger: slog.Default(),
@@ -59,6 +60,7 @@ func TestResolveAgentName(t *testing.T) {
 }
 
 func TestDispatchAgentNode_PublishesToResolvedBrokerTopic(t *testing.T) {
+	t.Parallel()
 	const (
 		brokerName  = "agent_019e47f4_2be0_75d8_828e_77a0d1d9221f"
 		displayName = "uppercaser"
@@ -113,6 +115,7 @@ func TestDispatchAgentNode_PublishesToResolvedBrokerTopic(t *testing.T) {
 }
 
 func TestDispatchAgentNode_UnknownAgentNamePassesThrough(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "step1", Type: "agent", AgentName: "Steel"},
 	}
@@ -140,6 +143,7 @@ func TestDispatchAgentNode_UnknownAgentNamePassesThrough(t *testing.T) {
 }
 
 func TestLaunchMapIteration_PublishesToResolvedBrokerTopic(t *testing.T) {
+	t.Parallel()
 	const (
 		brokerName  = "agent_019e47f4_2be0_75d8_828e_77a0d1d9221f"
 		displayName = "uppercaser"
@@ -163,6 +167,7 @@ func TestLaunchMapIteration_PublishesToResolvedBrokerTopic(t *testing.T) {
 }
 
 func TestDispatchLoopIteration_PublishesToResolvedBrokerTopic(t *testing.T) {
+	t.Parallel()
 	const (
 		brokerName  = "agent_019e47f4_2be0_75d8_828e_77a0d1d9221f"
 		displayName = "uppercaser"
@@ -186,6 +191,7 @@ func TestDispatchLoopIteration_PublishesToResolvedBrokerTopic(t *testing.T) {
 }
 
 func TestAgentSchemas_ExactBrokerNameLookup(t *testing.T) {
+	t.Parallel()
 	const (
 		brokerName  = "agent_019e47f4_2be0_75d8_828e_77a0d1d9221f"
 		displayName = "uppercaser"
@@ -223,6 +229,7 @@ func TestAgentSchemas_ExactBrokerNameLookup(t *testing.T) {
 }
 
 func TestResolveAgentName_CollisionPicksLowestBrokerName(t *testing.T) {
+	t.Parallel()
 	w := &WorkflowInstance{
 		cfg:    &WorkflowConfig{},
 		logger: slog.Default(),
@@ -247,6 +254,7 @@ func TestResolveAgentName_CollisionPicksLowestBrokerName(t *testing.T) {
 }
 
 func TestCancelActiveSubTasks_PublishesToResolvedBrokerTopic(t *testing.T) {
+	t.Parallel()
 	const (
 		brokerName  = "agent_0199aaaa_bbbb_75d8_828e_77a0d1d9221f"
 		displayName = "uppercaser"
@@ -272,6 +280,7 @@ func TestCancelActiveSubTasks_PublishesToResolvedBrokerTopic(t *testing.T) {
 }
 
 func TestCancelActiveSubTasks_MapIterations(t *testing.T) {
+	t.Parallel()
 	const (
 		brokerName  = "agent_0199aaaa_bbbb_75d8_828e_77a0d1d9221f"
 		displayName = "uppercaser"
@@ -313,6 +322,7 @@ func TestCancelActiveSubTasks_MapIterations(t *testing.T) {
 }
 
 func TestCancelActiveSubTasks_LoopIterations_UsesRecordedTargetAfterCardRemoved(t *testing.T) {
+	t.Parallel()
 	const (
 		brokerName  = "agent_0199loop_cafe"
 		displayName = "Loop Cancel Agent"
@@ -341,6 +351,7 @@ func TestCancelActiveSubTasks_LoopIterations_UsesRecordedTargetAfterCardRemoved(
 }
 
 func TestCancelActiveSubTasks_UsesRecordedTargetAfterCardRemoved(t *testing.T) {
+	t.Parallel()
 	const (
 		brokerName  = "agent_0199aaaa_bbbb_75d8_828e_77a0d1d9221f"
 		displayName = "uppercaser"
@@ -368,6 +379,7 @@ func TestCancelActiveSubTasks_UsesRecordedTargetAfterCardRemoved(t *testing.T) {
 }
 
 func TestCancelActiveSubTasks_LegacySnapshotFallsBackToRegistry(t *testing.T) {
+	t.Parallel()
 	const (
 		brokerName  = "agent_0199aaaa_bbbb_75d8_828e_77a0d1d9221f"
 		displayName = "uppercaser"
@@ -467,6 +479,7 @@ func (r *recordingAuthorizer) snapshot() []string {
 }
 
 func TestDispatchAgentNode_DoesNotAuthorizePerNode(t *testing.T) {
+	t.Parallel()
 	const (
 		brokerName  = "agent_019e47f4_2be0_75d8_828e_77a0d1d9221f"
 		displayName = "uppercaser"
@@ -498,6 +511,7 @@ func TestDispatchAgentNode_DoesNotAuthorizePerNode(t *testing.T) {
 }
 
 func TestDispatchAgentNode_ForwardsAuthTokenToWorkflowTarget(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{{ID: "step1", Type: "workflow", WorkflowName: "nested_wf"}}
 	cfg := &WorkflowConfig{Name: "OuterWorkflow", Namespace: "test-ns", Nodes: nodes}
 	dag, err := BuildDependencyGraph(nodes)

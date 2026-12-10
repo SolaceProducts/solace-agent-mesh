@@ -25,7 +25,7 @@ describe("classifyErrorCategory", () => {
         ["budget_exhausted", "Sorry, I can't take new requests right now: this deployment's usage budget is used up until 1 November 2099 00:00 UTC."],
         ["free_llm_terms_required", "Accept the free model's terms to keep using it."],
         ["free_llm_paused", "The free model is paused. Add your own model to keep going."],
-        ["allowance_exhausted", "This model's allowance is used up. Choose another model to keep going."],
+        ["allowance_exhausted", "The free model credits for the trial are used up. Add a model to continue."],
         ["auth_failure", "The sign-in this model uses has expired. Sign in again to keep using it."],
         ["unknown", "This model's sign-in service can't be reached right now. Try again in a few minutes."],
     ])("classifies %s", (expected, message) => {

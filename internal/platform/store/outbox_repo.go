@@ -32,6 +32,21 @@ func (r *OutboxRepo) CreateInTx(ctx context.Context, tx *dbutil.Tx, e *OutboxEve
 	return r.createOn(ctx, tx, e)
 }
 
+func (r *OutboxRepo) ScheduleInTx(ctx context.Context, tx *dbutil.Tx, e *OutboxEvent) error {
+	if e.ID != "" {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE outbox_events SET next_attempt_at = ? WHERE id = ? AND published = 0 AND dead = 0`, e.NextAttemptAt, e.ID)
+		if err != nil {
+			return fmt.Errorf("OutboxRepo.ScheduleInTx(%s): %w", e.ID, err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n > 0 {
+			return err
+		}
+		e.ID = ""
+	}
+	return r.createOn(ctx, tx, e)
+}
+
 func (r *OutboxRepo) createOn(ctx context.Context, q dbutil.Querier, e *OutboxEvent) error {
 	if e.ID == "" {
 		e.ID = idgen.New()

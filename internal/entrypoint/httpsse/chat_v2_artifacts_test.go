@@ -34,7 +34,7 @@ func newV2Artifacts(t *testing.T) *v2Artifacts {
 	h, svc, sess := setupArtifactHandler(t)
 	routes := h.chatV2Routes()
 	mux := http.NewServeMux()
-	apicontract.Mount(mux, chatv2.Prefix, routes, chatV2Guard, nil)
+	apicontract.Mount(mux, chatv2.Prefix, routes, chatV2Guard(originPolicy{}), nil)
 	return &v2Artifacts{t: t, h: h, svc: svc, sess: sess, mux: mux, routes: routes}
 }
 

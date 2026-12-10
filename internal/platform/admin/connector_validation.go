@@ -79,7 +79,10 @@ func validateConnectorValuesWith(connType, subtype string, values any, validateM
 	}
 	m, _ := values.(map[string]any)
 	if m == nil {
-		return nil
+		if !isAWSContextConnector(connType, subtype) {
+			return nil
+		}
+		m = map[string]any{}
 	}
 
 	if err := validateFieldsAgainstSchema(connType, subtype, m); err != nil {
@@ -102,6 +105,11 @@ func validateConnectorValuesWith(connType, subtype string, values any, validateM
 	case "api":
 		return validateOpenAPIValues(m)
 	case "mcp":
+		if isAWSContextConnector(connType, subtype) {
+			if err := validateAWSContextValues(m); err != nil {
+				return err
+			}
+		}
 		return validateMCP(m)
 	case "knowledge_base":
 		return validateKnowledgeBaseValues(m)

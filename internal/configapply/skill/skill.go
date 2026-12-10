@@ -470,17 +470,7 @@ func renderRBACScopesReference() []byte {
 	buf.WriteString("Every RBAC write — roles, grants, claim mappings, service accounts and the default-role set — requires the universal grant (`*:*:*` or the legacy `*`). A caller holding `rbac:*:read` can plan but not apply: `sam config plan` still previews the changes, then each write is refused with \"RBAC management requires a super administrator\". Nothing is partially written, since the refusal is uniform.\n\n")
 
 	buf.WriteString("## Assignable scope catalog\n\n")
-	buf.WriteString("Generated from the CLI's own catalog at the bundled version. A scope outside this list, other than the `*` spelling of a `_` entry, is not gated by any route, so it is stored without error and grants nothing")
-	var reserved []string
-	for _, scope := range rbac.UnassignableScopes() {
-		if scopeFeatureEnabled(documentedFeatures(), scope) {
-			reserved = append(reserved, "`"+scope+"`")
-		}
-	}
-	if len(reserved) > 0 {
-		buf.WriteString(", except " + strings.Join(reserved, ", ") + ": routes enforce these, but they are reserved for the universal grant and the built-in `sam_manager` role, so do not put them on a custom role")
-	}
-	buf.WriteString(".\n\n")
+	buf.WriteString("Generated from the CLI's own catalog at the bundled version. A scope outside this list, other than the `*` spelling of a `_` entry, is not gated by any route, so it is stored without error and grants nothing.\n\n")
 	buf.WriteString("| Scope | Name | Description |\n|---|---|---|\n")
 	reg := documentedFeatures()
 	for _, s := range rbac.Catalog() {
@@ -497,16 +487,8 @@ func renderRBACScopesReference() []byte {
 	return buf.Bytes()
 }
 
-var scopeCategoryFeatures = map[string]string{
-	"analytics":     features.KeyObservabilityAgent,
-	"event_catalog": features.KeyEventCatalog,
-	"notify":        features.KeyNotifyService,
-}
-
 func scopeFeatureEnabled(reg *features.Registry, scope string) bool {
-	category, _, _ := strings.Cut(scope, ":")
-	key, owned := scopeCategoryFeatures[category]
-	return !owned || reg.IsEnabled(key)
+	return rbac.ScopeFeatureEnabled(scope, reg.IsEnabled)
 }
 
 func documentedFeatures() *features.Registry {

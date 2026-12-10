@@ -36,6 +36,7 @@ var BuiltinToolCategories = []string{
 	"data_analysis",
 	"general_agent_tools",
 	"hil_tools",
+	"memory_tools",
 	"notification_tools",
 	"observability_analytics",
 	"observability_datadog",
@@ -272,6 +273,7 @@ const (
 	RejectInternal          = "internal"
 	RejectBudgetExhausted   = "budget_exhausted"
 	RejectBudgetUnconfirmed = "budget_unconfirmed"
+	RejectAccessUnconfirmed = "access_unconfirmed"
 )
 
 var RejectReasons = []string{
@@ -281,6 +283,7 @@ var RejectReasons = []string{
 	RejectInternal,
 	RejectBudgetExhausted,
 	RejectBudgetUnconfirmed,
+	RejectAccessUnconfirmed,
 }
 
 func ParseArrivingStringSet(v any, limit int) ([]string, bool) {

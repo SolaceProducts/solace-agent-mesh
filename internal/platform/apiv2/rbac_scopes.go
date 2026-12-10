@@ -19,10 +19,13 @@ import (
 const expandResourceScopes = "resourceScopes"
 
 type ScopeCatalogEntry struct {
-	Scope        string  `json:"scope" example:"agent:*:invoke"`
-	Name         string  `json:"name" example:"Invoke agents"`
-	Description  *string `json:"description" example:"Send tasks to any agent."`
-	ResourceName *string `json:"resourceName" example:"Support agent"`
+	Scope          string  `json:"scope" example:"agent:*:invoke"`
+	Name           string  `json:"name" example:"Invoke agents"`
+	Description    *string `json:"description" example:"Send tasks to any agent."`
+	ResourceName   *string `json:"resourceName" example:"Support agent"`
+	Sensitive      bool    `json:"sensitive" example:"false"`
+	Elevated       bool    `json:"elevated" example:"false"`
+	FeatureEnabled bool    `json:"featureEnabled" example:"true"`
 }
 
 type listScopesRequest struct {
@@ -35,18 +38,23 @@ type listScopesRequest struct {
 
 type scopeHandler struct {
 	resolvers map[string]entplatform.ResourceResolver
+	featureOn func(key string) bool
 }
 
 func scopeRoutes(deps *entplatform.RouteDeps) []Route {
 	if deps.RBACScopeResolvers == nil {
 		return nil
 	}
-	h := &scopeHandler{resolvers: deps.RBACScopeResolvers}
+	registry := deps.FeatureRegistry
+	h := &scopeHandler{
+		resolvers: deps.RBACScopeResolvers,
+		featureOn: func(key string) bool { return registry != nil && registry.IsEnabled(key) },
+	}
 	return []Route{
 		{Method: http.MethodGet, Path: "/rbac/scopes", Scope: rbac.ScopeRBACRead,
 			Stability: StabilityDraft,
 			Doc: Doc{ID: "listScopes", Summary: "Get a list of scopes",
-				Text: "Returns one page of the scopes that can be granted to a role.", Tag: rbacTag},
+				Text: "Returns one page of the scopes that can be granted to a role. A scope that belongs to a feature that is turned off is listed with featureEnabled false.", Tag: rbacTag},
 			Handler: Handle(h.list, "Unable to list scopes")},
 	}
 }
@@ -63,7 +71,7 @@ func (h *scopeHandler) list(ctx context.Context, req listScopesRequest) (List[Sc
 	slices.SortFunc(entries, scopeComparator(req.Sort))
 	out := make([]ScopeCatalogEntry, len(entries))
 	for i, e := range entries {
-		out[i] = toScopeCatalogEntry(e)
+		out[i] = toScopeCatalogEntry(e, rbac.ScopeFeatureEnabled(e.Scope, h.featureOn))
 	}
 	return PageOf(out, req.Page), nil
 }
@@ -95,11 +103,14 @@ func scopeComparator(order SortOrder) func(a, b entplatform.ScopeCatalogEntry) i
 	return compare
 }
 
-func toScopeCatalogEntry(e entplatform.ScopeCatalogEntry) ScopeCatalogEntry {
+func toScopeCatalogEntry(e entplatform.ScopeCatalogEntry, featureEnabled bool) ScopeCatalogEntry {
 	return ScopeCatalogEntry{
-		Scope:        e.Scope,
-		Name:         e.Name,
-		Description:  NullIfZero(e.Description),
-		ResourceName: NullIfZero(e.ResourceName),
+		Scope:          e.Scope,
+		Name:           e.Name,
+		Description:    NullIfZero(e.Description),
+		ResourceName:   NullIfZero(e.ResourceName),
+		Sensitive:      rbac.SensitiveScope(e.Scope),
+		Elevated:       rbac.ElevatedScope(e.Scope),
+		FeatureEnabled: featureEnabled,
 	}
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/control"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/dbutil"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/discovery"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/idgen"
 	platpkg "github.com/SolaceProducts/solace-agent-mesh/internal/platform"
@@ -108,6 +109,11 @@ func (s *DeploymentService) createHere(ctx context.Context, req CreateAgentDeplo
 	deployOpts := extra
 	deployOpts.SkillNames = s.resolveAgentSkillNames(ctx, agent)
 	deployOpts.DeploymentID = deploymentID
+	for _, apply := range withheldDeployOptions {
+		if err := apply(ctx, s.agentRepo.DB(), agent.ID, &deployOpts); err != nil {
+			return nil, err
+		}
+	}
 
 	_, toolsetExclusions, tsErr := s.agentRepo.GetToolsetsWithExclusions(ctx, req.AgentID)
 	if tsErr != nil {
@@ -205,6 +211,11 @@ func (s *DeploymentService) rollbackHere(ctx context.Context, req CreateAgentDep
 	if err != nil {
 		return nil, fmt.Errorf("replay deployment snapshot: %w", err)
 	}
+	for _, adjust := range withheldReplayedPayloadAdjusters {
+		if err := adjust(ctx, s.agentRepo.DB(), agent.ID, payloads); err != nil {
+			return nil, err
+		}
+	}
 
 	deployment := &store.AgentDeployment{
 		ID:                  deploymentID,
@@ -249,6 +260,11 @@ func (s *DeploymentService) recordDeployment(ctx context.Context, deployment *st
 	if err := s.deploymentRepo.Create(ctx, deployment); err != nil {
 		if outcome := s.leader.duplicateInsertOutcome(ctx, store.IntentKindAgent, deployment.ID, err); outcome != nil {
 			return nil, outcome
+		}
+		if deployment.Action == DeployActionUndeploy && dbutil.IsForeignKeyViolation(err) {
+			s.logger.Info("undeploy not recorded: the agent was deleted meanwhile",
+				"agentID", deployment.AgentID, "deploymentID", deployment.ID)
+			return buildAgentDeploymentResponse(deployment), nil
 		}
 		s.logger.Error("agent deployment row persist failed; control plane may have started an agent with an orphan deployment ID",
 			"agentID", deployment.AgentID, "deploymentID", deployment.ID, "action", deployment.Action, "error", err)
@@ -378,7 +394,7 @@ func (s *DeploymentService) undeployHere(ctx context.Context, agentID, userID, d
 		return fmt.Errorf("look up agent %s: %w", agentID, err)
 	}
 	if agent == nil {
-		return fmt.Errorf("agent not found: %s", agentID)
+		return nil
 	}
 
 	deployer, lookupErr := s.deployers.LookupOrError(agent.Type)
@@ -486,6 +502,9 @@ func (s *AgentDeploymentService) GetByID(ctx context.Context, id string) (*Agent
 	if d == nil {
 		return nil, &NotFoundError{Resource: "agent deployment", ID: id}
 	}
+	if err := s.requireVisible(ctx, d.AgentID, "agent deployment", id); err != nil {
+		return nil, err
+	}
 	return buildAgentDeploymentResponse(d), nil
 }
 
@@ -497,7 +516,8 @@ func (s *AgentDeploymentService) ListPaginated(ctx context.Context, pageNumber, 
 		pageSize = 20
 	}
 
-	deployments, total, err := s.deploymentRepo.ListPaginated(ctx, pageNumber, pageSize, agentID)
+	viewer := withheldAgentVisibility.Viewer(agentViewerOf(ctx))
+	deployments, total, err := s.deploymentRepo.ListPaginatedFor(ctx, pageNumber, pageSize, agentID, viewer)
 	if err != nil {
 		return nil, fmt.Errorf("list deployments: %w", err)
 	}

@@ -8,6 +8,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { api } from "@/api/client";
+import { scheduledTaskKeys } from "@/api/scheduled-tasks/keys";
 
 import { queryClient } from "@/providers/query/QueryClient";
 
@@ -191,5 +192,37 @@ describe("ScheduledTasksPage invoke-access gate", () => {
 
         await waitFor(() => expect(addNotification).toHaveBeenCalledWith(expect.stringContaining("Pause failed"), "warning"));
         postSpy.mockRestore();
+    });
+
+    test("a ?taskId deep link to a deleted schedule says so instead of landing on an unselected list", async () => {
+        routeGet(apiGetSpy, [makeAgentCard({ name: "Weather Expert" })], [scheduledTask("Daily Report")]);
+        const addNotification = vi.fn();
+
+        renderWithProviders(<ScheduledTasksPage />, { initialPath: "/?taskId=deleted-task", chatContextValues: { addNotification } });
+
+        await waitFor(() => expect(addNotification).toHaveBeenCalledWith("Couldn't find scheduled task deleted-task.", "warning"));
+        expect(addNotification).toHaveBeenCalledTimes(1);
+        expect(screen.getByText("Daily Report")).toBeInTheDocument();
+    });
+
+    test("a ?taskId deep link waits for the list refetch before deciding a schedule created since the last visit is missing", async () => {
+        routeGet(apiGetSpy, [makeAgentCard({ name: "Weather Expert" })], [scheduledTask("Daily Report")]);
+        queryClient.setQueryData(scheduledTaskKeys.list({ pageNumber: 1, pageSize: 100, enabledOnly: false, ownership: "all" }), { data: [], meta: { pagination: { pageNumber: 1, count: 0, pageSize: 100, nextPage: null, totalPages: 1 } } });
+        const addNotification = vi.fn();
+
+        renderWithProviders(<ScheduledTasksPage />, { initialPath: "/?taskId=task-1", chatContextValues: { addNotification } });
+
+        await waitFor(() => expect(screen.getAllByText("Daily Report")).toHaveLength(2));
+        expect(addNotification).not.toHaveBeenCalled();
+    });
+
+    test("a ?taskId deep link to an existing schedule opens it without a notification", async () => {
+        routeGet(apiGetSpy, [makeAgentCard({ name: "Weather Expert" })], [scheduledTask("Daily Report")]);
+        const addNotification = vi.fn();
+
+        renderWithProviders(<ScheduledTasksPage />, { initialPath: "/?taskId=task-1", chatContextValues: { addNotification } });
+
+        await waitFor(() => expect(screen.getAllByText("Daily Report")).toHaveLength(2));
+        expect(addNotification).not.toHaveBeenCalled();
     });
 });

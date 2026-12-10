@@ -7,6 +7,8 @@ package httpsse
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -182,9 +184,19 @@ func (h *sessionHandler) deleteSession(ctx context.Context, userID, sessionID st
 	if ownedSession(ctx, h.sessRepo, h.logger, sessionID, userID) == nil {
 		return failSession(http.StatusNotFound, sessionNotFoundMsg)
 	}
+	if h.shareRevoker != nil {
+		if err := h.shareRevoker.revokeForSession(ctx, userID, sessionID); err != nil {
+			h.logger.Error("revoke artifact shares before session delete", "error", err, "sessionID", sessionID)
+			return failSession(http.StatusInternalServerError, "failed to revoke the chat's share links")
+		}
+	}
 	cancelsOwed, err := h.sessRepo.SoftDelete(ctx, sessionID, userID)
-	if err != nil {
+	if errors.Is(err, sql.ErrNoRows) {
 		return failSession(http.StatusNotFound, "session not found or already deleted")
+	}
+	if err != nil {
+		h.logger.Error("soft-delete session", "error", err, "sessionID", sessionID)
+		return failSession(http.StatusInternalServerError, "failed to delete session")
 	}
 	if cancelsOwed > 0 {
 		h.core.RunTaskSweepNow()

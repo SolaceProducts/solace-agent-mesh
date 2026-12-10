@@ -92,6 +92,14 @@ describe("useConnectorTools — mcp", () => {
         expect(result.current.totalCount).toBe(2);
     });
 
+    test("an AWS Context connector with no stored manifest has no tools and no error until the agent lists them", async () => {
+        const connector = { id: "mcp-3", name: "AWS Context", description: "", type: "mcp", subtype: "aws_context", values: { region: "us-east-1", agent_context_id: "ctx-1", allow_list: "get_case" } } as unknown as Connector;
+        const { result } = renderHook(() => useConnectorTools({ connector, enabled: true }));
+        await waitFor(() => expect(result.current.isLoading).toBe(false));
+        expect(result.current.tools).toHaveLength(0);
+        expect(result.current.error).toBeNull();
+    });
+
     test("falls back to runtime tool names when the MCP connector has no manifest", async () => {
         const connector = { id: "mcp-2", name: "MCP", description: "", type: "mcp", subtype: "http", values: {} } as unknown as Connector;
         const { result } = renderHook(() => useConnectorTools({ connector, enabled: true, runtimeToolNames: ["getJiraIssue", "searchJiraIssuesUsingJql"] }));

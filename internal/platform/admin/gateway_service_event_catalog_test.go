@@ -14,6 +14,7 @@ import (
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/features"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/idgen"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/runas"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 )
 
@@ -80,7 +81,7 @@ func TestGatewayDelete_IsRefusedWhileEventCatalogEntriesPointAtTheEntrypoint(t *
 	const refusal = "cannot delete this entrypoint while event catalog entries point at it (2); delete them or move them to another entrypoint first"
 	db := testOpenDB(t)
 	svc := newEventMeshGatewayServiceOn(t, db)
-	created, err := svc.Create(t.Context(), eventMeshGatewayRequest("Acme mesh"), "alice@example.com")
+	created, err := svc.Create(t.Context(), eventMeshGatewayRequest("Acme mesh"), runas.PlatformCaller("alice@example.com"))
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -119,7 +120,7 @@ func TestGatewayDelete_IsRefusedWhileEventCatalogEntriesPointAtTheEntrypoint(t *
 func TestGatewayDeleteWithUndeploy_RefusesBeforeUndeployingADeployedEntrypoint(t *testing.T) {
 	db := testOpenDB(t)
 	svc := newEventMeshGatewayServiceOn(t, db)
-	created, err := svc.Create(t.Context(), eventMeshGatewayRequest("Acme mesh"), "alice@example.com")
+	created, err := svc.Create(t.Context(), eventMeshGatewayRequest("Acme mesh"), runas.PlatformCaller("alice@example.com"))
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -146,11 +147,11 @@ func TestGatewayDeleteWithUndeploy_RefusesBeforeUndeployingADeployedEntrypoint(t
 func TestGatewayDelete_IgnoresCatalogEntriesOfOtherEntrypoints(t *testing.T) {
 	db := testOpenDB(t)
 	svc := newEventMeshGatewayServiceOn(t, db)
-	mine, err := svc.Create(t.Context(), eventMeshGatewayRequest("Acme mesh"), "alice@example.com")
+	mine, err := svc.Create(t.Context(), eventMeshGatewayRequest("Acme mesh"), runas.PlatformCaller("alice@example.com"))
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	other, err := svc.Create(t.Context(), eventMeshGatewayRequest("Other mesh"), "alice@example.com")
+	other, err := svc.Create(t.Context(), eventMeshGatewayRequest("Other mesh"), runas.PlatformCaller("alice@example.com"))
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -170,11 +171,11 @@ func TestGatewayDelete_IgnoresCatalogEntriesWhileTheEventCatalogFeatureIsOff(t *
 		t.Run(name, func(t *testing.T) {
 			db := testOpenDB(t)
 			svc := newEventMeshGatewayServiceWith(t, db, eventCatalogFeatureRegistry(t, enabled))
-			plain, err := svc.Create(t.Context(), eventMeshGatewayRequest("Acme mesh"), "alice@example.com")
+			plain, err := svc.Create(t.Context(), eventMeshGatewayRequest("Acme mesh"), runas.PlatformCaller("alice@example.com"))
 			if err != nil {
 				t.Fatalf("Create: %v", err)
 			}
-			withUndeploy, err := svc.Create(t.Context(), eventMeshGatewayRequest("Other mesh"), "alice@example.com")
+			withUndeploy, err := svc.Create(t.Context(), eventMeshGatewayRequest("Other mesh"), runas.PlatformCaller("alice@example.com"))
 			if err != nil {
 				t.Fatalf("Create: %v", err)
 			}
@@ -202,7 +203,7 @@ func TestGatewayDelete_IgnoresCatalogEntriesWhileTheEventCatalogFeatureIsOff(t *
 func TestGatewayDelete_WithoutAFeatureRegistryTreatsTheEventCatalogAsOff(t *testing.T) {
 	db := testOpenDB(t)
 	svc := newEventMeshGatewayServiceWith(t, db, nil)
-	created, err := svc.Create(t.Context(), eventMeshGatewayRequest("Acme mesh"), "alice@example.com")
+	created, err := svc.Create(t.Context(), eventMeshGatewayRequest("Acme mesh"), runas.PlatformCaller("alice@example.com"))
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -216,16 +217,16 @@ func TestGatewayDelete_WithoutAFeatureRegistryTreatsTheEventCatalogAsOff(t *test
 func TestGatewayDelete_FailsClosedWhenTheCatalogEntriesCannotBeCounted(t *testing.T) {
 	db := testOpenDB(t)
 	svc := newEventMeshGatewayServiceOn(t, db)
-	plain, err := svc.Create(t.Context(), eventMeshGatewayRequest("Acme mesh"), "alice@example.com")
+	plain, err := svc.Create(t.Context(), eventMeshGatewayRequest("Acme mesh"), runas.PlatformCaller("alice@example.com"))
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	withUndeploy, err := svc.Create(t.Context(), eventMeshGatewayRequest("Other mesh"), "alice@example.com")
+	withUndeploy, err := svc.Create(t.Context(), eventMeshGatewayRequest("Other mesh"), runas.PlatformCaller("alice@example.com"))
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if _, err = db.ExecContext(t.Context(), `DROP TABLE event_catalog_entries`); err != nil {
-		t.Fatalf("drop the catalog table: %v", err)
+	if _, err = db.ExecContext(t.Context(), `ALTER TABLE event_catalog_entries RENAME TO event_catalog_entries_gone`); err != nil {
+		t.Fatalf("rename the catalog table away: %v", err)
 	}
 
 	errs := map[string]error{

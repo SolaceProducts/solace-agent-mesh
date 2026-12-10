@@ -35,19 +35,39 @@ type chatWireResponse struct {
 
 func serveChat(t *testing.T, chat LLMChatFunc) (send func(params any) chatWireResponse) {
 	t.Helper()
+	call := dialIPC(t, func(server *IPCServer) {
+		if chat != nil {
+			server.SetChat(chat)
+		}
+	})
+	return func(params any) chatWireResponse {
+		line := call("llm/chat", params)
+		var resp chatWireResponse
+		if err := json.Unmarshal(line, &resp); err != nil {
+			t.Fatalf("unmarshal %s: %v", line, err)
+		}
+		return resp
+	}
+}
+
+func shortSocketTempDir(t *testing.T) string {
+	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "ipcchat") //nolint:usetesting // unix socket path must stay under macOS's ~104-byte limit; t.TempDir embeds the test name
 	if err != nil {
 		t.Fatalf("mkdirtemp: %v", err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
 
+func dialIPC(t *testing.T, configure func(*IPCServer)) (call func(method string, params any) []byte) {
+	t.Helper()
+	dir := shortSocketTempDir(t)
 	server, err := NewIPCServer(filepath.Join(dir, "s.sock"), nil, "sam_coder", slog.Default())
 	if err != nil {
 		t.Fatalf("NewIPCServer: %v", err)
 	}
-	if chat != nil {
-		server.SetChat(chat)
-	}
+	configure(server)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	t.Cleanup(cancel)
 	go server.Serve(ctx)
@@ -60,9 +80,9 @@ func serveChat(t *testing.T, chat LLMChatFunc) (send func(params any) chatWireRe
 	reader := bufio.NewReader(conn)
 
 	var n int
-	return func(params any) chatWireResponse {
+	return func(method string, params any) []byte {
 		n++
-		req, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": fmt.Sprint(n), "method": "llm/chat", "params": params})
+		req, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": fmt.Sprint(n), "method": method, "params": params})
 		if _, err := conn.Write(append(req, '\n')); err != nil {
 			t.Fatalf("write: %v", err)
 		}
@@ -70,11 +90,7 @@ func serveChat(t *testing.T, chat LLMChatFunc) (send func(params any) chatWireRe
 		if err != nil {
 			t.Fatalf("read: %v", err)
 		}
-		var resp chatWireResponse
-		if err := json.Unmarshal(line, &resp); err != nil {
-			t.Fatalf("unmarshal %s: %v", line, err)
-		}
-		return resp
+		return line
 	}
 }
 
@@ -127,6 +143,19 @@ func TestIPCServer_LLMChatRoundTripsToolCalls(t *testing.T) {
 	}
 }
 
+func TestIPCServer_LLMChatCountsOnlyCacheReadsAsCached(t *testing.T) {
+	send := serveChat(t, func(context.Context, string, string, *llm.ChatRequest) (*llm.ChatResponse, error) {
+		return &llm.ChatResponse{Content: "ok", FinishReason: "stop",
+			Usage: &llm.Usage{PromptTokens: 100, CompletionTokens: 5, TotalTokens: 105, CachedTokens: 90, CacheWriteTokens: 30}}, nil
+	})
+
+	resp := send(map[string]any{"messages": []map[string]any{{"role": "user", "content": "hi"}}})
+
+	if resp.Error != nil || resp.Result.Usage.CachedTokens != 60 || resp.Result.Usage.PromptTokens != 100 {
+		t.Errorf("error %+v, usage %+v; want 60 cached (90 minus the 30 written) of 100 prompt tokens", resp.Error, resp.Result.Usage)
+	}
+}
+
 func TestIPCServer_LLMChatIgnoresAModelThatIsNotAString(t *testing.T) {
 	gotModel := "<not called>"
 	send := serveChat(t, func(_ context.Context, _, model string, _ *llm.ChatRequest) (*llm.ChatResponse, error) {
@@ -158,6 +187,10 @@ func TestIPCServer_LLMChatErrorCategories(t *testing.T) {
 		{name: "rate limit", chat: failChat(&llm.Error{StatusCode: 429, Message: "slow down"}), params: userMsg, code: ipcCodeLLMFailed, category: llm.ErrorCategoryRateLimit},
 		{name: "deadline", chat: failChat(context.DeadlineExceeded), params: userMsg, code: ipcCodeLLMFailed, category: llm.ErrorCategoryTimeout},
 		{name: "other", chat: failChat(errors.New("boom")), params: userMsg, code: ipcCodeLLMFailed, category: llm.ErrorCategoryUnknown},
+		{name: "provider overloaded", chat: failChat(&llm.Error{StatusCode: 529, Type: "overloaded_error", Message: "Overloaded"}), params: userMsg, code: ipcCodeLLMFailed, category: chatErrorUnavailable},
+		{name: "provider 5xx", chat: failChat(&llm.Error{StatusCode: 503, Message: "service unavailable"}), params: userMsg, code: ipcCodeLLMFailed, category: chatErrorUnavailable},
+		{name: "overloaded without a status", chat: failChat(&llm.Error{Message: "Overloaded"}), params: userMsg, code: ipcCodeLLMFailed, category: chatErrorUnavailable},
+		{name: "bad request", chat: failChat(&llm.Error{StatusCode: 400, Message: "invalid tool schema"}), params: userMsg, code: ipcCodeLLMFailed, category: llm.ErrorCategoryUnknown},
 		{name: "model not permitted", chat: failChat(fmt.Errorf("pick: %w", errChatModelNotPermitted)), params: userMsg, code: ipcCodeInvalidParams, category: chatErrorModelNotPermitted},
 	}
 	for _, tc := range cases {

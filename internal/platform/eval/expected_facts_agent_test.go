@@ -93,7 +93,7 @@ func TestAgentExperimentGradesTheExpectedFacts(t *testing.T) {
 		name, stored, wantReason, wantStatus string
 	}{
 		{"every fact held", `{"required":["O-1","refund approved"],"forbidden":["escalated"]}`, "3 of 3 facts held.", StatusCompleted},
-		{"unreadable stored facts", `{"required":["O-1"],"unknown":true}`, "expected facts cannot be read", StatusCompletedWithWarnings},
+		{"unreadable stored facts", `{"required":["O-1"],"unknown":true}`, "expected facts cannot be read", StatusFailed},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

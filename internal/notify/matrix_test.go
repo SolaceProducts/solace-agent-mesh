@@ -151,7 +151,7 @@ func TestHTTP_Matrix_RejectsWhatTheUserCannotSet(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &apiErr); err != nil {
 		t.Fatalf("decode error: %v", err)
 	}
-	for _, want := range []string{"cells[0]: Tool approvals and agent input requests always reach the in-app inbox", "cells[1]: unknown notification category", `cells[2]: you have no "slack" channel`, "cells[3]: enabled is required"} {
+	for _, want := range []string{"cells[0]: “Tool approvals and agent input requests” notifications always reach the in-app inbox", "cells[1]: unknown notification category", `cells[2]: you have no "slack" channel`, "cells[3]: enabled is required"} {
 		if !strings.Contains(apiErr.Message, want) {
 			t.Errorf("error %q does not mention %q", apiErr.Message, want)
 		}

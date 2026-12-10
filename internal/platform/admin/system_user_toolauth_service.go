@@ -43,16 +43,24 @@ type SystemUserAgentToolAuth struct {
 	Credentials  []SystemUserToolCredential
 }
 
-type SystemUserToolAuthService struct {
+type principalToolAuth struct {
 	plane  *evalHandler
-	rbac   *RBACService
 	db     *store.DB
 	logger *slog.Logger
 	now    func() time.Time
 }
 
+func newPrincipalToolAuth(plane *evalHandler, db *store.DB, logger *slog.Logger) *principalToolAuth {
+	return &principalToolAuth{plane: plane, db: db, logger: logger, now: time.Now}
+}
+
+type SystemUserToolAuthService struct {
+	creds *principalToolAuth
+	rbac  *RBACService
+}
+
 func newSystemUserToolAuthService(plane *evalHandler, rbacSvc *RBACService, db *store.DB, logger *slog.Logger) *SystemUserToolAuthService {
-	return &SystemUserToolAuthService{plane: plane, rbac: rbacSvc, db: db, logger: logger, now: time.Now}
+	return &SystemUserToolAuthService{creds: newPrincipalToolAuth(plane, db, logger), rbac: rbacSvc}
 }
 
 type systemUserToolAuthTarget struct {
@@ -60,6 +68,7 @@ type systemUserToolAuthTarget struct {
 	principal    string
 	agentName    string
 	routingName  string
+	auditArgs    []any
 }
 
 func (s *SystemUserToolAuthService) AgentCredentials(ctx context.Context, systemUserID, agentName string) (SystemUserAgentToolAuth, error) {
@@ -67,6 +76,26 @@ func (s *SystemUserToolAuthService) AgentCredentials(ctx context.Context, system
 	if err != nil {
 		return SystemUserAgentToolAuth{}, err
 	}
+	return s.creds.credentials(ctx, target)
+}
+
+func (s *SystemUserToolAuthService) Begin(ctx context.Context, systemUserID, agentName, credentialKey, actor string) (ToolAuthBegun, error) {
+	target, err := s.resolve(ctx, systemUserID, agentName)
+	if err != nil {
+		return ToolAuthBegun{}, err
+	}
+	return s.creds.begin(ctx, target, credentialKey, actor)
+}
+
+func (s *SystemUserToolAuthService) Disconnect(ctx context.Context, systemUserID, agentName, credentialKey, actor string) error {
+	target, err := s.resolve(ctx, systemUserID, agentName)
+	if err != nil {
+		return err
+	}
+	return s.creds.disconnect(ctx, target, credentialKey, actor)
+}
+
+func (s *principalToolAuth) credentials(ctx context.Context, target systemUserToolAuthTarget) (SystemUserAgentToolAuth, error) {
 	items, err := s.query(ctx, target)
 	if err != nil {
 		return SystemUserAgentToolAuth{}, err
@@ -75,7 +104,12 @@ func (s *SystemUserToolAuthService) AgentCredentials(ctx context.Context, system
 	if err != nil {
 		return SystemUserAgentToolAuth{}, err
 	}
-	credentials := make([]SystemUserToolCredential, len(items))
+	read := SystemUserAgentToolAuth{
+		SystemUserID: target.systemUserID,
+		Principal:    target.principal,
+		AgentName:    target.agentName,
+		Credentials:  make([]SystemUserToolCredential, len(items)),
+	}
 	for i, item := range items {
 		credential := SystemUserToolCredential{
 			CredentialKey: item.CredentialKey,
@@ -89,22 +123,13 @@ func (s *SystemUserToolAuthService) AgentCredentials(ctx context.Context, system
 			s.observeCompletion(ctx, target, item, &record)
 			credential.Record = &record
 		}
-		credentials[i] = credential
+		read.Credentials[i] = credential
 	}
-	return SystemUserAgentToolAuth{
-		SystemUserID: target.systemUserID,
-		Principal:    target.principal,
-		AgentName:    target.agentName,
-		Credentials:  credentials,
-	}, nil
+	return read, nil
 }
 
-func (s *SystemUserToolAuthService) Begin(ctx context.Context, systemUserID, agentName, credentialKey, actor string) (ToolAuthBegun, error) {
-	target, err := s.resolve(ctx, systemUserID, agentName)
-	if err != nil {
-		return ToolAuthBegun{}, err
-	}
-	credentialKey, err = requireCredentialKey(credentialKey)
+func (s *principalToolAuth) begin(ctx context.Context, target systemUserToolAuthTarget, credentialKey, actor string) (ToolAuthBegun, error) {
+	credentialKey, err := requireCredentialKey(credentialKey)
 	if err != nil {
 		return ToolAuthBegun{}, err
 	}
@@ -120,8 +145,7 @@ func (s *SystemUserToolAuthService) Begin(ctx context.Context, systemUserID, age
 		return ToolAuthBegun{}, &ValidationError{Field: "credentialKey",
 			Message: fmt.Sprintf("credential %q cannot be authorized from a browser", credentialKey)}
 	}
-	controlTarget := s.controlTarget(target, credentialKey)
-	raw, err := s.plane.callTargetToolAuth(ctx, controlTarget, "begin")
+	raw, err := s.plane.callTargetToolAuth(ctx, s.controlTarget(target, credentialKey), "begin")
 	if err != nil {
 		return ToolAuthBegun{}, err
 	}
@@ -151,12 +175,8 @@ func (s *SystemUserToolAuthService) Begin(ctx context.Context, systemUserID, age
 	}, nil
 }
 
-func (s *SystemUserToolAuthService) Disconnect(ctx context.Context, systemUserID, agentName, credentialKey, actor string) error {
-	target, err := s.resolve(ctx, systemUserID, agentName)
-	if err != nil {
-		return err
-	}
-	credentialKey, err = requireCredentialKey(credentialKey)
+func (s *principalToolAuth) disconnect(ctx context.Context, target systemUserToolAuthTarget, credentialKey, actor string) error {
+	credentialKey, err := requireCredentialKey(credentialKey)
 	if err != nil {
 		return err
 	}
@@ -181,15 +201,19 @@ func (s *SystemUserToolAuthService) resolve(ctx context.Context, systemUserID, a
 			"%s is a built-in service account, whose tool credentials are shared by everything that runs as it; connect tool credentials for a custom service account instead",
 			user.Sub)}}
 	}
+	if rbac.ClaimsLiveAgentNamespace(user.Sub) {
+		return systemUserToolAuthTarget{}, sayableConflict{&ConflictError{Message: fmt.Sprintf(
+			"%s is a Live Agent's own identity; its owners connect its tool credentials from the Live Agent", user.Sub)}}
+	}
 	agentName = strings.TrimSpace(agentName)
 	if !toolAuthTargetAgentPattern.MatchString(agentName) {
 		return systemUserToolAuthTarget{}, &ValidationError{Field: "agentName",
 			Message: "agentName must be 1 to 128 letters, digits, underscores, hyphens or dots"}
 	}
-	if !s.plane.toolAuthControlReady() {
+	if !s.creds.plane.toolAuthControlReady() {
 		return systemUserToolAuthTarget{}, toolAuthUnavailable(nil)
 	}
-	canonical, routing, err := s.plane.toolAuthAgentNames(ctx, agentName)
+	canonical, routing, err := s.creds.plane.toolAuthAgentNames(ctx, agentName)
 	if err != nil {
 		return systemUserToolAuthTarget{}, err
 	}
@@ -201,7 +225,7 @@ func (s *SystemUserToolAuthService) resolve(ctx context.Context, systemUserID, a
 	}, nil
 }
 
-func (s *SystemUserToolAuthService) controlTarget(target systemUserToolAuthTarget, credentialKey string) toolAuthTarget {
+func (s *principalToolAuth) controlTarget(target systemUserToolAuthTarget, credentialKey string) toolAuthTarget {
 	return toolAuthTarget{
 		agentName:     target.agentName,
 		routingName:   target.routingName,
@@ -210,7 +234,7 @@ func (s *SystemUserToolAuthService) controlTarget(target systemUserToolAuthTarge
 	}
 }
 
-func (s *SystemUserToolAuthService) query(ctx context.Context, target systemUserToolAuthTarget) ([]agentToolAuthInfo, error) {
+func (s *principalToolAuth) query(ctx context.Context, target systemUserToolAuthTarget) ([]agentToolAuthInfo, error) {
 	raw, err := s.plane.callAgentInstanceToolAuth(ctx, target.routingName, "query", target.principal, "")
 	if err != nil {
 		return nil, s.plane.mapToolAuthControlError(err, target.agentName, "")
@@ -222,7 +246,7 @@ func (s *SystemUserToolAuthService) query(ctx context.Context, target systemUser
 	return items, nil
 }
 
-func (s *SystemUserToolAuthService) observeCompletion(ctx context.Context, target systemUserToolAuthTarget, item agentToolAuthInfo, record *store.SystemUserToolAuth) {
+func (s *principalToolAuth) observeCompletion(ctx context.Context, target systemUserToolAuthTarget, item agentToolAuthInfo, record *store.SystemUserToolAuth) {
 	if record.BegunRef == nil || item.Status != toolAuthStatusConnected || item.GrantRef != *record.BegunRef {
 		return
 	}
@@ -249,8 +273,10 @@ func (s *SystemUserToolAuthService) observeCompletion(ctx context.Context, targe
 	s.audit(ctx, auditActionConnectCompleted, target, item.CredentialKey, actor, "observedTime", observed)
 }
 
-func (s *SystemUserToolAuthService) audit(ctx context.Context, action string, target systemUserToolAuthTarget, credentialKey, actor string, extra ...any) {
-	args := append([]any{"principal", target.principal, "agentName", target.agentName, "credentialKey", credentialKey}, extra...)
+func (s *principalToolAuth) audit(ctx context.Context, action string, target systemUserToolAuthTarget, credentialKey, actor string, extra ...any) {
+	args := []any{"principal", target.principal, "agentName", target.agentName, "credentialKey", credentialKey}
+	args = append(args, target.auditArgs...)
+	args = append(args, extra...)
 	logRBACAudit(withAuditCredential(ctx, s.logger), action, auditResourceSystemUserToolAuth, target.systemUserID, actor, args...)
 }
 

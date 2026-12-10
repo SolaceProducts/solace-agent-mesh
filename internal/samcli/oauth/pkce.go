@@ -7,9 +7,10 @@ package oauth
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
+
+	"github.com/SolaceProducts/solace-agent-mesh/internal/pkce"
 )
 
 const pkceVerifierBytes = 32
@@ -23,8 +24,7 @@ func GeneratePKCE() (verifier, challenge string, err error) {
 }
 
 func ChallengeFromVerifier(verifier string) string {
-	sum := sha256.Sum256([]byte(verifier))
-	return base64.RawURLEncoding.EncodeToString(sum[:])
+	return pkce.S256Challenge(verifier)
 }
 
 func GenerateState() (string, error) {

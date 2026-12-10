@@ -24,6 +24,7 @@ func assertDispatchForwardsTrigger(t *testing.T, brk *capturingBroker, want stri
 }
 
 func TestWorkflowDispatchForwardsTrigger(t *testing.T) {
+	t.Parallel()
 	for _, trigger := range []string{a2a.TriggerScheduled, a2a.TriggerInteractive} {
 		t.Run("agent_node/"+trigger, func(t *testing.T) {
 			node := &NodeConfig{ID: "n", Type: "agent", AgentName: "worker"}
@@ -124,6 +125,7 @@ func firstDispatchProps(t *testing.T, brk *capturingBroker) map[string]string {
 }
 
 func TestWorkflowDispatchBecomesTheRootWhenNoneArrived(t *testing.T) {
+	t.Parallel()
 	for _, site := range dispatchSites() {
 		t.Run(site.name, func(t *testing.T) {
 			e, brk, dispatch := site.dispatch(t)
@@ -154,6 +156,7 @@ func TestWorkflowDispatchBecomesTheRootWhenNoneArrived(t *testing.T) {
 }
 
 func TestWorkflowDispatchReplacesAPartialRootItReceived(t *testing.T) {
+	t.Parallel()
 	partial := map[string]struct{ kind, id string }{
 		"kind without an id": {kind: a2a.RootKindAgent},
 		"id without a kind":  {id: "root-agent"},
@@ -181,6 +184,7 @@ func TestWorkflowDispatchReplacesAPartialRootItReceived(t *testing.T) {
 }
 
 func TestWorkflowDispatchForwardsTheRootItReceivedVerbatim(t *testing.T) {
+	t.Parallel()
 	for _, site := range dispatchSites() {
 		t.Run(site.name, func(t *testing.T) {
 			e, brk, dispatch := site.dispatch(t)
@@ -206,6 +210,7 @@ func TestWorkflowDispatchForwardsTheRootItReceivedVerbatim(t *testing.T) {
 }
 
 func TestWorkflowDispatchForwardsNoOriginWhenNoneArrived(t *testing.T) {
+	t.Parallel()
 	for _, site := range dispatchSites() {
 		t.Run(site.name, func(t *testing.T) {
 			e, brk, dispatch := site.dispatch(t)
@@ -224,6 +229,7 @@ func TestWorkflowDispatchForwardsNoOriginWhenNoneArrived(t *testing.T) {
 }
 
 func TestDelegatedWorkflowDispatchForwardsTheEntrypointItReceived(t *testing.T) {
+	t.Parallel()
 	for _, site := range dispatchSites() {
 		t.Run(site.name, func(t *testing.T) {
 			e, brk, dispatch := site.dispatch(t)

@@ -18,6 +18,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/auth"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/store"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/idgen"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/observability/tracing"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/taxonomy"
 )
 
@@ -123,6 +124,13 @@ func stripForgedSchedulerSource(metadata map[string]any) {
 	}
 }
 
+func inboundTraceContext(r *http.Request) tracing.Inbound {
+	return tracing.Inbound{
+		TraceParent: r.Header.Get(tracing.PropTraceParent),
+		TraceState:  r.Header.Get(tracing.PropTraceState),
+	}
+}
+
 func (h *messageHandler) handleMessage(w http.ResponseWriter, r *http.Request) {
 	traceID := idgen.New()
 
@@ -140,6 +148,7 @@ func (h *messageHandler) handleMessage(w http.ResponseWriter, r *http.Request) {
 	in := submitInput{
 		reqID:   req.ID,
 		traceID: traceID,
+		inbound: inboundTraceContext(r),
 		message: req.Params.Message,
 		userID:  userID,
 		caller:  requestCaller(r, userID),

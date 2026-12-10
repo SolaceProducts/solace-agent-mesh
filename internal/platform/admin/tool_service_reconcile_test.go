@@ -116,13 +116,13 @@ func TestToolsetService_HandleToolInit_ReadinessSurvivesSkippedWrite(t *testing.
 		t.Fatalf("UpdateZipInfo: %v", err)
 	}
 	params := `{}`
-	f.svc.HandleToolInit(ctx, "reinit__do", "desc", ToolInitMeta{Params: &params})
+	announceCurrent(ctx, t, f.svc, f.repo, "reinit__do", "desc", ToolInitMeta{Params: &params})
 
 	if err := f.repo.UpdateDiscoveryStatus(ctx, pkg.ID, "pending", nil); err != nil {
 		t.Fatalf("reset discovery status: %v", err)
 	}
 
-	f.svc.HandleToolInit(ctx, "reinit__do", "desc", ToolInitMeta{Params: &params})
+	announceCurrent(ctx, t, f.svc, f.repo, "reinit__do", "desc", ToolInitMeta{Params: &params})
 
 	got, err := f.repo.GetByID(ctx, pkg.ID)
 	if err != nil || got == nil {

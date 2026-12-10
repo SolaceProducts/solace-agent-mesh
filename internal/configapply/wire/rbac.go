@@ -107,17 +107,18 @@ type ReplaceSystemUserRequest struct {
 }
 
 type SystemUserResponse struct {
-	ID          string        `json:"id" cfgapply:"read-only"`
-	Type        string        `json:"type" cfgapply:"read-only"`
-	Name        string        `json:"name"`
-	Sub         string        `json:"sub" cfgapply:"read-only"`
-	DisplayName *string       `json:"displayName"`
-	RoleIDs     []string      `json:"roleIds" cfgapply:"xref=rbacRole"`
-	Origin      string        `json:"origin" cfgapply:"read-only"`
-	CreatedBy   *string       `json:"createdBy" cfgapply:"read-only"`
-	UpdatedBy   *string       `json:"updatedBy" cfgapply:"read-only"`
-	CreatedTime apiv2.Instant `json:"createdTime" cfgapply:"read-only"`
-	UpdatedTime apiv2.Instant `json:"updatedTime" cfgapply:"read-only"`
+	ID          string                          `json:"id" cfgapply:"read-only"`
+	Type        string                          `json:"type" cfgapply:"read-only"`
+	Name        string                          `json:"name"`
+	Sub         string                          `json:"sub" cfgapply:"read-only"`
+	DisplayName *string                         `json:"displayName"`
+	RoleIDs     []string                        `json:"roleIds" cfgapply:"xref=rbacRole"`
+	Origin      string                          `json:"origin" cfgapply:"read-only"`
+	CreatedBy   *string                         `json:"createdBy" cfgapply:"read-only"`
+	UpdatedBy   *string                         `json:"updatedBy" cfgapply:"read-only"`
+	CreatedTime apiv2.Instant                   `json:"createdTime" cfgapply:"read-only"`
+	UpdatedTime apiv2.Instant                   `json:"updatedTime" cfgapply:"read-only"`
+	Dependents  *apiv2.ServiceAccountDependents `json:"dependents" cfgapply:"read-only"`
 }
 
 type ReplaceDefaultRolesRequest struct {

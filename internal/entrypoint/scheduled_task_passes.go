@@ -32,6 +32,7 @@ const markTimeout = 5 * time.Second
 const (
 	sendPassBudget   = 10 * time.Second
 	finishPassBudget = 10 * time.Second
+	sendPassPages    = 10
 )
 
 const (
@@ -108,7 +109,7 @@ func (s *ScheduledTaskService) firePass(ctx context.Context, now time.Time) erro
 		}
 	}
 
-	due, err := s.repo.FindDueSchedules(ctx, ns, now.UnixMilli())
+	due, err := s.repo.FindDueSchedules(ctx, ns, now.UnixMilli(), s.withheldDueExclusions())
 	if err != nil {
 		return fmt.Errorf("find due schedules: %w", err)
 	}
@@ -122,6 +123,9 @@ func (s *ScheduledTaskService) firePass(ctx context.Context, now time.Time) erro
 }
 
 func (s *ScheduledTaskService) fire(ctx context.Context, task *store.ScheduledTask, now time.Time) error {
+	if s.withheldSkipsFire(task) {
+		return nil
+	}
 	dueMs := *task.NextRunAt
 	due := time.UnixMilli(dueMs)
 	grace := time.Duration(s.cfg.MisfireGraceTimeSeconds) * time.Second
@@ -145,6 +149,9 @@ func (s *ScheduledTaskService) fire(ctx context.Context, task *store.ScheduledTa
 	inserted, _, err := s.repo.FireDue(ctx, task.ID, dueMs, next, now.UnixMilli(), run, ifBusy)
 	if err != nil {
 		return fmt.Errorf("fire scheduled task %s: %w", task.ID, err)
+	}
+	if inserted != nil && inserted != ifBusy {
+		s.withheldFired(ctx, task, inserted, dueMs)
 	}
 	switch {
 	case inserted == nil:
@@ -234,25 +241,35 @@ func (s *ScheduledTaskService) endedRun(task *store.ScheduledTask, scheduledFor 
 }
 
 func (s *ScheduledTaskService) sendPass(ctx context.Context, now time.Time) error {
-	runs, err := s.repo.FindUnsubmittedExecutions(ctx, s.namespace(), now.UnixMilli())
-	if err != nil {
-		return fmt.Errorf("find unsubmitted executions: %w", err)
-	}
-	deadline := time.Now().Add(cmp.Or(s.sendBudget, sendPassBudget))
 	var identityDown error
-	for _, run := range runs {
-		if ctx.Err() != nil {
+	var deadline time.Time
+	var after *store.ScheduledTaskExecution
+	for page := range sendPassPages {
+		runs, err := s.repo.FindUnsubmittedExecutions(ctx, s.namespace(), now.UnixMilli(), after)
+		if err != nil {
+			return fmt.Errorf("find unsubmitted executions: %w", err)
+		}
+		if page == 0 {
+			deadline = time.Now().Add(cmp.Or(s.sendBudget, sendPassBudget))
+		}
+		for _, run := range runs {
+			if ctx.Err() != nil {
+				return nil
+			}
+			awaitsOutage := identityDown != nil && stampedRunAs(run) != ""
+			if time.Now().After(deadline) && !awaitsOutage {
+				continue
+			}
+			sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sendTimeout)
+			if outage := s.send(sendCtx, run, now, identityDown); outage != nil {
+				identityDown = outage
+			}
+			cancel()
+		}
+		if len(runs) < store.UnsubmittedExecutionsPage || time.Now().After(deadline) {
 			return nil
 		}
-		awaitsOutage := identityDown != nil && stampedRunAs(run) != ""
-		if time.Now().After(deadline) && !awaitsOutage {
-			continue
-		}
-		sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sendTimeout)
-		if outage := s.send(sendCtx, run, now, identityDown); outage != nil {
-			identityDown = outage
-		}
-		cancel()
+		after = runs[len(runs)-1]
 	}
 	return nil
 }
@@ -262,6 +279,9 @@ func (s *ScheduledTaskService) send(ctx context.Context, run *store.ScheduledTas
 	if err != nil {
 		s.logger.Error("failed to load scheduled task for its run", "execID", run.ID, "taskID", run.ScheduledTaskID, "error", err)
 		return
+	}
+	if handled, withheldOutage := s.withheldSends(ctx, run, task, now, lookupDown); handled {
+		return withheldOutage
 	}
 	if message, unrunnable := unrunnableMessage(task, run); unrunnable {
 		s.endRun(ctx, now, run, task, "skipped", message, false)
@@ -445,6 +465,9 @@ func (s *ScheduledTaskService) endRunWith(ctx context.Context, now time.Time, ru
 		End:            executionEnd,
 		AutoPauseAfter: s.cfg.AutoPauseAfterConsecutiveFailures,
 	}
+	if withheldKeepsOn(task) {
+		end.AutoPauseAfter = 0
+	}
 	retrying := task != nil && mayRetry && run.TriggerType == store.TriggerTypeScheduled
 	if retrying && run.RetryCount < task.MaxRetries {
 		end.Retry = s.pendingRun(task, now.Add(s.retryDelayFor(task)), run.RetryCount+1, store.TriggerTypeScheduled, nil)
@@ -571,7 +594,7 @@ func (s *ScheduledTaskService) skipForBudget(ctx context.Context, now time.Time,
 }
 
 func (s *ScheduledTaskService) timeoutPass(ctx context.Context, now time.Time) error {
-	runs, err := s.repo.FindOverdueExecutions(ctx, s.namespace(), now.UnixMilli(), s.timeoutFor(nil).Milliseconds())
+	runs, err := s.repo.FindOverdueExecutions(ctx, s.namespace(), now.UnixMilli(), s.timeoutFor(nil).Milliseconds(), s.withheldStillWaiting(now)...)
 	if err != nil {
 		return fmt.Errorf("find overdue executions: %w", err)
 	}
@@ -579,6 +602,9 @@ func (s *ScheduledTaskService) timeoutPass(ctx context.Context, now time.Time) e
 		task, err := s.repo.GetByID(ctx, run.ScheduledTaskID)
 		if err != nil {
 			s.logger.Error("failed to load scheduled task for an overdue run", "execID", run.ID, "error", err)
+			continue
+		}
+		if s.withheldEndsOverdue(ctx, run, task, now) {
 			continue
 		}
 		if waitedOutBudgetState(run) {
@@ -619,17 +645,20 @@ func (s *ScheduledTaskService) finishPass(ctx context.Context, now time.Time) er
 	if err != nil {
 		return fmt.Errorf("find unfinalized executions: %w", err)
 	}
-	deadline := time.Now().Add(finishPassBudget)
+	deadline := time.Now().Add(cmp.Or(s.finishBudget, finishPassBudget))
+	var platformDown error
 	for _, run := range runs {
 		if time.Now().After(deadline) {
 			return nil
 		}
-		s.finish(ctx, run, now)
+		if outage := s.finish(ctx, run, now, platformDown); outage != nil {
+			platformDown = outage
+		}
 	}
 	return nil
 }
 
-func (s *ScheduledTaskService) finish(ctx context.Context, run *store.ScheduledTaskExecution, now time.Time) {
+func (s *ScheduledTaskService) finish(ctx context.Context, run *store.ScheduledTaskExecution, now time.Time, platformDown error) (outage error) {
 	task, err := s.repo.GetByID(ctx, run.ScheduledTaskID)
 	if err != nil || task == nil {
 		s.logger.Error("failed to load scheduled task to finish its run", "execID", run.ID, "error", err)
@@ -652,7 +681,12 @@ func (s *ScheduledTaskService) finish(ctx context.Context, run *store.ScheduledT
 		}
 		sessionID = kept
 	}
+	handled, done, outage := s.withheldFinishes(ctx, run, task, now, platformDown)
 	switch {
+	case handled:
+		if !done {
+			return outage
+		}
 	case givingUp:
 		s.logger.Error("scheduled task's budget notice failed on every channel; finishing the run without it",
 			"taskID", task.ID, "execID", run.ID)
@@ -670,6 +704,7 @@ func (s *ScheduledTaskService) finish(ctx context.Context, run *store.ScheduledT
 	if _, err := s.repo.ClaimFinalize(ctx, run.ID, now.UnixMilli()); err != nil {
 		s.logger.Error("failed to mark scheduled run finished", "execID", run.ID, "error", err)
 	}
+	return outage
 }
 
 func submitted(run *store.ScheduledTaskExecution) bool {
@@ -779,6 +814,17 @@ func (s *ScheduledTaskService) settleQuietRunSession(ctx context.Context, run *s
 		s.saveAnsweredRun(ctx, run, task, sessionID, final, rag)
 		return sessionID, true
 	}
+	keeps, err := s.withheldKeepsQuietSession(ctx, run, task)
+	if err != nil {
+		s.logger.Warn("failed to check whether a quiet scheduled run's session must be kept",
+			"taskID", run.ScheduledTaskID, "execID", run.ID, "sessionID", sessionID, "error", err)
+		return sessionID, false
+	}
+	if keeps {
+		s.logger.Debug("a quiet scheduled run's session is kept for the runs that follow it",
+			"taskID", run.ScheduledTaskID, "execID", run.ID, "sessionID", sessionID)
+		return sessionID, true
+	}
 	hidden, err := s.sessRepo.HideEmptySession(ctx, sessionID, s.resolveUserID(task))
 	if err != nil {
 		s.logger.Warn("failed to hide the session of a quiet scheduled run",
@@ -814,13 +860,10 @@ func (s *ScheduledTaskService) completionWaitEnd(run *store.ScheduledTaskExecuti
 	if run.StartedAt != nil {
 		start = *run.StartedAt
 	}
-	end := time.UnixMilli(start).Add(s.timeoutFor(task))
 	if run.CompletedAt != nil {
-		if markWait := time.UnixMilli(*run.CompletedAt).Add(completionMarkWait); markWait.Before(end) {
-			end = markWait
-		}
+		return time.UnixMilli(*run.CompletedAt).Add(completionMarkWait)
 	}
-	return end
+	return time.UnixMilli(start).Add(s.timeoutFor(task))
 }
 
 type storedFinal struct {

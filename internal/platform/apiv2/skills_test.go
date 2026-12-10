@@ -83,7 +83,7 @@ func (a *skillAPI) create(name string) Skill {
 func (a *skillAPI) createReady(name string) Skill {
 	a.t.Helper()
 	sk := a.create(name)
-	a.deps.SkillSvc.UpsertFromInit(a.t.Context(), remotetool.SkillInitParams{
+	initCurrentSkill(a.t, a.deps.DB, a.deps.SkillSvc, remotetool.SkillInitParams{
 		SkillName:   name,
 		Description: "Look up orders.",
 		BundledTools: []remotetool.SkillBundledTool{{
@@ -326,7 +326,7 @@ func TestSkills_BundleObjectMissingIs409(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	api.deps.SkillSvc.UpsertFromInit(t.Context(), remotetool.SkillInitParams{SkillName: "lost-bundle", Description: "Lost its bundle."})
+	initCurrentSkill(t, api.deps.DB, api.deps.SkillSvc, remotetool.SkillInitParams{SkillName: "lost-bundle", Description: "Lost its bundle."})
 	got := decodeData[Skill](t, api.call(http.MethodGet, "/skills/"+created.ID, nil))
 	if got.DiscoveryStatus == skillStatusCreated {
 		t.Fatalf("discoveryStatus %q, want past created so the object store is consulted", got.DiscoveryStatus)

@@ -28,6 +28,9 @@ hiddenAssignedCount counts.`},
 is one Agent Mesh keeps off the Users page.`},
 			"PendingCount": {Doc: `PendingCount is how many people who have not signed in yet are assigned the budget by their
 identity.`},
+			"ManagedBy": {Doc: `ManagedBy names what manages the budget; null for a budget managed here. A managed budget changes
+only where it is managed: a request that updates or deletes it, makes it its tier's default, assigns anyone to it,
+or moves or unassigns the user it is managed for fails with 409.`},
 			"CreatedBy":   {Doc: "CreatedBy identifies who created the budget."},
 			"CreatedTime": {Doc: "CreatedTime is when the budget was created."},
 			"UpdatedBy":   {Doc: "UpdatedBy identifies who last changed the budget."},

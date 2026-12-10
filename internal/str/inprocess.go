@@ -7,6 +7,7 @@ package str
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a/remotetool"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/llm"
 	samtoolsdk "github.com/SolaceProducts/solace-agent-mesh/pkg/samtoolsdk"
 )
 
@@ -108,6 +110,7 @@ func (w *Worker) inProcessManifestEntry(td *samtoolsdk.ToolDef) (*ManifestEntry,
 		Description:    info.Description,
 		Parameters:     info.Parameters,
 		ArtifactParams: info.ArtifactParams,
+		VolumeParams:   info.VolumeParams,
 		Instructions:   info.Instructions,
 		ConfigSchema:   info.ConfigSchema,
 		Auth:           info.Auth,
@@ -134,6 +137,16 @@ func (w *Worker) resolveInProcessToolSchema(entry *ManifestEntry, toolConfig map
 	return w.buildInitParamsFromDiscovered(entry, discovered)
 }
 
+func (w *Worker) refuseUnservableVolumes(params *remotetool.InvokeParams, entry *ManifestEntry) *remotetool.InvokeError {
+	if len(params.VolumeBindings) == 0 {
+		return nil
+	}
+	if w.runner.objectVolumes.configured() {
+		return newInvokeError(remotetool.ErrVolumeError, "in-process tool %s cannot use volumes kept in the object store yet, so it did not run", entry.ToolName)
+	}
+	return w.runner.refuseCallWithoutVolumeStore(params, w.logger.With("tool", entry.ToolName))
+}
+
 func (w *Worker) executeInProcessTool(
 	ctx context.Context,
 	params *remotetool.InvokeParams,
@@ -143,17 +156,38 @@ func (w *Worker) executeInProcessTool(
 ) (*remotetool.InvokeResult, *remotetool.InvokeError) {
 	start := time.Now()
 
+	if refusal := w.refuseUnservableVolumes(params, entry); refusal != nil {
+		return nil, refusal
+	}
+
 	workDir, err := w.runner.setupWorkDir()
 	if err != nil {
 		return nil, &remotetool.InvokeError{Code: remotetool.ErrInternalError, Message: fmt.Sprintf("setup work dir: %v", err)}
 	}
 	defer func() { _ = os.RemoveAll(workDir) }()
+	workDirHandle, err := os.Open(workDir)
+	if err != nil {
+		return nil, newInvokeError(remotetool.ErrInternalError, "open work dir: %v", err)
+	}
+	defer func() { _ = workDirHandle.Close() }()
 	inputDir := filepath.Join(workDir, "input")
 	outputDir := filepath.Join(workDir, "output")
 
 	artifactPaths, artifactMeta, preErr := w.runner.preloadArtifacts(ctx, params, artifactSvc, inputDir)
 	if preErr != nil {
 		return nil, preErr
+	}
+
+	var volumeMounts []samtoolsdk.VolumeMount
+	if len(params.VolumeBindings) > 0 {
+		volumes, volErr := w.runner.resolveVolumes(ctx, params, entry, w.logger)
+		if volErr != nil {
+			return nil, volErr
+		}
+		defer w.runner.releaseVolumeLocks(ctx, params.TaskID, volumes, w.logger)
+		if volumeMounts, volErr = inProcessVolumeMounts(volumes); volErr != nil {
+			return nil, volErr
+		}
 	}
 
 	timeout, _ := resolveExecTimeout(w.runner.cfg.DefaultTimeoutSeconds, w.runner.cfg.MaxTimeoutSeconds, entry, params)
@@ -176,6 +210,7 @@ func (w *Worker) executeInProcessTool(
 		OutputDir:     outputDir,
 		ArtifactPaths: artifactPaths,
 		ArtifactMeta:  artifactMeta,
+		VolumeMounts:  volumeMounts,
 		Status:        func(s string) error { statusCb(s); return nil },
 	}
 	if w.runner.llmCall != nil {
@@ -202,6 +237,12 @@ func (w *Worker) executeInProcessTool(
 		}
 	}
 
+	if w.runner.speech != nil {
+		bindings.Speech = func(ctx context.Context, req samtoolsdk.SpeechRequest) (*samtoolsdk.SpeechResult, error) {
+			return w.inProcessSpeech(ctx, entry.ToolName, params, req)
+		}
+	}
+
 	wire, err := samtoolsdk.InvokeInProcess(execCtx, []*samtoolsdk.ToolDef{entry.inProcess}, entry.inProcess.Name(), params.Args, params.ToolConfig, bindings)
 	if err != nil {
 		if execCtx.Err() == context.DeadlineExceeded {
@@ -222,10 +263,7 @@ func (w *Worker) executeInProcessTool(
 		params.AppName, params.UserID, params.SessionID,
 		entry.ToolName, w.runner.cfg.ToolOutputLLMReturnMaxBytes, w.logger)
 
-	createdArtifacts, failedArtifacts, collectErr := w.runner.collectOutputArtifacts(ctx, params, artifactSvc, outputDir, declaredMeta, w.logger)
-	if collectErr != nil {
-		w.logger.Error("failed to collect in-process output artifacts", "tool", entry.ToolName, "error", collectErr)
-	}
+	createdArtifacts, failedArtifacts := w.runner.collectOutputArtifacts(ctx, params, artifactSvc, workDirHandle, declaredMeta, w.logger)
 	if len(failedArtifacts) > 0 {
 		markEnvelopeArtifactFailure(toolResult, failedArtifacts)
 	}
@@ -235,6 +273,22 @@ func (w *Worker) executeInProcessTool(
 		ExecutionTimeMs:  time.Since(start).Milliseconds(),
 		CreatedArtifacts: createdArtifacts,
 	}, nil
+}
+
+func inProcessVolumeMounts(volumes []resolvedVolume) ([]samtoolsdk.VolumeMount, *remotetool.InvokeError) {
+	mounts := make([]samtoolsdk.VolumeMount, 0, len(volumes))
+	for _, vol := range volumes {
+		if vol.hostPath == "" {
+			return nil, newInvokeError(remotetool.ErrVolumeError, "volume %s has no directory on this STR", vol.binding.VolumeID)
+		}
+		mounts = append(mounts, samtoolsdk.VolumeMount{
+			VolumeID:     vol.binding.VolumeID,
+			MountPath:    vol.hostPath,
+			DeclaredPath: vol.binding.MountPath,
+			ReadOnly:     vol.binding.ReadOnly,
+		})
+	}
+	return mounts, nil
 }
 
 func (w *Worker) inProcessChat(ctx context.Context, chatModels toolChatModels, toolName string, params *remotetool.InvokeParams, messages []samtoolsdk.ChatMessage, opts samtoolsdk.ChatOptions) (*samtoolsdk.ChatResult, error) {
@@ -269,4 +323,31 @@ func (w *Worker) inProcessChat(ctx context.Context, chatModels toolChatModels, t
 		out.ToolCalls = append(out.ToolCalls, samtoolsdk.ChatToolCall{ID: tc.ID, Name: tc.Name, Arguments: tc.Arguments})
 	}
 	return out, nil
+}
+
+func (w *Worker) inProcessSpeech(ctx context.Context, toolName string, params *remotetool.InvokeParams, req samtoolsdk.SpeechRequest) (*samtoolsdk.SpeechResult, error) {
+	speechReq, err := speechParamsFromSDK(req).toLLM()
+	if err != nil {
+		return nil, &samtoolsdk.LLMError{Code: ipcCodeInvalidParams, Category: chatErrorInvalidRequest, Message: err.Error()}
+	}
+	resp, err := w.runner.speech(ctx, toolName, params, speechReq)
+	switch {
+	case errors.Is(err, errNoSpeechModelConfiguration):
+		return nil, fmt.Errorf("%w: %v", samtoolsdk.ErrNoSpeechModel, err)
+	case errors.Is(err, errSpeechModelUnavailable):
+		return nil, fmt.Errorf("%w: %s", samtoolsdk.ErrSpeechModelUnavailable, llm.SanitizeErrorText(err))
+	}
+	if err != nil {
+		code, category, message := speechCallFailure(ctx, err)
+		return nil, &samtoolsdk.LLMError{Code: code, Category: category, Message: message}
+	}
+	return &samtoolsdk.SpeechResult{Audio: resp.Audio, MIMEType: resp.MIMEType, Model: resp.Model}, nil
+}
+
+func speechParamsFromSDK(req samtoolsdk.SpeechRequest) speechParams {
+	p := speechParams{Text: req.Text, Voice: req.Voice, LanguageCode: req.LanguageCode}
+	for _, s := range req.Speakers {
+		p.Speakers = append(p.Speakers, speechSpeaker{Speaker: s.Speaker, Voice: s.Voice})
+	}
+	return p
 }

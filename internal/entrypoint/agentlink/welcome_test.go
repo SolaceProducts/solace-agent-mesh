@@ -11,6 +11,7 @@ import (
 )
 
 func TestTheWelcomeSaysWhetherSAMHasStoppedTheAgent(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	welcomed := func() (*client, bool) {
 		t.Helper()

@@ -3,9 +3,11 @@
 // Use of this software is governed by the Business Source License (BUSL-1.1)
 // included in the LICENSE file.
 
-import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, skipToken, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import type { ClaimMapping, CreateClaimMappingRequest, CreateRoleRequest, DefaultRolesResponse, RBACRole, UpdateClaimMappingRequest, UpdateRoleRequest } from "@/types";
+import { budgetKeys } from "@/api/budgets/keys";
+
+import type { ClaimMapping, CreateClaimMappingRequest, CreateRoleRequest, CreateSystemUserRequest, DefaultRolesResponse, RBACRole, SystemUser, UpdateClaimMappingRequest, UpdateRoleRequest, UpdateSystemUserRequest } from "@/types";
 
 import { rbacKeys } from "./keys";
 import type { ComponentAccessTarget, GetUserParams, ListClaimMappingsParams, ListUsersParams } from "./service";
@@ -15,6 +17,14 @@ export function useRoles() {
     return useQuery({
         queryKey: rbacKeys.roles.list(),
         queryFn: rbacApi.listRoles,
+    });
+}
+
+export function useScopeCatalog() {
+    return useQuery({
+        queryKey: rbacKeys.scopeCatalog.all(),
+        queryFn: rbacApi.listScopeCatalog,
+        staleTime: Infinity,
     });
 }
 
@@ -36,6 +46,7 @@ export function useRole(id: string, options?: { enabled?: boolean }) {
 
 function invalidateRBACDerived(queryClient: ReturnType<typeof useQueryClient>) {
     queryClient.invalidateQueries({ queryKey: rbacKeys.users.all() });
+    queryClient.invalidateQueries({ queryKey: rbacKeys.systemUsers.all() });
     queryClient.invalidateQueries({ queryKey: rbacKeys.componentAccess.all() });
 }
 
@@ -66,9 +77,8 @@ export function useDeleteRoleMutation() {
         mutationFn: rbacApi.deleteRole,
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: rbacKeys.roles.all() });
-            queryClient.invalidateQueries({ queryKey: rbacKeys.users.all() });
             queryClient.invalidateQueries({ queryKey: rbacKeys.claimMappings.all() });
-            queryClient.invalidateQueries({ queryKey: rbacKeys.componentAccess.all() });
+            invalidateRBACDerived(queryClient);
         },
     });
 }
@@ -120,9 +130,8 @@ export function useSetUserRoleGrantsMutation() {
     return useMutation<string[], Error, { userId: string; roleIds: string[] }>({
         mutationFn: ({ userId, roleIds }) => rbacApi.setUserRoleGrants(userId, roleIds),
         onSuccess: () => {
-            queryClient.invalidateQueries({ queryKey: rbacKeys.users.all() });
             queryClient.invalidateQueries({ queryKey: rbacKeys.roles.lists() });
-            queryClient.invalidateQueries({ queryKey: rbacKeys.componentAccess.all() });
+            invalidateRBACDerived(queryClient);
         },
     });
 }
@@ -131,6 +140,72 @@ export function useSystemUsers() {
     return useQuery({
         queryKey: rbacKeys.systemUsers.list(),
         queryFn: async () => (await rbacApi.listSystemUsers()).data,
+    });
+}
+
+export function useRunAsAccounts(options?: { enabled?: boolean }) {
+    return useQuery({
+        queryKey: rbacKeys.systemUsers.runAsAccounts(),
+        queryFn: rbacApi.listRunAsAccounts,
+        enabled: options?.enabled ?? true,
+        retryOnMount: false,
+    });
+}
+
+export function useExperimentRunAsAccounts(options?: { enabled?: boolean }) {
+    return useQuery({
+        queryKey: rbacKeys.systemUsers.experimentRunAsAccounts(),
+        queryFn: rbacApi.listExperimentRunAsAccounts,
+        enabled: options?.enabled ?? true,
+        retryOnMount: false,
+    });
+}
+
+export function useSystemUser(id: string) {
+    return useQuery({
+        queryKey: rbacKeys.systemUsers.detail(id),
+        queryFn: () => rbacApi.getSystemUser(id),
+        enabled: id !== "",
+    });
+}
+
+export function useServiceAccountDependents(id: string | null) {
+    return useQuery({
+        queryKey: rbacKeys.systemUsers.dependents(id ?? ""),
+        queryFn: id ? () => rbacApi.getServiceAccountDependents(id) : skipToken,
+        refetchOnMount: "always",
+        gcTime: 0,
+    });
+}
+
+export function useCreateSystemUserMutation() {
+    const queryClient = useQueryClient();
+    return useMutation<SystemUser, Error, CreateSystemUserRequest>({
+        mutationFn: rbacApi.createSystemUser,
+        onSuccess: () => {
+            invalidateRBACDerived(queryClient);
+        },
+    });
+}
+
+export function useUpdateSystemUserMutation() {
+    const queryClient = useQueryClient();
+    return useMutation<SystemUser, Error, { id: string; changes: UpdateSystemUserRequest }>({
+        mutationFn: ({ id, changes }) => rbacApi.updateSystemUser(id, changes),
+        onSuccess: () => {
+            invalidateRBACDerived(queryClient);
+        },
+    });
+}
+
+export function useDeleteSystemUserMutation() {
+    const queryClient = useQueryClient();
+    return useMutation<void, Error, string>({
+        mutationFn: rbacApi.deleteSystemUser,
+        onSuccess: () => {
+            queryClient.invalidateQueries({ queryKey: budgetKeys.all });
+            invalidateRBACDerived(queryClient);
+        },
     });
 }
 

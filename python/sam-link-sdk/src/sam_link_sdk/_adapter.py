@@ -223,14 +223,16 @@ def _token_count_field(name: str, value: Any) -> bool:
     return "token" in name.lower() and isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
 
 
-def check_usage_read(adapter: str, model: str, raw: Any, usage: Usage, text: str, calls: list) -> None:
+def check_usage_read(
+    adapter: str, model: str, raw: Any, usage: Usage, text: str, calls: list, *, has_output: bool = False
+) -> None:
     """Warn, once per adapter and process, when a model response that produced output (text or tool calls) was read
     as having no input or no output tokens although the usage the framework handed over (`raw`) holds a token count
     (a field named for tokens, above zero): a framework or provider release renamed a usage field, and SAM's usage
     and cost reports would go on short of it with nothing failing. The warning names the usage's fields, never their values. A response whose usage holds no
     count at all (a local or scripted model, a stream that carried no usage) is not warned about: no count was lost.
     Nothing is made up: the usage stays as read."""
-    if not (text.strip() or calls):
+    if not (has_output or text.strip() or calls):
         return
     tokens = usage._buckets()
     if tokens.input and tokens.output:

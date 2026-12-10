@@ -71,6 +71,8 @@ var _ tool.BuiltinTool = (*OpenAPITool)(nil)
 
 func (t *OpenAPITool) Name() string { return t.name }
 
+func (t *OpenAPITool) ToolKind() tool.Kind { return tool.KindOpenAPI }
+
 func (t *OpenAPITool) Description() string { return t.description }
 
 func (t *OpenAPITool) Parameters() *tool.JSONSchema { return t.parameters }

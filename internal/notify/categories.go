@@ -36,6 +36,7 @@ type Category struct {
 	Description      string
 	GatesInbox       bool
 	RequiresAnyScope []string
+	Feature          string
 }
 
 func (c Category) offeredTo(id *auth.Subject) bool {
@@ -86,9 +87,44 @@ func Categories() []Category {
 	return out
 }
 
+var withheldCategories []Category
+
+func (n *NotifyCore) featureOn(key string) bool {
+	if key == "" {
+		return true
+	}
+	if n.svc == nil {
+		return false
+	}
+	reg := n.svc.FeatureRegistry()
+	return reg != nil && reg.IsEnabled(key)
+}
+
+func (n *NotifyCore) catalog() []Category {
+	out := Categories()
+	for _, c := range withheldCategories {
+		if !n.featureOn(c.Feature) {
+			continue
+		}
+		at := len(out)
+		for i, o := range out {
+			if o.Group == c.Group {
+				at = i + 1
+			}
+		}
+		out = slices.Insert(out, at, c)
+	}
+	return out
+}
+
+func (n *NotifyCore) offers(c Category, caller *auth.Subject) bool {
+	return n.featureOn(c.Feature) && c.offeredTo(caller)
+}
+
 func (n *NotifyCore) offeredCategories(caller *auth.Subject) []Category {
-	out := make([]Category, 0, len(categoryCatalog))
-	for _, c := range categoryCatalog {
+	all := n.catalog()
+	out := make([]Category, 0, len(all))
+	for _, c := range all {
 		if c.offeredTo(caller) {
 			out = append(out, c)
 		}
@@ -101,8 +137,12 @@ func requestCaller(r *http.Request) *auth.Subject {
 	return id
 }
 
+func registeredCategories() []Category {
+	return slices.Concat(categoryCatalog, withheldCategories)
+}
+
 func LookupCategory(key string) (Category, error) {
-	for _, c := range categoryCatalog {
+	for _, c := range registeredCategories() {
 		if c.Key == key {
 			return c, nil
 		}

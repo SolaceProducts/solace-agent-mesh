@@ -18,6 +18,7 @@ import (
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/auth"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/store"
@@ -41,7 +42,10 @@ type sessionHandler struct {
 	sseRepo       *store.SSEEventRepo
 	scheduledRepo *store.ScheduledTaskRepo
 	sessKeyRepo   *store.GatewaySessionKeyRepo
+	linkRepo      *store.SharedLinkRepo
 	logger        *slog.Logger
+
+	shareRevoker artifactShareRevoker
 
 	tempPolicy llm.TemperaturePolicy
 
@@ -215,7 +219,7 @@ func (h *sessionHandler) handleRename(w http.ResponseWriter, r *http.Request) {
 		fail.write(w)
 		return
 	}
-	writeJSON(w, http.StatusOK, sessionToResponse(session))
+	writeJSON(w, http.StatusOK, h.sessionResponse(r.Context(), session))
 }
 
 func (h *sessionHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
@@ -244,7 +248,7 @@ func (h *sessionHandler) handleAssignProject(w http.ResponseWriter, r *http.Requ
 		fail.write(w)
 		return
 	}
-	writeJSON(w, http.StatusOK, sessionToResponse(session))
+	writeJSON(w, http.StatusOK, h.sessionResponse(r.Context(), session))
 }
 
 type markViewedResponse struct {
@@ -696,7 +700,40 @@ func (h *sessionHandler) enrichSessions(ctx context.Context, sessions []SessionR
 		sessions[i].IsEphemeralTest = (sessions[i].Source != nil && *sessions[i].Source == ephemeralTestSessionSource) || h.isEphemeralTestSession(sessions[i].AgentID)
 	}
 
+	h.enrichShareScopes(ctx, sessions, sessionIDs)
 	h.enrichSchedulerSessions(ctx, sessions)
+}
+
+func (h *sessionHandler) enrichShareScopes(ctx context.Context, sessions []SessionResponse, sessionIDs []string) {
+	if h.linkRepo == nil {
+		return
+	}
+	scopes, err := h.linkRepo.ShareScopesForSessions(ctx, sessionIDs)
+	if err != nil {
+		h.logger.Warn("enrich: failed to batch get share scopes, leaving them unknown", "error", err, "sessionCount", len(sessionIDs))
+		return
+	}
+	owned := make(map[string]string, len(scopes))
+	ownerOf := make(map[string]string, len(sessions))
+	for _, s := range sessions {
+		ownerOf[s.ID] = s.UserID
+	}
+	for _, sc := range scopes {
+		if artifact.SameOwner(sc.OwnerUserID, ownerOf[sc.SessionID]) {
+			owned[sc.SessionID] = sc.ShareScope
+		}
+	}
+	setShareScopes(sessions, owned)
+}
+
+func setShareScopes(sessions []SessionResponse, owned map[string]string) {
+	for i := range sessions {
+		scope := store.ShareScopePrivate
+		if s, ok := owned[sessions[i].ID]; ok {
+			scope = s
+		}
+		sessions[i].ShareScope = &scope
+	}
 }
 
 const ephemeralTestSessionSource = "builder_test"
@@ -821,8 +858,7 @@ func (h *sessionHandler) handleMessages(w http.ResponseWriter, r *http.Request) 
 	}
 	chatTasks, err := h.chatRepo.ListBySession(r.Context(), sessionID)
 	if err != nil {
-		h.logger.Error("list chat tasks for messages", "error", err)
-		writeError(w, http.StatusInternalServerError, "failed to retrieve session history")
+		writeInternalError(w, h.logger, "failed to retrieve session history", "list chat tasks for messages", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, unpagedResponse(flattenChatTasksToMessages(chatTasks, sessionID, userID)))

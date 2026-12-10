@@ -7,17 +7,22 @@ package str
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/objectstore"
 )
 
 func TestExtractSyncCategory(t *testing.T) {
@@ -47,6 +52,10 @@ type recordingMirror struct {
 	removes  atomic.Int64
 	fetchAll atomic.Int64
 	lastName atomic.Value
+	localDir string
+
+	removedMu sync.Mutex
+	removed   []string
 }
 
 func (m *recordingMirror) Fetch(_ context.Context, name string) error {
@@ -57,7 +66,21 @@ func (m *recordingMirror) Fetch(_ context.Context, name string) error {
 func (m *recordingMirror) Remove(_ context.Context, name string) error {
 	m.removes.Add(1)
 	m.lastName.Store(name)
-	return nil
+	m.removedMu.Lock()
+	m.removed = append(m.removed, name)
+	m.removedMu.Unlock()
+	if m.localDir == "" {
+		return nil
+	}
+	return os.RemoveAll(filepath.Join(m.localDir, name))
+}
+
+func (m *recordingMirror) removedNames() []string {
+	m.removedMu.Lock()
+	defer m.removedMu.Unlock()
+	names := slices.Clone(m.removed)
+	slices.Sort(names)
+	return names
 }
 func (m *recordingMirror) FetchAll(_ context.Context) error {
 	m.fetchAll.Add(1)
@@ -726,4 +749,63 @@ func TestReconcileLoop_PublishesLifecycleStarted(t *testing.T) {
 	if msg.Topic != topic {
 		t.Errorf("topic = %q, want %q", msg.Topic, topic)
 	}
+}
+
+type downloadFailingMirror struct {
+	recordingMirror
+	failing  string
+	restored atomic.Bool
+	refused  atomic.Int64
+}
+
+func (m *downloadFailingMirror) Fetch(ctx context.Context, name string) error {
+	if name == m.failing && !m.restored.Load() {
+		m.refused.Add(1)
+		return &objectstore.BundleFetchError{Bundles: map[string]error{name: errors.New("GET refused")}}
+	}
+	return m.recordingMirror.Fetch(ctx, name)
+}
+
+func (m *downloadFailingMirror) FetchAll(context.Context) error {
+	if m.restored.Load() {
+		return nil
+	}
+	return &objectstore.BundleFetchError{Bundles: map[string]error{m.failing: errors.New("GET refused")}}
+}
+
+func TestAFailedDownloadHoldsBackOnlyItsBundleAndCountsNoTry(t *testing.T) {
+	t.Run("whole-bucket download before the platform answers", func(t *testing.T) {
+		t.Parallel()
+		w := stateTestWorker(t, newFlakyBroker(t))
+		w.packageStore = &downloadFailingMirror{failing: "pkg"}
+
+		w.fetchPackages(t.Context(), reconcileReasonBoot)
+
+		got := map[string]bool{"pkg": w.packageFetchPending("pkg"), "other": w.packageFetchPending("other")}
+		if diff := cmp.Diff(map[string]bool{"pkg": true, "other": false}, got); diff != "" {
+			t.Errorf("held back after a whole-bucket download where only pkg failed (-want +got):\n%s", diff)
+		}
+	})
+	t.Run("download of a listed toolset whose zip on disk would fail to load", func(t *testing.T) {
+		t.Parallel()
+		brokenZip := []byte("not a zip")
+		toolsets := t.TempDir()
+		w := newTestWorker(t, &testServices{brk: newFlakyBroker(t)}, writeAlphaBetaManifest(t))
+		w.cfg.ToolsetsDir = toolsets
+		if err := w.Init(t.Context(), nil); err != nil {
+			t.Fatalf("Init: %v", err)
+		}
+		w.packageStore = &downloadFailingMirror{failing: "pkg"}
+		loadTestUpload(t, filepath.Join(toolsets, "pkg"), brokenZip)
+		w.handlePlatformState(answerLatestAsk(t, w, `{"toolsets":[{"name":"pkg","uploadNumber":1,"contentHash":"`+twoSTRHash(brokenZip)+`"}],"skills":[],"goneTools":[]}`))
+
+		for range packageLoadAttempts {
+			w.reconcilePackages(t.Context(), reconcileReasonPush)
+		}
+
+		_, tried := w.packageProcessor.loads["pkg"]
+		if !w.packageFetchPending("pkg") || tried {
+			t.Errorf("after %d rounds whose download of pkg fails: pending %t, try recorded %t, want pending and no try", packageLoadAttempts, w.packageFetchPending("pkg"), tried)
+		}
+	})
 }

@@ -11,9 +11,23 @@ import { setupServer } from "msw/node";
 import type { ReactNode } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 
-import type { ShareLink } from "@/types/share";
+import { shareKeys } from "@/api/share";
+
+import { PRIVATE_LINK_COPIED_MESSAGE } from "@/common/share/generalAccess";
+
+import type { SharedLinkUserInfo, ShareLink } from "@/types/share";
 
 import { useChatShareLink } from "./useChatShareLink";
+
+const clipboard = vi.hoisted(() => ({
+    copyToClipboard: vi.fn(async (_text: string) => true),
+    copyDeferredToClipboard: vi.fn(async (textPromise: Promise<string>) => {
+        await textPromise;
+        return true;
+    }),
+}));
+
+vi.mock("@/utils/clipboard", () => clipboard);
 
 const SESSION_ID = "session-1";
 const SHARE_ID = "share-1";
@@ -24,57 +38,67 @@ const linkPayload: ShareLink = {
     sessionId: SESSION_ID,
     title: "Test",
     isPublic: false,
-    requireAuthentication: false,
+    requireAuthentication: true,
     allowedDomains: [],
     accessType: "authenticated",
+    generalAccess: "invited",
     shareUrl: SHARE_URL,
     createdAt: "2024-01-01T00:00:00.000Z",
     snapshotTime: "2024-01-01T00:00:00.000Z",
 };
 
 let linkExists = false;
+let linkRequestHangs = false;
+let linkRequestFails = false;
+let usersRequestFails = false;
 let postShouldFail = false;
+let patchShouldFail = false;
 let deleteShouldFail = false;
-const deleteCalls: string[] = [];
-const postBodies: Array<{ sessionId: string; body: unknown }> = [];
+let linkPayloadAccess: ShareLink["generalAccess"] = "invited";
+let deleteLinkCalls = 0;
+let shareUsers: SharedLinkUserInfo[] = [];
+const postBodies: unknown[] = [];
+const patchBodies: unknown[] = [];
 
 const server = setupServer(
-    http.get("*/api/v1/share/link/:sessionId", () => {
-        return linkExists ? HttpResponse.json(linkPayload) : new HttpResponse(null, { status: 404 });
-    }),
-    http.post("*/api/v1/share/:sessionId", async ({ request, params }) => {
-        if (postShouldFail) return new HttpResponse(JSON.stringify({ message: "boom" }), { status: 500 });
-        const body = await request.json();
-        postBodies.push({ sessionId: String(params.sessionId), body });
+    http.get("*/api/v1/share/link/:sessionId", () =>
+        linkRequestFails
+            ? HttpResponse.json({ message: "boom" }, { status: 500 })
+            : linkRequestHangs
+              ? new Promise<never>(() => {})
+              : linkExists
+                ? HttpResponse.json({ ...linkPayload, generalAccess: linkPayloadAccess })
+                : new HttpResponse(null, { status: 404 })
+    ),
+    http.get("*/api/v1/share/:shareId/users", () => (usersRequestFails ? HttpResponse.json({ message: "forbidden" }, { status: 403 }) : HttpResponse.json({ users: shareUsers, generalAccess: linkPayloadAccess, ownerEmail: "owner@example.com" }))),
+    http.post("*/api/v1/share/:sessionId", async ({ request }) => {
+        if (postShouldFail) return HttpResponse.json({ message: "boom" }, { status: 500 });
+        postBodies.push(await request.json());
         linkExists = true;
         return HttpResponse.json(linkPayload);
     }),
-    http.delete("*/api/v1/share/:shareId", ({ params }) => {
-        deleteCalls.push(String(params.shareId));
-        if (deleteShouldFail) return new HttpResponse(JSON.stringify({ message: "boom" }), { status: 500 });
+    http.patch("*/api/v1/share/:shareId", async ({ request }) => {
+        if (patchShouldFail) return HttpResponse.json({ message: "nope" }, { status: 400 });
+        const body = (await request.json()) as { generalAccess: string };
+        patchBodies.push(body);
+        return HttpResponse.json({ ...linkPayload, generalAccess: body.generalAccess });
+    }),
+    http.delete("*/api/v1/share/:shareId", () => {
+        if (deleteShouldFail) return HttpResponse.json({ message: "locked" }, { status: 500 });
+        deleteLinkCalls += 1;
         linkExists = false;
         return new HttpResponse(null, { status: 204 });
     })
 );
 
-vi.mock("@/utils/clipboard", () => ({
-    copyToClipboard: vi.fn(async () => true),
-    copyDeferredToClipboard: vi.fn((textPromise: Promise<string>) => {
-        textPromise.catch(() => {});
-        return Promise.resolve(true);
-    }),
-}));
-
-function wrapper(client: QueryClient) {
-    return ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children);
-}
-
-function setup(opts?: { onError?: (e: { title: string; message: string }) => void; onSuccess?: (m: string) => void }) {
+function setup(isOpen = true) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-    const onError = opts?.onError ?? vi.fn();
-    const onSuccess = opts?.onSuccess ?? vi.fn();
-    const view = renderHook(() => useChatShareLink({ sessionId: SESSION_ID, isOpen: true, onError, onSuccess }), { wrapper: wrapper(client) });
-    return { ...view, onError, onSuccess };
+    const onNotify = vi.fn();
+    const view = renderHook(({ open }) => useChatShareLink({ sessionId: SESSION_ID, isOpen: open, onNotify }), {
+        initialProps: { open: isOpen },
+        wrapper: ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children),
+    });
+    return { ...view, onNotify, client };
 }
 
 describe("useChatShareLink", () => {
@@ -84,145 +108,276 @@ describe("useChatShareLink", () => {
 
     beforeEach(() => {
         linkExists = false;
+        linkRequestHangs = false;
+        linkRequestFails = false;
+        usersRequestFails = false;
         postShouldFail = false;
+        patchShouldFail = false;
         deleteShouldFail = false;
-        deleteCalls.length = 0;
+        linkPayloadAccess = "invited";
+        shareUsers = [];
+        deleteLinkCalls = 0;
         postBodies.length = 0;
+        patchBodies.length = 0;
+        vi.clearAllMocks();
     });
 
-    test("copyOrCreatePublicLink creates a link when none exists and reports success", async () => {
-        const { result, onSuccess } = setup();
+    test("copying before a link exists creates an invited-only link and copies it", async () => {
+        const { result, onNotify, client } = setup();
         await waitFor(() => expect(result.current.isLoading).toBe(false));
 
         await act(async () => {
-            await result.current.copyOrCreatePublicLink();
+            await result.current.copyLink("private");
         });
 
-        expect(postBodies).toHaveLength(1);
-        expect(postBodies[0]).toEqual({ sessionId: SESSION_ID, body: { requireAuthentication: false } });
-        await waitFor(() => expect(result.current.isNewlyCreatedLink).toBe(true));
-        await waitFor(() => expect(onSuccess).toHaveBeenCalledWith(expect.stringMatching(/created/i)));
+        expect(postBodies).toEqual([{ generalAccess: "invited" }]);
+        expect(clipboard.copyDeferredToClipboard).toHaveBeenCalledTimes(1);
+        expect(onNotify).toHaveBeenCalledWith(PRIVATE_LINK_COPIED_MESSAGE, "info");
+        expect(result.current.copied).toBe(true);
+        expect(client.getQueryData(shareKeys.link(SESSION_ID))).toEqual(linkPayload);
     });
 
-    test("copyOrCreatePublicLink copies the existing URL without re-creating the link", async () => {
-        linkExists = true;
-        const { result, onSuccess } = setup();
-        await waitFor(() => expect(result.current.shareLink?.id).toBe(SHARE_ID));
+    test("falls back to a plain copy when the deferred clipboard write is unavailable", async () => {
+        clipboard.copyDeferredToClipboard.mockResolvedValueOnce(false);
+        const { result } = setup();
+        await waitFor(() => expect(result.current.isLoading).toBe(false));
 
         await act(async () => {
-            await result.current.copyOrCreatePublicLink();
+            await result.current.copyLink("private");
+        });
+
+        expect(clipboard.copyToClipboard).toHaveBeenCalledWith(SHARE_URL);
+        expect(result.current.copied).toBe(true);
+    });
+
+    test("reports a failure to create the link when copying", async () => {
+        postShouldFail = true;
+        const { result, onNotify } = setup();
+        await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+        await act(async () => {
+            await result.current.copyLink("private");
+        });
+
+        expect(onNotify).toHaveBeenCalledWith(expect.stringMatching(/Couldn't create the share link/), "warning");
+        expect(result.current.copied).toBe(false);
+    });
+
+    test("copying a link nobody else can open says it is private", async () => {
+        linkExists = true;
+        const { result, onNotify } = setup();
+        await waitFor(() => expect(result.current.isAccessKnown).toBe(true));
+
+        await act(async () => {
+            await result.current.copyLink("private");
+        });
+
+        expect(clipboard.copyToClipboard).toHaveBeenCalledWith(SHARE_URL);
+        expect(onNotify).toHaveBeenCalledWith(PRIVATE_LINK_COPIED_MESSAGE, "info");
+        expect(result.current.copied).toBe(true);
+    });
+
+    test("copying an existing link copies its url without creating another", async () => {
+        linkExists = true;
+        const { result, onNotify } = setup();
+        await waitFor(() => expect(result.current.isAccessKnown).toBe(true));
+
+        await act(async () => {
+            await result.current.copyLink("invited");
         });
 
         expect(postBodies).toHaveLength(0);
-        expect(result.current.publicLinkCopied).toBe(true);
-        expect(onSuccess).toHaveBeenCalledWith(expect.stringMatching(/copied/i));
+        expect(clipboard.copyToClipboard).toHaveBeenCalledWith(SHARE_URL);
+        expect(onNotify).toHaveBeenCalledWith("Link copied", "success");
     });
 
-    test("copyOrCreatePublicLink fires onError when the create call fails", async () => {
-        postShouldFail = true;
-        const { result, onError } = setup();
-        await waitFor(() => expect(result.current.isLoading).toBe(false));
-
-        await act(async () => {
-            await result.current.copyOrCreatePublicLink();
-        });
-
-        expect(onError).toHaveBeenCalledWith(expect.objectContaining({ title: "Failed to Create Public Link" }));
-        expect(result.current.isNewlyCreatedLink).toBe(false);
-    });
-
-    test("deletePublicLink deletes the link via API and reports success", async () => {
+    test("reports a clipboard failure without marking the link copied", async () => {
         linkExists = true;
-        const { result, onSuccess } = setup();
-        await waitFor(() => expect(result.current.shareLink?.id).toBe(SHARE_ID));
+        clipboard.copyToClipboard.mockResolvedValueOnce(false);
+        const { result, onNotify } = setup();
+        await waitFor(() => expect(result.current.isAccessKnown).toBe(true));
 
         await act(async () => {
-            await result.current.deletePublicLink();
+            await result.current.copyLink("invited");
         });
 
-        expect(deleteCalls.length).toBeGreaterThan(0);
-        expect(deleteCalls[0]).toBe(SHARE_ID);
-        expect(linkExists).toBe(false);
-        await waitFor(() => expect(onSuccess).toHaveBeenCalledWith("Link removed"));
+        expect(onNotify).toHaveBeenCalledWith(expect.stringMatching(/clipboard/i), "warning");
+        expect(result.current.copied).toBe(false);
     });
 
-    test("ensureLinkForInvite creates an authenticated link when none exists", async () => {
-        const { result } = setup();
+    test("choosing anyone in your organization before a link exists creates the link with that access", async () => {
+        const { result, onNotify, client } = setup();
         await waitFor(() => expect(result.current.isLoading).toBe(false));
 
-        let returnedId: string | undefined;
+        let changed = false;
         await act(async () => {
-            const r = await result.current.ensureLinkForInvite();
-            returnedId = r?.id;
+            changed = await result.current.changeGeneralAccess("organization");
         });
 
-        expect(returnedId).toBe(SHARE_ID);
-        expect(postBodies).toEqual([{ sessionId: SESSION_ID, body: { requireAuthentication: true } }]);
+        expect(changed).toBe(true);
+        expect(postBodies).toEqual([{ generalAccess: "organization" }]);
+        expect(patchBodies).toEqual([]);
+        expect(onNotify).toHaveBeenCalledWith("Anyone in your organization with the link can view now", "success");
+        expect(client.getQueryData(shareKeys.link(SESSION_ID))).toEqual(linkPayload);
     });
 
-    test("discardIfNew deletes a freshly-created link", async () => {
-        const { result } = setup();
+    test("choosing only people invited before a link exists creates nothing", async () => {
+        const { result, onNotify } = setup();
         await waitFor(() => expect(result.current.isLoading).toBe(false));
 
+        let changed = false;
         await act(async () => {
-            await result.current.copyOrCreatePublicLink();
-        });
-        deleteCalls.length = 0;
-
-        await act(async () => {
-            await result.current.discardIfNew();
+            changed = await result.current.changeGeneralAccess("invited");
         });
 
-        expect(deleteCalls.length).toBeGreaterThan(0);
-        expect(deleteCalls[0]).toBe(SHARE_ID);
+        expect(changed).toBe(true);
+        expect(postBodies).toEqual([]);
+        expect(onNotify).not.toHaveBeenCalled();
     });
 
-    test("ensureLinkForInvite fires onError when creation fails", async () => {
+    test("a failed switch to anyone in your organization before a link exists is reported", async () => {
         postShouldFail = true;
-        const { result, onError } = setup();
+        const { result, onNotify } = setup();
         await waitFor(() => expect(result.current.isLoading).toBe(false));
 
-        let returnedId: string | undefined;
+        let changed = true;
         await act(async () => {
-            const r = await result.current.ensureLinkForInvite();
-            returnedId = r?.id;
+            changed = await result.current.changeGeneralAccess("organization");
         });
 
-        expect(returnedId).toBeUndefined();
-        expect(onError).toHaveBeenCalledWith(expect.objectContaining({ title: "Failed to Save" }));
+        expect(changed).toBe(false);
+        expect(result.current.shareLink).toBeNull();
+        expect(result.current.generalAccess).toBe("invited");
+        expect(onNotify).toHaveBeenCalledWith(expect.stringMatching(/^Couldn't change general access/), "warning");
     });
 
-    test("discardIfNew fires onError when the delete call fails", async () => {
-        const { result, onError } = setup();
-        await waitFor(() => expect(result.current.isLoading).toBe(false));
+    test("changing general access on an existing link patches it and updates the cache", async () => {
+        linkExists = true;
+        const { result, onNotify, client } = setup();
+        await waitFor(() => expect(result.current.isAccessKnown).toBe(true));
 
         await act(async () => {
-            await result.current.copyOrCreatePublicLink();
-        });
-        deleteShouldFail = true;
-
-        await act(async () => {
-            await result.current.discardIfNew();
+            await result.current.changeGeneralAccess("organization");
         });
 
-        expect(onError).toHaveBeenCalledWith(expect.objectContaining({ title: "Failed to Delete Link" }));
+        expect(postBodies).toEqual([]);
+        expect(patchBodies).toEqual([{ generalAccess: "organization" }]);
+        expect(onNotify).toHaveBeenCalledWith(expect.stringMatching(/organization/), "success");
+        expect(client.getQueryData<ShareLink>(shareKeys.link(SESSION_ID))?.generalAccess).toBe("organization");
     });
 
-    test("clearNewlyCreated turns the next discardIfNew into a no-op", async () => {
-        const { result } = setup();
+    test("a rejected general access change is reported and returns false", async () => {
+        linkExists = true;
+        patchShouldFail = true;
+        const { result, onNotify } = setup();
+        await waitFor(() => expect(result.current.isAccessKnown).toBe(true));
+
+        let changed = true;
+        await act(async () => {
+            changed = await result.current.changeGeneralAccess("organization");
+        });
+
+        expect(changed).toBe(false);
+        expect(onNotify).toHaveBeenCalledWith(expect.stringMatching(/Couldn't change general access/), "warning");
+    });
+
+    test("ensureLink reports a creation failure and returns null", async () => {
+        postShouldFail = true;
+        const { result, onNotify } = setup();
         await waitFor(() => expect(result.current.isLoading).toBe(false));
 
+        let link: ShareLink | null = linkPayload;
         await act(async () => {
-            await result.current.copyOrCreatePublicLink();
-        });
-        deleteCalls.length = 0;
-
-        act(() => result.current.clearNewlyCreated());
-        await act(async () => {
-            await result.current.discardIfNew();
+            link = await result.current.ensureLink();
         });
 
-        expect(deleteCalls).toEqual([]);
-        expect(result.current.isNewlyCreatedLink).toBe(false);
+        expect(link).toBeNull();
+        expect(onNotify).toHaveBeenCalledWith(expect.stringMatching(/Couldn't create the share link/), "warning");
+    });
+
+    test("copying or changing access before the link has loaded does nothing", async () => {
+        linkRequestHangs = true;
+        const { result, onNotify } = setup();
+        expect(result.current.isLoading).toBe(true);
+
+        let changed = true;
+        await act(async () => {
+            await result.current.copyLink("private");
+            changed = await result.current.changeGeneralAccess("organization");
+        });
+
+        expect(changed).toBe(false);
+        expect(postBodies).toEqual([]);
+        expect(patchBodies).toEqual([]);
+        expect(clipboard.copyToClipboard).not.toHaveBeenCalled();
+        expect(clipboard.copyDeferredToClipboard).not.toHaveBeenCalled();
+        expect(onNotify).not.toHaveBeenCalled();
+    });
+
+    test("copying or changing access after the link failed to load does nothing", async () => {
+        linkRequestFails = true;
+        const { result, onNotify } = setup();
+        await waitFor(() => expect(result.current.loadFailed).toBe(true));
+
+        let changed = true;
+        await act(async () => {
+            await result.current.copyLink("private");
+            changed = await result.current.changeGeneralAccess("organization");
+        });
+
+        expect(changed).toBe(false);
+        expect(postBodies).toEqual([]);
+        expect(clipboard.copyDeferredToClipboard).not.toHaveBeenCalled();
+        expect(onNotify).not.toHaveBeenCalled();
+    });
+
+    test("copying or changing access after the people with access failed to load does nothing", async () => {
+        linkExists = true;
+        usersRequestFails = true;
+        const { result, onNotify } = setup();
+        await waitFor(() => expect(result.current.loadFailed).toBe(true));
+
+        let changed = true;
+        await act(async () => {
+            await result.current.copyLink("invited");
+            changed = await result.current.changeGeneralAccess("organization");
+        });
+
+        expect(changed).toBe(false);
+        expect(result.current.isAccessKnown).toBe(false);
+        expect(patchBodies).toEqual([]);
+        expect(clipboard.copyToClipboard).not.toHaveBeenCalled();
+        expect(onNotify).not.toHaveBeenCalled();
+    });
+
+    test("reopening the dialog asks for the people with access again", async () => {
+        linkExists = true;
+        let userRequests = 0;
+        server.use(
+            http.get("*/api/v1/share/:shareId/users", () => {
+                userRequests += 1;
+                return HttpResponse.json({ users: [], generalAccess: "invited", ownerEmail: "owner@example.com" });
+            })
+        );
+        const { result, rerender } = setup();
+        await waitFor(() => expect(result.current.isAccessKnown).toBe(true));
+        const before = userRequests;
+
+        rerender({ open: false });
+        rerender({ open: true });
+
+        await waitFor(() => expect(userRequests).toBeGreaterThan(before));
+    });
+
+    test("closing the dialog never deletes a newly created link", async () => {
+        const { result, rerender } = setup();
+        await waitFor(() => expect(result.current.isLoading).toBe(false));
+        await act(async () => {
+            await result.current.ensureLink();
+        });
+
+        rerender({ open: false });
+
+        expect(deleteLinkCalls).toBe(0);
     });
 });

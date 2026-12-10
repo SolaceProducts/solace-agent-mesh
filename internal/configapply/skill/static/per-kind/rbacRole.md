@@ -16,6 +16,12 @@ Which environments a user has the role in is expressed by which manifests
 declare that role. To grant a managed/in-DB role that has no config
 definition, use a standalone `kind: rbacGrant` file instead.
 
+Role names that begin with `system:live-agent-` are reserved for roles the
+platform manages itself. When `sam config apply` sends one, the platform
+refuses to create it or rename a role into that namespace; no role can inherit
+one, no user or service account can be assigned one, and `sam config pull`
+leaves them out.
+
 ```yaml
 kind: rbacRole
 name: sam_builder

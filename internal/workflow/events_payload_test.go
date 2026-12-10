@@ -17,6 +17,7 @@ import (
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent/session"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/agentmemory"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/auth"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
@@ -120,6 +121,7 @@ func (s *capturingServices) Tracer() runtime.Tracer             { return runtime
 func (s *capturingServices) LLM(_ string) llm.Client            { return nil }
 func (s *capturingServices) Artifacts() *artifact.ScopedService { return s.art }
 func (s *capturingServices) Sessions() session.Store            { return nil }
+func (s *capturingServices) AgentMemory() *agentmemory.Service  { return nil }
 func (s *capturingServices) Authenticator() auth.Authenticator  { return auth.NoopAuthenticator{} }
 func (s *capturingServices) ToolAuthorizer() auth.ToolAuthorizer {
 	return auth.NoopToolAuthorizer{}
@@ -209,6 +211,7 @@ func extractDataPart(t *testing.T, payload []byte) map[string]any {
 }
 
 func TestWorkflowExecutionStart_JSONShape(t *testing.T) {
+	t.Parallel()
 	data := WorkflowExecutionStartData{
 		Type:             string(a2a.SignalWorkflowExecutionStart),
 		WorkflowName:     "MyWorkflow",
@@ -246,6 +249,7 @@ func TestWorkflowExecutionStart_JSONShape(t *testing.T) {
 }
 
 func TestWorkflowExecutionStart_WithArtifactRef(t *testing.T) {
+	t.Parallel()
 	ref := "artifact://wf/input.json?version=1"
 	data := WorkflowExecutionStartData{
 		Type:             string(a2a.SignalWorkflowExecutionStart),
@@ -263,6 +267,7 @@ func TestWorkflowExecutionStart_WithArtifactRef(t *testing.T) {
 }
 
 func TestWorkflowNodeExecutionStart_HasAllFields(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "validate", Type: "agent", AgentName: "DataDoubler"},
 	}
@@ -319,6 +324,7 @@ func TestWorkflowNodeExecutionStart_HasAllFields(t *testing.T) {
 }
 
 func TestWorkflowNodeExecutionStart_ParallelSiblings(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "square_value", Type: "agent", AgentName: "NumberSquarer"},
 		{ID: "increment_value", Type: "agent", AgentName: "NumberIncrementer"},
@@ -372,6 +378,7 @@ func TestWorkflowNodeExecutionStart_ParallelSiblings(t *testing.T) {
 }
 
 func TestWorkflowNodeExecutionStart_DependsOn(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "health", Type: "agent", AgentName: "A"},
 		{ID: "feedback_q", Type: "agent", AgentName: "A"},
@@ -411,6 +418,7 @@ func TestWorkflowNodeExecutionStart_DependsOn(t *testing.T) {
 }
 
 func TestWorkflowNodeExecutionStart_SwitchNodeFields(t *testing.T) {
+	t.Parallel()
 	node := &NodeConfig{
 		ID:        "router",
 		Type:      "switch",
@@ -459,6 +467,7 @@ func TestWorkflowNodeExecutionStart_SwitchNodeFields(t *testing.T) {
 }
 
 func TestWorkflowNodeExecutionStart_LoopNodeFields(t *testing.T) {
+	t.Parallel()
 	body := &NodeConfig{ID: "body", Type: "agent", AgentName: "Worker"}
 	node := &NodeConfig{
 		ID:            "retry_loop",

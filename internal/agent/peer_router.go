@@ -6,9 +6,11 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +21,8 @@ import (
 )
 
 const peerCancelPublishWait = 5 * time.Second
+
+const maxPeerQuestionWait = 24 * time.Hour
 
 type PeerRouter struct {
 	mu           sync.Mutex
@@ -31,6 +35,8 @@ type PeerRouter struct {
 	orphanHandler orphanResponseHandler
 
 	orphanStatusHandler func(subTaskID string)
+
+	questionWaitHandler func(subTaskID string, until time.Time)
 
 	seqGen *EventSeqGen
 }
@@ -47,7 +53,9 @@ type pendingPeerRequest struct {
 	agentName               string
 	peerAgentName           string
 	toolCallID              string
-	hilRequestID            string
+	contextID               string
+	openQuestions           []string
+	questionDeadline        time.Time
 	authToken               string
 	clientID                string
 	userID                  string
@@ -73,6 +81,11 @@ func (r *PeerRouter) WithOrphanHandler(h orphanResponseHandler) *PeerRouter {
 
 func (r *PeerRouter) WithOrphanStatusHandler(h func(subTaskID string)) *PeerRouter {
 	r.orphanStatusHandler = h
+	return r
+}
+
+func (r *PeerRouter) WithQuestionWaitHandler(h func(subTaskID string, until time.Time)) *PeerRouter {
+	r.questionWaitHandler = h
 	return r
 }
 
@@ -149,7 +162,7 @@ func (r *PeerRouter) timeOut(subTaskID string, pr *pendingPeerRequest) {
 		return
 	}
 	delete(r.pending, subTaskID)
-	r.deleteHILMappingLocked(pr)
+	open := r.deleteHILMappingLocked(pr)
 	r.mu.Unlock()
 
 	r.logger.Warn("peer request timed out; cancelling it at the peer", "subTaskID", subTaskID,
@@ -158,15 +171,24 @@ func (r *PeerRouter) timeOut(subTaskID string, pr *pendingPeerRequest) {
 	case pr.completeCh <- nil:
 	default:
 	}
+	r.closeForwardedQuestions(pr, open)
 	r.sendCancelToPeer(context.Background(), subTaskID, pr, r.namespace)
+}
+
+func (r *PeerRouter) Awaits(subTaskID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, ok := r.pending[subTaskID]
+	return ok
 }
 
 func (r *PeerRouter) HandleResponse(subTaskID string, msg *broker.Message) {
 	r.mu.Lock()
 	pr, ok := r.pending[subTaskID]
+	var open []string
 	if ok {
 		delete(r.pending, subTaskID)
-		r.deleteHILMappingLocked(pr)
+		open = r.deleteHILMappingLocked(pr)
 	}
 	r.mu.Unlock()
 
@@ -179,6 +201,7 @@ func (r *PeerRouter) HandleResponse(subTaskID string, msg *broker.Message) {
 	}
 
 	pr.timer.Stop()
+	r.closeForwardedQuestions(pr, open)
 
 	select {
 	case pr.completeCh <- msg:
@@ -187,12 +210,25 @@ func (r *PeerRouter) HandleResponse(subTaskID string, msg *broker.Message) {
 }
 
 func (r *PeerRouter) HandleStatus(subTaskID string, msg *broker.Message) {
+	now := time.Now()
+	questionDeadline := peerQuestionDeadline(msg.Payload, now)
+	closedQuestionID := peerClosedQuestionID(msg.Payload)
 	r.mu.Lock()
 	pr, ok := r.pending[subTaskID]
 	if ok {
-		pr.timer.Reset(pr.timeout)
+		if closedQuestionID != "" {
+			r.forgetQuestionLocked(subTaskID, pr, closedQuestionID)
+		}
+		if questionDeadline.After(pr.questionDeadline) {
+			pr.questionDeadline = questionDeadline
+		}
+		pr.timer.Reset(pr.waitAfterStatus(now))
 	}
 	r.mu.Unlock()
+
+	if !questionDeadline.IsZero() && r.questionWaitHandler != nil {
+		r.questionWaitHandler(subTaskID, questionDeadline)
+	}
 
 	if !ok {
 		if r.orphanStatusHandler != nil {
@@ -215,15 +251,8 @@ func (r *PeerRouter) HandleStatus(subTaskID string, msg *broker.Message) {
 		"parentTaskID", pr.parentTaskID,
 	)
 
-	if sigType == "user_input_request" {
-		if reqID := UserInputRequestIDFromStatus(msg.Payload); reqID != "" {
-			r.mu.Lock()
-			if _, stillPending := r.pending[subTaskID]; stillPending {
-				r.hilToSubTask[reqID] = subTaskID
-				pr.hilRequestID = reqID
-			}
-			r.mu.Unlock()
-		}
+	if sigType == string(a2a.SignalUserInputRequest) {
+		r.trackForwardedQuestion(subTaskID, pr, UserInputRequestIDFromStatus(msg.Payload), rewritten)
 	}
 
 	if rewritten == nil {
@@ -291,7 +320,10 @@ func (r *PeerRouter) ForwardUserInputResponse(ctx context.Context, namespace str
 			authToken = pr.authToken
 			userID = pr.userID
 			userConfig = pr.userConfig
-			pr.hilRequestID = ""
+			r.forgetQuestionLocked(subTaskID, pr, resp.RequestID)
+			if len(pr.openQuestions) == 0 {
+				pr.timer.Reset(pr.timeout)
+			}
 		}
 	}
 	r.mu.Unlock()
@@ -357,9 +389,95 @@ func (r *PeerRouter) RelayUserInputResponse(ctx context.Context, namespace strin
 	return outcome == hilDelivered, outcome == hilRefused
 }
 
-func (r *PeerRouter) deleteHILMappingLocked(pr *pendingPeerRequest) {
-	if pr != nil && pr.hilRequestID != "" {
-		delete(r.hilToSubTask, pr.hilRequestID)
+func (r *PeerRouter) trackForwardedQuestion(subTaskID string, pr *pendingPeerRequest, requestID string, rewritten []byte) {
+	if requestID == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, stillPending := r.pending[subTaskID]; !stillPending {
+		return
+	}
+	r.hilToSubTask[requestID] = subTaskID
+	if !slices.Contains(pr.openQuestions, requestID) {
+		pr.openQuestions = append(pr.openQuestions, requestID)
+	}
+	if pr.contextID == "" {
+		pr.contextID = statusContextID(rewritten)
+	}
+}
+
+func (r *PeerRouter) deleteHILMappingLocked(pr *pendingPeerRequest) (open []string) {
+	if pr == nil {
+		return nil
+	}
+	open = pr.openQuestions
+	for _, requestID := range open {
+		delete(r.hilToSubTask, requestID)
+	}
+	pr.openQuestions = nil
+	return open
+}
+
+func (r *PeerRouter) forgetQuestionLocked(subTaskID string, pr *pendingPeerRequest, requestID string) {
+	if r.hilToSubTask[requestID] == subTaskID {
+		delete(r.hilToSubTask, requestID)
+	}
+	if pr != nil {
+		pr.openQuestions = slices.DeleteFunc(pr.openQuestions, func(id string) bool { return id == requestID })
+		if len(pr.openQuestions) == 0 {
+			pr.questionDeadline = time.Time{}
+		}
+	}
+}
+
+func (pr *pendingPeerRequest) waitAfterStatus(now time.Time) time.Duration {
+	if !pr.questionDeadline.After(now) {
+		return pr.timeout
+	}
+	return pr.questionDeadline.Sub(now) + pr.timeout
+}
+
+func peerClosedQuestionID(payload []byte) string {
+	if !bytes.Contains(payload, []byte(a2a.SignalUserInputResponse)) {
+		return ""
+	}
+	return statusDataPartRequestID(payload, string(a2a.SignalUserInputResponse))
+}
+
+func peerQuestionDeadline(payload []byte, now time.Time) time.Time {
+	if !bytes.Contains(payload, []byte(a2a.SignalUserInputRequest)) {
+		return time.Time{}
+	}
+	expires, err := time.Parse(time.RFC3339, statusDataPartField(payload, string(a2a.SignalUserInputRequest), "expires_at"))
+	if err != nil || !expires.After(now) {
+		return time.Time{}
+	}
+	if longest := now.Add(maxPeerQuestionWait); expires.After(longest) {
+		return longest
+	}
+	return expires
+}
+
+func (r *PeerRouter) closeForwardedQuestions(pr *pendingPeerRequest, requestIDs []string) {
+	if pr == nil || pr.parentStatusTopic == "" || len(requestIDs) == 0 {
+		return
+	}
+	sp := NewStatusPublisher(r.broker, StatusPublisherConfig{
+		StatusTopic: pr.parentStatusTopic,
+		TaskID:      pr.parentTaskID,
+		ContextID:   pr.contextID,
+		AgentName:   pr.agentName,
+		ClientID:    pr.clientID,
+		UserID:      pr.userID,
+		UserConfig:  pr.userConfig,
+		TraceID:     pr.traceID,
+		SeqGen:      r.seqGen,
+	}, r.logger)
+	ctx, cancel := context.WithTimeout(context.Background(), peerCancelPublishWait)
+	defer cancel()
+	for _, requestID := range requestIDs {
+		sp.PublishGenericSignal(ctx, questionClosedSignal(requestID, questionCancelled), string(a2a.SignalUserInputResponse))
 	}
 }
 
@@ -423,9 +541,10 @@ func (r *PeerRouter) CancelWithPropagation(subTaskID, namespace string) {
 func (r *PeerRouter) CancelWithPropagationWithin(ctx context.Context, subTaskID, namespace string) {
 	r.mu.Lock()
 	pr, ok := r.pending[subTaskID]
+	var open []string
 	if ok {
 		delete(r.pending, subTaskID)
-		r.deleteHILMappingLocked(pr)
+		open = r.deleteHILMappingLocked(pr)
 	}
 	r.mu.Unlock()
 
@@ -437,12 +556,26 @@ func (r *PeerRouter) CancelWithPropagationWithin(ctx context.Context, subTaskID,
 	case pr.completeCh <- nil:
 	default:
 	}
+	r.closeForwardedQuestions(pr, open)
 	r.sendCancelToPeer(ctx, subTaskID, pr, namespace)
+}
+
+func (r *PeerRouter) CancelAtPeer(ctx context.Context, subTaskID, delegatingAgentName, peerAgentName, parentTaskID, traceID string) {
+	r.sendCancelToPeer(ctx, subTaskID, &pendingPeerRequest{
+		agentName:     delegatingAgentName,
+		peerAgentName: peerAgentName,
+		parentTaskID:  parentTaskID,
+		traceID:       traceID,
+	}, r.namespace)
 }
 
 func (r *PeerRouter) CancelAllWithPropagation(namespace string) {
 	r.mu.Lock()
 	pending := r.pending
+	open := make(map[string][]string, len(pending))
+	for subTaskID, pr := range pending {
+		open[subTaskID] = r.deleteHILMappingLocked(pr)
+	}
 	r.pending = make(map[string]*pendingPeerRequest)
 	r.hilToSubTask = make(map[string]string)
 	r.mu.Unlock()
@@ -453,6 +586,7 @@ func (r *PeerRouter) CancelAllWithPropagation(namespace string) {
 		case pr.completeCh <- nil:
 		default:
 		}
+		r.closeForwardedQuestions(pr, open[subTaskID])
 		r.sendCancelToPeer(context.Background(), subTaskID, pr, namespace)
 	}
 }
@@ -629,6 +763,14 @@ func extractArtifactSignalDetails(result map[string]any) (sigType, filename, dat
 }
 
 func UserInputRequestIDFromStatus(payload []byte) string {
+	return statusDataPartRequestID(payload, string(a2a.SignalUserInputRequest))
+}
+
+func statusDataPartRequestID(payload []byte, dataType string) string {
+	return statusDataPartField(payload, dataType, "request_id")
+}
+
+func statusDataPartField(payload []byte, dataType, field string) string {
 	var envelope map[string]any
 	if err := json.Unmarshal(payload, &envelope); err != nil {
 		return ""
@@ -638,14 +780,26 @@ func UserInputRequestIDFromStatus(payload []byte) string {
 		return ""
 	}
 	for _, data := range statusDataParts(result) {
-		if data["type"] != "user_input_request" {
+		if data["type"] != dataType {
 			continue
 		}
-		if reqID, ok := data["request_id"].(string); ok {
-			return reqID
+		if value, ok := data[field].(string); ok {
+			return value
 		}
 	}
 	return ""
+}
+
+func statusContextID(payload []byte) string {
+	var envelope struct {
+		Result struct {
+			ContextID string `json:"contextId"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(payload, &envelope) != nil {
+		return ""
+	}
+	return envelope.Result.ContextID
 }
 
 func extractSubTaskIDFromTopic(topic string) string {

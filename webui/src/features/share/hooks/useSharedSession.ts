@@ -3,10 +3,12 @@
 // Use of this software is governed by the Business Source License (BUSL-1.1)
 // included in the LICENSE file.
 
-import { useCallback, useMemo, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 
-import { downloadSharedArtifact, useForkSharedChat, useSharedSessionView } from "@/api/share";
+import type { ApiError } from "@/api/client";
+import { downloadSharedArtifact, PREVIEW_INVITEE_PARAM, shareKeys, useForkSharedChat, useSharedSessionView } from "@/api/share";
 
 import { downloadBlob } from "@/utils/download";
 import { extractRagDataFromTasks } from "@/utils/taskUtils";
@@ -16,7 +18,11 @@ import type { MessageBubble } from "@/types/storage";
 
 import type { ArtifactInfo, ArtifactPart, MessageFE, PartFE } from "@/types";
 
+import { useShareRevokedSSE } from "./useShareRevokedSSE";
+
 export { formatDateYMD } from "@/utils/format";
+
+const UNAVAILABLE_STATUSES = new Set([403, 404]);
 
 function convertToArtifactInfo(artifact: SharedArtifact): ArtifactInfo {
     return {
@@ -34,14 +40,24 @@ function convertToArtifactInfo(artifact: SharedArtifact): ArtifactInfo {
 export function useSharedSession() {
     const { shareId } = useParams<{ shareId: string }>();
     const navigate = useNavigate();
+    const [searchParams] = useSearchParams();
+    const previewInviteeId = searchParams.get(PREVIEW_INVITEE_PARAM);
 
-    const sessionQuery = useSharedSessionView(shareId || "");
+    const sessionQuery = useSharedSessionView(shareId || "", previewInviteeId);
     const forkMutation = useForkSharedChat();
 
     const session = sessionQuery.data ?? null;
+    useShareRevokedSSE(shareId || "", session?.revocationId);
     const loading = sessionQuery.isLoading;
     const error = sessionQuery.error ? (sessionQuery.error instanceof Error ? sessionQuery.error.message : "Failed to load shared session") : null;
+    const errorStatus = (sessionQuery.error as ApiError | null)?.status;
+    const isUnavailable = errorStatus !== undefined && UNAVAILABLE_STATUSES.has(errorStatus);
     const isForking = forkMutation.isPending;
+    const queryClient = useQueryClient();
+
+    useEffect(() => {
+        if (isUnavailable) queryClient.invalidateQueries({ queryKey: shareKeys.sharedWithMeAll() });
+    }, [isUnavailable, queryClient]);
 
     const [isSidePanelCollapsed, setIsSidePanelCollapsed] = useState(true);
     const [activeSidePanelTab, setActiveSidePanelTab] = useState<"files" | "workflow" | "sources">("files");
@@ -51,13 +67,13 @@ export function useSharedSession() {
         async (artifact: ArtifactInfo) => {
             if (!shareId) return;
             try {
-                const blob = await downloadSharedArtifact(shareId, artifact.filename);
+                const blob = await downloadSharedArtifact(shareId, artifact.filename, previewInviteeId);
                 downloadBlob(blob, artifact.filename);
             } catch (err) {
                 console.error("Failed to download artifact:", err);
             }
         },
-        [shareId]
+        [shareId, previewInviteeId]
     );
 
     const handleForkChat = useCallback(async () => {
@@ -221,10 +237,12 @@ export function useSharedSession() {
 
     return {
         shareId,
+        previewInviteeId,
         navigate,
         session,
         loading,
         error,
+        isUnavailable,
         isForking,
 
         isSidePanelCollapsed,

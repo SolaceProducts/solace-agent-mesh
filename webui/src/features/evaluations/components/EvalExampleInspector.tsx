@@ -21,8 +21,9 @@ import { cellStateOf, collectExampleArtifacts, createExperimentModelLookup, MODE
 import { ArtifactPreviewView } from "./ArtifactPreviewView";
 import { ArtifactsSection } from "./ArtifactsSection";
 import { explainsItsScore, reasoningHeading } from "./decisionScore";
+import { trialCostView } from "./evalCost";
 import { ExampleFilesSection } from "./ExampleFilesSection";
-import type { ExampleRow } from "./ExamplesTable";
+import { type ExampleRow, TrialCostCell } from "./ExamplesTable";
 import { ReasoningRow } from "./ReasoningRow";
 import { ScoreCellContent, type ScoreCellState } from "./ScoreCellContent";
 import { TrialResponse } from "./TrialResponse";
@@ -50,11 +51,12 @@ interface EvalExampleInspectorProps {
     readonly evaluators: InspectorEvaluator[];
     readonly onClose: () => void;
     readonly onOpenFullDetails?: () => void;
+    readonly showCost: boolean;
 }
 
 const PROMPT_PREVIEW_CHARS = 320;
 
-export function EvalExampleInspector({ row, exampleNumber, models, allModels, experimentModels, evaluators, onClose, onOpenFullDetails }: EvalExampleInspectorProps) {
+export function EvalExampleInspector({ row, exampleNumber, models, allModels, experimentModels, evaluators, onClose, onOpenFullDetails, showCost }: EvalExampleInspectorProps) {
     const { aliasFor, rawModelFor } = createExperimentModelLookup(experimentModels);
     const [promptExpanded, setPromptExpanded] = useState(false);
     const [bannerDismissed, setBannerDismissed] = useState(false);
@@ -162,6 +164,7 @@ export function EvalExampleInspector({ row, exampleNumber, models, allModels, ex
                         expandedTrials={expandedTrials}
                         onToggleTrial={toggleTrial}
                         onPreviewArtifact={setPreviewTarget}
+                        showCost={showCost}
                     />
                 </section>
             </div>
@@ -180,10 +183,15 @@ interface ResponsesTableProps {
     readonly expandedTrials: Set<number>;
     readonly onToggleTrial: (idx: number) => void;
     readonly onPreviewArtifact: (target: ArtifactPreviewTarget) => void;
+    readonly showCost: boolean;
 }
 
-function ResponsesTable({ row, models, allModels, aliasFor, rawModelFor, evaluators, trialCount, expandedTrials, onToggleTrial, onPreviewArtifact }: ResponsesTableProps) {
-    const evCount = Math.max(1, evaluators.length);
+function trialIndexes(count: number): number[] {
+    return Array.from({ length: count }, (_, i) => i);
+}
+
+function ResponsesTable({ row, models, allModels, aliasFor, rawModelFor, evaluators, trialCount, expandedTrials, onToggleTrial, onPreviewArtifact, showCost }: ResponsesTableProps) {
+    const columnsPerModel = Math.max(1, evaluators.length) + (showCost ? 1 : 0);
 
     return (
         <div className="overflow-auto rounded-xs border">
@@ -192,7 +200,7 @@ function ResponsesTable({ row, models, allModels, aliasFor, rawModelFor, evaluat
                     <TableRow className="hover:bg-transparent">
                         <TableHead rowSpan={2} className="w-12 border-r align-bottom" />
                         {models.map(m => (
-                            <TableHead key={m} colSpan={evCount} className="overflow-hidden border-l-2 px-2 text-center font-semibold">
+                            <TableHead key={m} colSpan={columnsPerModel} className="overflow-hidden border-l-2 px-2 text-center font-semibold">
                                 <div className="flex w-full min-w-0 items-center justify-center gap-2">
                                     <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: MODEL_COLORS[allModels.indexOf(m) % MODEL_COLORS.length] }} />
                                     <span className="min-w-0 truncate text-sm text-(--primary-text-wMain)" title={aliasFor(m)}>
@@ -208,24 +216,41 @@ function ResponsesTable({ row, models, allModels, aliasFor, rawModelFor, evaluat
                         ))}
                     </TableRow>
                     <TableRow className="hover:bg-transparent">
-                        {models.map(m =>
-                            evaluators.length === 0 ? (
-                                <TableHead key={`${m}-empty`} className="border-l-2 text-center font-normal text-(--secondary-text-wMain)">
-                                    —
-                                </TableHead>
-                            ) : (
-                                evaluators.map((ev, evIdx) => (
-                                    <TableHead key={`${m}-${ev.id}`} className={cn("truncate text-center text-xs font-normal text-(--secondary-text-wMain)", evIdx === 0 ? "border-l-2" : "border-l")}>
-                                        {ev.name}
-                                    </TableHead>
-                                ))
-                            )
-                        )}
+                        {models.map(m => [
+                            ...(evaluators.length === 0
+                                ? [
+                                      <TableHead key={`${m}-empty`} className="border-l-2 text-center font-normal text-(--secondary-text-wMain)">
+                                          —
+                                      </TableHead>,
+                                  ]
+                                : evaluators.map((ev, evIdx) => (
+                                      <TableHead key={`${m}-${ev.id}`} className={cn("truncate text-center text-xs font-normal text-(--secondary-text-wMain)", evIdx === 0 ? "border-l-2" : "border-l")}>
+                                          {ev.name}
+                                      </TableHead>
+                                  ))),
+                            ...(showCost
+                                ? [
+                                      <TableHead key={`${m}-cost`} className="truncate border-l text-center text-xs font-normal text-(--secondary-text-wMain)">
+                                          Cost
+                                      </TableHead>,
+                                  ]
+                                : []),
+                        ])}
                     </TableRow>
                 </TableHeader>
                 <TableBody borderLastRow>
-                    {Array.from({ length: trialCount }).map((_, trialIdx) => (
-                        <TrialRows key={trialIdx} trialIdx={trialIdx} row={row} models={models} evaluators={evaluators} expanded={expandedTrials.has(trialIdx)} onToggle={() => onToggleTrial(trialIdx)} onPreviewArtifact={onPreviewArtifact} />
+                    {trialIndexes(trialCount).map(trialIdx => (
+                        <TrialRows
+                            key={`trial-${trialIdx}`}
+                            trialIdx={trialIdx}
+                            row={row}
+                            models={models}
+                            evaluators={evaluators}
+                            expanded={expandedTrials.has(trialIdx)}
+                            onToggle={() => onToggleTrial(trialIdx)}
+                            onPreviewArtifact={onPreviewArtifact}
+                            showCost={showCost}
+                        />
                     ))}
                 </TableBody>
             </Table>
@@ -241,10 +266,11 @@ interface TrialRowsProps {
     readonly expanded: boolean;
     readonly onToggle: () => void;
     readonly onPreviewArtifact: (target: ArtifactPreviewTarget) => void;
+    readonly showCost: boolean;
 }
 
-function TrialRows({ trialIdx, row, models, evaluators, expanded, onToggle, onPreviewArtifact }: TrialRowsProps) {
-    const evCount = Math.max(1, evaluators.length);
+function TrialRows({ trialIdx, row, models, evaluators, expanded, onToggle, onPreviewArtifact, showCost }: TrialRowsProps) {
+    const columnsPerModel = Math.max(1, evaluators.length) + (showCost ? 1 : 0);
     const perModelResult: Record<string, EvalRunResult | undefined> = {};
     for (const m of models) {
         perModelResult[m] = row.perModelTrials[m]?.[trialIdx];
@@ -265,14 +291,20 @@ function TrialRows({ trialIdx, row, models, evaluators, expanded, onToggle, onPr
                     const result = perModelResult[m];
                     const problem = trialProblem(result);
                     const hasError = problem === "error";
+                    const costCell = (
+                        <TableCell key={`${m}-cost`} data-testid={`trial-cost-${trialIdx}-${m}`} className="border-l text-center text-sm">
+                            <TrialCostCell cost={result && trialCostView(result)} />
+                        </TableCell>
+                    );
                     if (evaluators.length === 0) {
-                        return (
+                        return [
                             <TableCell key={m} className="border-l-2 text-center text-xs text-(--secondary-text-wMain)">
                                 {result ? "—" : "…"}
-                            </TableCell>
-                        );
+                            </TableCell>,
+                            ...(showCost ? [costCell] : []),
+                        ];
                     }
-                    return evaluators.map((ev, evIdx) => {
+                    const scoreCells = evaluators.map((ev, evIdx) => {
                         const score = result?.scores?.find(s => s.evaluatorId === ev.id);
                         const scoreVal = score?.score;
                         const cell: ScoreCellState = cellStateOf(result, scoreVal, problem);
@@ -285,6 +317,7 @@ function TrialRows({ trialIdx, row, models, evaluators, expanded, onToggle, onPr
                             </TableCell>
                         );
                     });
+                    return [...scoreCells, ...(showCost ? [costCell] : [])];
                 })}
             </TableRow>
 
@@ -292,7 +325,7 @@ function TrialRows({ trialIdx, row, models, evaluators, expanded, onToggle, onPr
                 <TableRow className="hover:bg-transparent">
                     <TableCell className="border-r" />
                     {models.map(m => (
-                        <TableCell key={`detail-${m}`} colSpan={evCount} className="overflow-hidden border-l-2 p-0 align-top">
+                        <TableCell key={`detail-${m}`} colSpan={columnsPerModel} className="overflow-hidden border-l-2 p-0 align-top">
                             <ModelResponseCell result={perModelResult[m]} evaluators={evaluators} onPreviewArtifact={onPreviewArtifact} />
                         </TableCell>
                     ))}

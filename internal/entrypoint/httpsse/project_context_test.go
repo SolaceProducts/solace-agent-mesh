@@ -113,6 +113,9 @@ func TestInjectProjectContext_PrependsToUserText(t *testing.T) {
 	if !strings.HasPrefix(got, "You are working in the project workspace:") {
 		t.Fatalf("framing not at the start: %q", got)
 	}
+	if !strings.HasPrefix(got, a2a.ProjectFramingPrefix) || !strings.HasSuffix(got, a2a.ProjectQueryMarker+"what is the policy?") {
+		t.Fatalf("the injected text does not follow the shared framing constants the memory pipeline cuts on: %q", got)
+	}
 }
 
 func TestInjectProjectContext_NilProjectIsNoOp(t *testing.T) {

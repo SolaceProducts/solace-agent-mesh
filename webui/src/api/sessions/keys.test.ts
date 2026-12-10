@@ -12,6 +12,11 @@ describe("sessionKeys", () => {
         expect(sessionKeys.all).toEqual(["sessions"]);
     });
 
+    test("agent(id) sits beside the session details, never under them, so detail writes and invalidations cannot reach it", () => {
+        expect(sessionKeys.agent("sess-1")).toEqual(["sessions", "agent", "sess-1"]);
+        expect(sessionKeys.agent("sess-1").slice(0, sessionKeys.details().length)).not.toEqual(sessionKeys.details());
+    });
+
     test("lists() extends all with 'list'", () => {
         expect(sessionKeys.lists()).toEqual(["sessions", "list"]);
     });

@@ -33,6 +33,8 @@ type workflowAgentTool struct {
 
 var _ tool.BuiltinTool = (*workflowAgentTool)(nil)
 
+func (t *workflowAgentTool) ToolKind() tool.Kind { return tool.KindWorkflow }
+
 func (t *workflowAgentTool) Name() string {
 	return a2a.WorkflowToolName(t.peerName)
 }
@@ -102,7 +104,7 @@ func (t *workflowAgentTool) Execute(ctx context.Context, args map[string]any, to
 		contextID = reqID
 	}
 
-	msg := t.buildA2AMessage(inputJSON, artifactURI, contextID, toolCtx.ParentTaskID, toolCtx.SessionID)
+	msg := t.buildA2AMessage(inputJSON, artifactURI, contextID, toolCtx.ParentTaskID, toolCtx.SessionID, toolCtx.UserID)
 
 	a2aReq := a2a.Request{
 		JSONRPC: "2.0",
@@ -255,7 +257,7 @@ func (t *workflowAgentTool) prepareInput(ctx context.Context, args map[string]an
 	return inputJSON, "", nil
 }
 
-func (t *workflowAgentTool) buildA2AMessage(inputJSON []byte, artifactURI string, contextID string, parentTaskID string, sessionID string) a2a.Message {
+func (t *workflowAgentTool) buildA2AMessage(inputJSON []byte, artifactURI string, contextID string, parentTaskID string, sessionID string, userID string) a2a.Message {
 	var parts []a2a.Part
 
 	sir := a2a.StructuredInvocationRequest{
@@ -280,7 +282,7 @@ func (t *workflowAgentTool) buildA2AMessage(inputJSON []byte, artifactURI string
 		"agent_name":      t.peerName,
 	}
 
-	if vids := t.agent.resolvedVolumeIDsForSession(sessionID); len(vids) > 0 {
+	if vids := t.agent.resolvedVolumeIDsForSession(sessionID, userID); len(vids) > 0 {
 		metadata["volume_context"] = vids
 	}
 

@@ -9,7 +9,7 @@ import type { NavigateFunction } from "react-router-dom";
 import { type ArtifactWithSession, getArtifactApiUrl } from "@/api/artifacts";
 import { api, getErrorFromResponse } from "@/api/client";
 
-import { useChatRoute } from "@/hooks/useChatRoute";
+import { useChatRoute } from "@/providers/chat/useChatPaths";
 
 import type { ProductAnalyticsErrorSource } from "@/common/product-analytics/types";
 
@@ -24,7 +24,7 @@ interface UseChatAttachmentsOptions {
     isResponding: boolean;
     addNotification: (message: string, type?: "success" | "info" | "warning") => void;
     displayError: (error: { title: string; error: string; errorSource?: ProductAnalyticsErrorSource }) => void;
-    handleSwitchSession: (sessionId: string) => Promise<void | boolean> | void;
+    openChat: (sessionId: string) => Promise<void> | void;
     navigate: NavigateFunction;
     agentSessionRoutes?: Record<string, string>;
 }
@@ -67,7 +67,7 @@ export interface UseChatAttachmentsResult {
     restoreFromCapture: (capture: ChatAttachmentsCapture) => void;
 }
 
-export function useChatAttachments({ addNotification, displayError, handleSwitchSession, navigate, agentSessionRoutes }: UseChatAttachmentsOptions): UseChatAttachmentsResult {
+export function useChatAttachments({ addNotification, displayError, openChat, navigate, agentSessionRoutes }: UseChatAttachmentsOptions): UseChatAttachmentsResult {
     const chatRoute = useChatRoute();
     const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
     const [selectedArtifactRefs, setSelectedArtifactRefs] = useState<ArtifactWithSession[]>([]);
@@ -169,9 +169,9 @@ export function useChatAttachments({ addNotification, displayError, handleSwitch
     const handlePreviewGoToChat = useCallback(
         async (artifact: ArtifactWithSession) => {
             setPreviewingArtifact(null);
-            await goToArtifactSession(artifact, agentSessionRoutes, { switchSession: handleSwitchSession, navigate, chatRoute });
+            await goToArtifactSession(artifact, agentSessionRoutes, { openChat, chatRoute });
         },
-        [handleSwitchSession, navigate, chatRoute, agentSessionRoutes]
+        [openChat, chatRoute, agentSessionRoutes]
     );
 
     const handlePreviewGoToProject = useCallback(

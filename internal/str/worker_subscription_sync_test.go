@@ -141,7 +141,7 @@ func TestSyncSubscriptions_FailedSubscribeDoesNotStopThePass(t *testing.T) {
 	}
 }
 
-func TestSyncSubscriptions_FailedUnsubscribeIsRetried(t *testing.T) {
+func TestGoneToolRelease_FailedUnsubscribeIsRetried(t *testing.T) {
 	brk := newFlakyBroker(t)
 	w := newTestWorker(t, &testServices{brk: brk}, writeAlphaBetaManifest(t))
 	if err := w.Init(t.Context(), nil); err != nil {
@@ -160,12 +160,20 @@ func TestSyncSubscriptions_FailedUnsubscribeIsRetried(t *testing.T) {
 
 	brk.failUnsubscribeOn(topic)
 	w.manifest.Unregister(bundled)
-	if err := w.syncSubscriptions(); err == nil {
-		t.Fatal("syncSubscriptions reported success although the unsubscribe failed")
+	if err := w.syncSubscriptions(); err != nil {
+		t.Fatalf("syncSubscriptions after the tool left the manifest: %v", err)
+	}
+	if !brk.bound(w.queue, topic) {
+		t.Fatalf("%q left the queue when it left the manifest, before the platform listed it as gone", bundled)
+	}
+	answerListsGone(&w.platform, bundled)
+	w.releaseGoneTools()
+	if !brk.bound(w.queue, topic) {
+		t.Fatalf("precondition: the unsubscribe for %q must fail", bundled)
 	}
 
 	brk.heal()
-	w.retrySubscriptions()
+	w.releaseGoneTools()
 	if brk.bound(w.queue, topic) {
 		t.Errorf("%q is still on the durable queue after the broker recovered, so the failed "+
 			"unsubscribe was forgotten instead of retried", bundled)

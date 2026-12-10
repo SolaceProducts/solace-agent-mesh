@@ -6,6 +6,7 @@
 package codegen
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/features"
@@ -83,6 +84,22 @@ func TestDocumentedSchemaHidesDurableWaitNodeTypesWhileTheirFlagIsOff(t *testing
 		}
 	}
 	assertEveryUngatedNodeTypeIsDocumented(t, documented)
+}
+
+func TestDocumentedSchemaHidesVolumeKeysWhileTheVolumesFlagIsOff(t *testing.T) {
+	if onByDefault(features.KeyVolumes) {
+		t.Skip("volumes is on by default; its keys are documented")
+	}
+	documented := WorkflowSchema.Documented()
+	if slices.ContainsFunc(documented.Fields, func(f FieldSchema) bool { return f.JSONName == "volumes" }) {
+		t.Error("the workflow-level volumes list is documented while the volumes feature is off by default")
+	}
+	if slices.ContainsFunc(documented.NodeTypes["tool"].Fields, func(f FieldSchema) bool { return f.JSONName == "volume_bindings" }) {
+		t.Error("the tool node's volume_bindings is documented while the volumes feature is off by default")
+	}
+	if !slices.ContainsFunc(WorkflowSchema.NodeTypes["tool"].Fields, func(f FieldSchema) bool { return f.JSONName == "volume_bindings" }) {
+		t.Error("WorkflowSchema has no tool volume_bindings key; the gate names a key that does not exist")
+	}
 }
 
 func assertEveryUngatedNodeTypeIsDocumented(t *testing.T, documented WorkflowDefinitionSchema) {

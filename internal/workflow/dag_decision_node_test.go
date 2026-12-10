@@ -208,7 +208,6 @@ func newDecisionRun(t *testing.T, doc string, jev *fakeJev, flagOn bool, wire ..
 
 func decisionFeatureRegistry(t *testing.T, on bool) *features.Registry {
 	t.Helper()
-	t.Setenv(features.EnvVarName(features.KeyWorkflowDecisionNode), "")
 	reg := features.NewRegistry()
 	reg.Register(features.Definition{Key: features.KeyWorkflowDecisionNode, Default: on})
 	return reg
@@ -303,6 +302,7 @@ func (r *decisionRun) errorMessage() string {
 }
 
 func TestDecisionNodeRoutesOnTheChosenOption(t *testing.T) {
+	t.Parallel()
 	jev := &fakeJev{respond: departmentAnswer("billing", 0.9)}
 	run := newDecisionRun(t, routedDecisionWorkflow, jev, true)
 	run.execute(t)
@@ -325,6 +325,7 @@ func TestDecisionNodeRoutesOnTheChosenOption(t *testing.T) {
 }
 
 func TestDecisionNodeEscalatesBelowMinConfidence(t *testing.T) {
+	t.Parallel()
 	run := newDecisionRun(t, routedDecisionWorkflow, &fakeJev{respond: departmentAnswer("billing", 0.55)}, true)
 	run.execute(t)
 
@@ -336,6 +337,7 @@ func TestDecisionNodeEscalatesBelowMinConfidence(t *testing.T) {
 }
 
 func TestDecisionNodeFallsBackToDefaultForAnUnroutedOption(t *testing.T) {
+	t.Parallel()
 	run := newDecisionRun(t, routedDecisionWorkflow, &fakeJev{respond: departmentAnswer("sales", 0.95)}, true)
 	run.execute(t)
 
@@ -346,6 +348,7 @@ func TestDecisionNodeFallsBackToDefaultForAnUnroutedOption(t *testing.T) {
 }
 
 func TestSelectDecisionBranchWithNoRouteAndNoDefaultFails(t *testing.T) {
+	t.Parallel()
 	node := &NodeConfig{ID: "triage", RouteOn: "department", Routes: map[string]string{"billing": "billing"}}
 	_, _, err := selectDecisionBranch(node, decision.Answer{Type: decision.TypeChoice, Choice: "sales"})
 	if err == nil || !strings.Contains(err.Error(), `chose "sales"`) || !strings.Contains(err.Error(), "no default") {
@@ -354,6 +357,7 @@ func TestSelectDecisionBranchWithNoRouteAndNoDefaultFails(t *testing.T) {
 }
 
 func TestDecisionNodeConfidenceBoundary(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		respond       func(map[string]any) string
 		wantBranch    string
@@ -383,6 +387,7 @@ var escalatingDecisionWorkflow = strings.Replace(routedDecisionWorkflow,
 	"    default: fallback\n", "    default: fallback\n    on_provider_error: escalate\n", 1)
 
 func TestDecisionNodeProviderFailure(t *testing.T) {
+	t.Parallel()
 	t.Run("a transient failure fails the node by default", func(t *testing.T) {
 		run := newDecisionRun(t, routedDecisionWorkflow, &fakeJev{status: http.StatusServiceUnavailable}, true)
 		run.execute(t)
@@ -514,6 +519,7 @@ func TestDecisionNodeProviderFailure(t *testing.T) {
 }
 
 func TestDecisionNodeTransportFailureKeepsTheEndpointOutOfTheError(t *testing.T) {
+	t.Parallel()
 	run := newDecisionRun(t, routedDecisionWorkflow, &fakeJev{}, true)
 	closed := httptest.NewServer(http.NotFoundHandler())
 	closedURL := closed.URL
@@ -540,6 +546,7 @@ func TestDecisionNodeTransportFailureKeepsTheEndpointOutOfTheError(t *testing.T)
 }
 
 func TestDecisionNodeEscalatesWhenTheProviderOutlivesTheNodeTimeout(t *testing.T) {
+	t.Parallel()
 	doc := strings.Replace(routedDecisionWorkflow, "    default: fallback\n",
 		"    default: fallback\n    on_provider_error: escalate\n    timeout: 300ms\n", 1)
 	run := newDecisionRun(t, doc, &fakeJev{delay: 3 * time.Second, respond: departmentAnswer("billing", 0.9)}, true)
@@ -599,6 +606,7 @@ func TestDecisionNodeCancelledMidCallNeverEscalates(t *testing.T) {
 }
 
 func TestDecisionNodeAnswersDriveDownstreamWhenClauses(t *testing.T) {
+	t.Parallel()
 	doc := `
 decision: {api_key: test-key, model: jev-1.13.0}
 output_mapping: {r: {coalesce: ["{{page.output}}", "{{noop.output}}"]}}
@@ -659,6 +667,7 @@ func withPages(run *decisionRun, n int) {
 }
 
 func TestDecisionNodeAsMapTemplateClassifiesEachItem(t *testing.T) {
+	t.Parallel()
 	doc := decisionMapWorkflow
 	jev := &fakeJev{respond: func(state map[string]any) string {
 		p := "0.1"
@@ -692,6 +701,7 @@ func TestDecisionNodeAsMapTemplateClassifiesEachItem(t *testing.T) {
 }
 
 func TestDecisionMapCapsConcurrentProviderCalls(t *testing.T) {
+	t.Parallel()
 	const items = 50
 	jev := &fakeJev{delay: 20 * time.Millisecond, respond: privilegedAnswer}
 	run := newDecisionRun(t, decisionMapWorkflow, jev, true)
@@ -711,6 +721,7 @@ func TestDecisionMapCapsConcurrentProviderCalls(t *testing.T) {
 }
 
 func TestDecisionMapFailsOnAPermanentItemFailure(t *testing.T) {
+	t.Parallel()
 	jev := &fakeJev{respond: privilegedAnswer, statusFor: func(state map[string]any) int {
 		if state["page"] == "page-3" {
 			return http.StatusUnprocessableEntity
@@ -728,6 +739,7 @@ func TestDecisionMapFailsOnAPermanentItemFailure(t *testing.T) {
 }
 
 func TestDecisionNodeAsLoopBodyStopsTheLoopOnItsAnswer(t *testing.T) {
+	t.Parallel()
 	doc := `
 decision: {api_key: test-key, model: jev-1.13.0}
 output_mapping: {r: "{{poll.output}}"}
@@ -764,6 +776,7 @@ nodes:
 }
 
 func TestDecisionNodeWithFeatureOffSendsNothing(t *testing.T) {
+	t.Parallel()
 	jev := &fakeJev{respond: departmentAnswer("billing", 0.9)}
 	run := newDecisionRun(t, routedDecisionWorkflow, jev, false)
 	run.execute(t)
@@ -777,6 +790,7 @@ func TestDecisionNodeWithFeatureOffSendsNothing(t *testing.T) {
 }
 
 func TestInitDecisionsRequiresAProviderWhenEnabled(t *testing.T) {
+	t.Parallel()
 	svc := &stubServices{brk: stubBroker{}, features: decisionFeatureRegistry(t, true)}
 
 	cases := map[string]struct {
@@ -804,6 +818,7 @@ func TestInitDecisionsRequiresAProviderWhenEnabled(t *testing.T) {
 }
 
 func TestBuildVizNodeDescribesADecisionNode(t *testing.T) {
+	t.Parallel()
 	cfg, err := parseYAMLWorkflow(t, routedDecisionWorkflow)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
@@ -834,6 +849,7 @@ func TestBuildVizNodeDescribesADecisionNode(t *testing.T) {
 }
 
 func TestBuildVizNodeEmitsTheDefaultEscalationModeAsReroute(t *testing.T) {
+	t.Parallel()
 	cfg, err := parseYAMLWorkflow(t, escalationRoutedWorkflow)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
@@ -848,6 +864,7 @@ func TestBuildVizNodeEmitsTheDefaultEscalationModeAsReroute(t *testing.T) {
 }
 
 func TestBuildVizNodeKeepsARoutesAuthoredDependencies(t *testing.T) {
+	t.Parallel()
 	cfg, err := parseYAMLWorkflow(t, escalationRoutedWorkflow)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
@@ -867,6 +884,7 @@ func TestBuildVizNodeKeepsARoutesAuthoredDependencies(t *testing.T) {
 }
 
 func TestBuildVizNodeCarriesOnProviderError(t *testing.T) {
+	t.Parallel()
 	cfg, err := parseYAMLWorkflow(t, escalatingDecisionWorkflow)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
@@ -878,6 +896,7 @@ func TestBuildVizNodeCarriesOnProviderError(t *testing.T) {
 }
 
 func TestInitDecisionsSkipsWorkflowsWithoutDecisionNodes(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{Name: "wf", Nodes: []*NodeConfig{{ID: "a", Type: "agent", AgentName: "A"}}}
 	w := newTestWorkflowInstance(cfg, &stubServices{brk: stubBroker{}})
 	if err := w.initDecisions(w.svc); err != nil {

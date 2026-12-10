@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent/session"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/agentmemory"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/auth"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
@@ -185,6 +186,15 @@ func WithSessions(store session.Store) Option {
 				shutdown: func(context.Context) error { return c.Close() },
 			})
 		}
+	}
+}
+
+func WithAgentMemory(svc *agentmemory.Service) Option {
+	return func(r *Runtime) {
+		r.services.agentMemory = svc
+		r.Register("agent_memory_close", shutdownComponent{
+			shutdown: func(context.Context) error { return svc.Close() },
+		})
 	}
 }
 
@@ -579,6 +589,7 @@ type runtimeServices struct {
 	artifacts          *artifact.ScopedService
 	connectorSpecStore ConnectorSpecStore
 	sessions           session.Store
+	agentMemory        *agentmemory.Service
 	featureRegistry    *features.Registry
 	usageReporter      Component
 
@@ -636,6 +647,8 @@ func (s *runtimeServices) Artifacts() *artifact.ScopedService { return s.artifac
 func (s *runtimeServices) ConnectorSpecStore() ConnectorSpecStore { return s.connectorSpecStore }
 
 func (s *runtimeServices) Sessions() session.Store { return s.sessions }
+
+func (s *runtimeServices) AgentMemory() *agentmemory.Service { return s.agentMemory }
 
 func (s *runtimeServices) FeatureRegistry() *features.Registry { return s.featureRegistry }
 

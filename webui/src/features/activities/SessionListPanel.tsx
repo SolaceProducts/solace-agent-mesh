@@ -6,10 +6,14 @@
 import React from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 
+import type { TaskCostsByTaskId } from "@/api/taskCosts";
+
 import { cn } from "@/utils";
 
 import { formatRowTimestamp } from "./format";
 import type { SessionGroup } from "./sessionGrouping";
+import { subtreeCost } from "./taskCost";
+import { TaskCostLine } from "./TaskCostLine";
 import TaskListPanel from "./TaskListPanel";
 import { TokenUsageLine } from "./TokenUsageLine";
 
@@ -22,15 +26,17 @@ interface SessionListPanelProps {
     expandedTaskIds: Set<string>;
     onToggleExpand: (taskId: string) => void;
     framed?: boolean;
+    taskCosts?: TaskCostsByTaskId;
 }
 
 const turnsLabel = (turnCount: number) => (turnCount === 1 ? "1 turn" : `${turnCount} turns`);
 
-const SessionListPanel: React.FC<SessionListPanelProps> = ({ sessions, expandedSessionKeys, onToggleSession, selectedTaskId, onSelectTask, expandedTaskIds, onToggleExpand, framed = false }) => {
+const SessionListPanel: React.FC<SessionListPanelProps> = ({ sessions, expandedSessionKeys, onToggleSession, selectedTaskId, onSelectTask, expandedTaskIds, onToggleExpand, framed = false, taskCosts }) => {
     const renderSessionRow = (session: SessionGroup) => {
         const isExpanded = expandedSessionKeys.has(session.key);
         const containsSelectedTask = selectedTaskId !== null && session.tasks.some(task => task.taskId === selectedTaskId);
         const { latestTask } = session;
+        const sessionCost = taskCosts ? subtreeCost(session.tasks, taskCosts) : null;
         const fullTimestamp = formatRowTimestamp(new Date(latestTask.lastUpdated));
         const latestPrompt = latestTask.initialRequestText || "Task started...";
         const sessionLine = session.sessionId ? `Session ID: ${session.sessionId}\n` : "";
@@ -74,13 +80,14 @@ const SessionListPanel: React.FC<SessionListPanelProps> = ({ sessions, expandedS
                         </div>
                     </div>
                     <div className="ml-2 flex-shrink-0 text-right">
-                        <p className={cn("text-xs leading-5 text-(--secondary-text-wMain)", session.tokenUsage && "mb-1")}>Events: {session.eventCount}</p>
-                        {session.tokenUsage && <TokenUsageLine usage={session.tokenUsage} className="text-(--secondary-text-wMain)" testId="session-list-item-tokens" />}
+                        <p className={cn("text-xs leading-5 text-(--primary-text-wMain)", session.tokenUsage && "mb-1")}>Events: {session.eventCount}</p>
+                        {session.tokenUsage && <TokenUsageLine usage={session.tokenUsage} className="text-(--primary-text-wMain)" testId="session-list-item-tokens" />}
+                        {sessionCost && <TaskCostLine cost={sessionCost} className="text-(--primary-text-wMain)" testId="sessionListItemCost" />}
                     </div>
                 </div>
                 {isExpanded && (
                     <div className="border-t pl-5" data-testid="session-task-list">
-                        <TaskListPanel hierarchicalTasks={session.tasks} selectedTaskId={selectedTaskId} onSelectTask={onSelectTask} expandedTaskIds={expandedTaskIds} onToggleExpand={onToggleExpand} />
+                        <TaskListPanel hierarchicalTasks={session.tasks} selectedTaskId={selectedTaskId} onSelectTask={onSelectTask} expandedTaskIds={expandedTaskIds} onToggleExpand={onToggleExpand} taskCosts={taskCosts} />
                     </div>
                 )}
             </div>

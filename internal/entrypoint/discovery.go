@@ -191,6 +191,10 @@ type AgentResolution struct {
 }
 
 func (r *AgentRegistry) ResolveByDefaultName(defaultName string) AgentResolution {
+	return r.resolveByDefaultNameSkipping(defaultName, nil)
+}
+
+func (r *AgentRegistry) resolveByDefaultNameSkipping(defaultName string, unusable func(name string) bool) AgentResolution {
 	if defaultName != "" {
 		if card := r.FindByConfiguredName(defaultName); card != nil {
 			return AgentResolution{Name: card.Name}
@@ -198,6 +202,9 @@ func (r *AgentRegistry) ResolveByDefaultName(defaultName string) AgentResolution
 		return AgentResolution{Misconfigured: true}
 	}
 	for _, name := range r.Names() {
+		if unusable != nil && unusable(name) {
+			continue
+		}
 		if card := r.cards.Get(name); card != nil && !a2a.IsEphemeralCard(*card) {
 			return AgentResolution{Name: name}
 		}

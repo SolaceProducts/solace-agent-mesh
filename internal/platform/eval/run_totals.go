@@ -21,6 +21,7 @@ type runTotals struct {
 	errorCount int
 	successful int
 	warnings   int
+	gradedRows int
 	decision   *platpkg.EvalDecisionFacts
 	shape      *platpkg.EvalRunShape
 }
@@ -29,11 +30,17 @@ func (t runTotals) finalStatus() string {
 	switch {
 	case t.errorCount > 0 && t.successful == 0:
 		return StatusFailed
+	case t.nothingGraded():
+		return StatusFailed
 	case t.errorCount > 0 || t.warnings > 0:
 		return StatusCompletedWithWarnings
 	default:
 		return StatusCompleted
 	}
+}
+
+func (t runTotals) nothingGraded() bool {
+	return t.successful > 0 && t.gradedRows == 0
 }
 
 func (s *ExecutionService) computeRunTotals(ctx context.Context, runID string, exp *store.EvalExperiment, evaluators []*store.EvalEvaluator) (runTotals, error) {
@@ -51,12 +58,12 @@ func totalRows(rows []*store.EvalRunResultWithScores, exp *store.EvalExperiment,
 			byID[ev.ID] = ev
 		}
 	}
+	var t runTotals
 	scores := map[string][]float64{}
 	accs := map[string]*evaluatorStatsAcc{}
 	decision := newDecisionRunTally(evaluators)
 	shape := newRunShapeTally(exp, evaluators)
 	workflow := experimentTargetType(exp) == store.EvalTargetTypeWorkflow
-	var t runTotals
 
 	for _, row := range rows {
 		if row == nil || row.EvalRunResult == nil {
@@ -77,6 +84,7 @@ func totalRows(rows []*store.EvalRunResultWithScores, exp *store.EvalExperiment,
 			t.warnings++
 		}
 		replied := derefString(row.AgentResponse) != "" || hasArtifacts(row.ArtifactsMetadata)
+		graded := false
 		for _, sc := range row.Scores {
 			ev := byID[sc.EvaluatorID]
 			errored := sc.Errored != nil && *sc.Errored
@@ -85,6 +93,7 @@ func totalRows(rows []*store.EvalRunResultWithScores, exp *store.EvalExperiment,
 				t.warnings++
 			} else {
 				scores[sc.EvaluatorID] = append(scores[sc.EvaluatorID], sc.Score)
+				graded = true
 			}
 			if details != nil && (!errored || details.Usage != nil) {
 				acc := accs[sc.EvaluatorID]
@@ -97,6 +106,9 @@ func totalRows(rows []*store.EvalRunResultWithScores, exp *store.EvalExperiment,
 			if ev != nil && ev.Type == evaluatorTypeDecision && replied {
 				decision.add(ScoreOutput{Errored: errored, Details: details})
 			}
+		}
+		if graded && row.ErrorMessage == nil {
+			t.gradedRows++
 		}
 	}
 	t.successful = len(rows) - t.errorCount

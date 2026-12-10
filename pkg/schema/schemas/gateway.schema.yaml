@@ -45,6 +45,21 @@ properties:
     type: array
     x-sam-system: true
     items: { type: string }
+  chat_clients:
+    type: array
+    x-sam-system: true
+    description: >-
+      Custom chat apps registered for the OAuth code + PKCE login. The origins
+      allowed to call /api/v2/chat are those of each app's redirect_uris.
+    items:
+      type: object
+      additionalProperties: false
+      required: [client_id, redirect_uris]
+      properties:
+        client_id: { type: string, maxLength: 128 }
+        redirect_uris:
+          type: array
+          items: { type: string }
   sse_max_queue_size:
     type: integer
     x-sam-system: true

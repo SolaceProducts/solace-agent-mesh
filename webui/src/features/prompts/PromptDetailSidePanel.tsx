@@ -4,7 +4,7 @@
 // included in the LICENSE file.
 
 import React from "react";
-import { Calendar, ChevronDown, Download, History, MoreHorizontal, NotepadText, Pencil, SquarePen, Tag, Trash2, User, X } from "lucide-react";
+import { Calendar, ChevronDown, Download, History, MessageCircle, MoreHorizontal, NotepadText, Pencil, Tag, Trash2, User, X } from "lucide-react";
 
 import { useDisplayName } from "@/api/people";
 
@@ -179,7 +179,7 @@ export const PromptDetailSidePanel: React.FC<PromptDetailSidePanelProps> = ({ pr
 
                 {onUseInChat && (
                     <Button data-testid="startNewChatButton" onClick={handleUseInChat} className="w-full">
-                        <SquarePen className="h-4 w-4" />
+                        <MessageCircle className="h-4 w-4" />
                         Use in New Chat
                     </Button>
                 )}

@@ -89,16 +89,15 @@ describe("BuilderModeEffects — session reset on builder entry", () => {
         expect(handleNewSession).toHaveBeenCalledTimes(2);
     });
 
-    test("a pending sidebar builder-session redirect is preserved (no reset)", () => {
+    test("entering on a Builder session URL keeps that session and its URL", () => {
         scenario.pathname = "/agent-mesh";
         const { rerender } = render(<BuilderModeEffects />);
-
-        sessionStorage.setItem("sam_agent_session_redirect", "sess-1");
-        scenario.pathname = "/builder";
+        scenario.pathname = "/builder/3f2b8c1e-8a4d-4f6b-9c2a-1d2e3f4a5b6c";
         scenario.builderMode = true;
         rerender(<BuilderModeEffects />);
 
         expect(handleNewSession).not.toHaveBeenCalled();
+        expect(navigateSpy).not.toHaveBeenCalled();
     });
 
     test("a pending test-session pin is preserved (no reset)", () => {
@@ -113,9 +112,19 @@ describe("BuilderModeEffects — session reset on builder entry", () => {
         expect(handleNewSession).not.toHaveBeenCalled();
     });
 
-    test("entering builder selects the Builder agent and navigates to /builder", () => {
+    test("entering builder selects the Builder agent without leaving the builder route", () => {
         enterBuilderFrom("/agent-mesh");
         expect(setSelectedAgentName).toHaveBeenCalledWith("Builder");
+        expect(navigateSpy).not.toHaveBeenCalled();
+    });
+
+    test("builder mode activating off the builder route navigates to /builder", () => {
+        scenario.pathname = "/agent-mesh";
+        const { rerender } = render(<BuilderModeEffects />);
+
+        scenario.builderMode = true;
+        rerender(<BuilderModeEffects />);
+
         expect(navigateSpy).toHaveBeenCalledWith("/builder");
     });
 
@@ -152,5 +161,96 @@ describe("BuilderModeEffects — session reset on builder entry", () => {
 
         expect(setSelectedAgentName).toHaveBeenCalledWith("WeatherAgent");
         expect(navigateSpy).not.toHaveBeenCalled();
+    });
+});
+
+describe("BuilderSessionRedirector", () => {
+    const BUILD_ID = "3f2b8c1e-8a4d-4f6b-9c2a-1d2e3f4a5b6c";
+    const redirectScenario = { sessionId: "", pathname: "/chat", agentId: "Builder" as string | undefined };
+    const redirectNavigate = vi.fn();
+    let BuilderSessionRedirector: React.ComponentType<{ navigate: (path: string) => void }>;
+
+    beforeEach(async () => {
+        vi.resetModules();
+        redirectNavigate.mockReset();
+        sessionStorage.clear();
+        redirectScenario.sessionId = "";
+        redirectScenario.pathname = "/chat";
+        redirectScenario.agentId = "Builder";
+
+        vi.doUnmock("@/utils/agentUtils");
+        vi.doMock("@/providers/contexts", () => ({
+            useBuilderContext: () => ({ builderMode: false }),
+            useChatContext: () => ({ sessionId: redirectScenario.sessionId }),
+        }));
+        vi.doMock("@/providers/contexts/BuilderContext", () => ({ BUILDER_AGENT_NAME: "Builder" }));
+        vi.doMock("react-router-dom", async importOriginal => ({
+            ...(await importOriginal<typeof import("react-router-dom")>()),
+            useLocation: () => ({ pathname: redirectScenario.pathname }),
+        }));
+        vi.doMock("@/api/client", () => ({ api: { webui: { get: vi.fn(async () => ({ agentId: redirectScenario.agentId })) } } }));
+
+        ({ BuilderSessionRedirector } = await import("./BuilderEffects"));
+    });
+
+    const openSession = (sessionId: string) => {
+        const { rerender } = render(<BuilderSessionRedirector navigate={redirectNavigate} />);
+        redirectScenario.sessionId = sessionId;
+        rerender(<BuilderSessionRedirector navigate={redirectNavigate} />);
+    };
+
+    const dispatchNavigate = (detail: Record<string, unknown>) => {
+        render(<BuilderSessionRedirector navigate={redirectNavigate} />);
+        window.dispatchEvent(new CustomEvent("agent-session-navigate", { detail }));
+    };
+
+    test("a Builder session opened outside the Builder moves to that session's Builder URL", async () => {
+        openSession(BUILD_ID);
+
+        await vi.waitFor(() => expect(redirectNavigate).toHaveBeenCalledWith(`/builder/${BUILD_ID}`));
+        expect(sessionStorage.length).toBe(0);
+    });
+
+    test("an ephemeral test session opened outside the Builder pins it and opens the Builder", async () => {
+        redirectScenario.agentId = "__test__tide";
+        openSession(BUILD_ID);
+
+        await vi.waitFor(() => expect(redirectNavigate).toHaveBeenCalledWith("/builder"));
+        expect(sessionStorage.getItem("sam_test_session_pin")).toBe(BUILD_ID);
+    });
+
+    test("a session opened on a Builder session URL is left alone", async () => {
+        redirectScenario.pathname = `/builder/${BUILD_ID}`;
+        openSession(BUILD_ID);
+
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(redirectNavigate).not.toHaveBeenCalled();
+    });
+
+    test("a Builder session hand-off navigates to the session's Builder URL", () => {
+        dispatchNavigate({ sessionId: BUILD_ID, route: "/builder", agentId: "Builder", isEphemeralTest: false });
+
+        expect(redirectNavigate).toHaveBeenCalledWith(`/builder/${BUILD_ID}`);
+    });
+
+    test("an ephemeral test session hand-off pins it and opens the Builder", () => {
+        dispatchNavigate({ sessionId: BUILD_ID, route: "/builder", agentId: "__test__tide", isEphemeralTest: false });
+
+        expect(redirectNavigate).toHaveBeenCalledWith("/builder");
+        expect(sessionStorage.getItem("sam_test_session_pin")).toBe(BUILD_ID);
+    });
+
+    test("an ephemeral test session hand-off inside the Builder leaves the URL to the Builder page", () => {
+        redirectScenario.pathname = `/builder/${BUILD_ID}`;
+        dispatchNavigate({ sessionId: "4d5e6f70-8a4d-4f6b-9c2a-1d2e3f4a5b6c", route: "/builder", agentId: "__test__tide", isEphemeralTest: false });
+
+        expect(redirectNavigate).not.toHaveBeenCalled();
+        expect(sessionStorage.getItem("sam_test_session_pin")).toBeNull();
+    });
+
+    test("a hand-off to a route other than the Builder is ignored", () => {
+        dispatchNavigate({ sessionId: BUILD_ID, route: "/custom", agentId: "Custom" });
+
+        expect(redirectNavigate).not.toHaveBeenCalled();
     });
 });

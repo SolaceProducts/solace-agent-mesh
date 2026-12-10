@@ -155,6 +155,7 @@ type kubeObjectMeta struct {
 	UID               string               `json:"uid"`
 	Labels            map[string]string    `json:"labels"`
 	CreationTimestamp time.Time            `json:"creationTimestamp"`
+	DeletionTimestamp *time.Time           `json:"deletionTimestamp"`
 	OwnerReferences   []kubeOwnerReference `json:"ownerReferences"`
 }
 

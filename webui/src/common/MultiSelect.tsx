@@ -10,14 +10,7 @@ import { createPortal } from "react-dom";
 import { cn } from "@/utils/cnTailwind";
 
 import { Button } from "@/ui/button";
-
-const WHEEL_LINE_HEIGHT_PX = 16;
-
-const wheelDeltaToPixels = (e: WheelEvent, el: HTMLElement): number => {
-    if (e.deltaMode === WheelEvent.DOM_DELTA_LINE) return e.deltaY * WHEEL_LINE_HEIGHT_PX;
-    if (e.deltaMode === WheelEvent.DOM_DELTA_PAGE) return e.deltaY * el.clientHeight;
-    return e.deltaY;
-};
+import { useWheelScroll } from "@/ui/hooks/useWheelScroll";
 
 interface MultiSelectProps {
     options: string[];
@@ -77,21 +70,7 @@ export function MultiSelect({ options, value, onChange, placeholder = "Select op
         };
     }, [isOpen, updateMenuPosition]);
 
-    useEffect(() => {
-        if (!isOpen) return;
-        const onWheel = (e: WheelEvent) => {
-            const el = menuRef.current;
-            if (!el || !(e.target instanceof Node) || !el.contains(e.target)) return;
-            const maxScroll = el.scrollHeight - el.clientHeight;
-            if (maxScroll <= 0) return;
-            const next = Math.max(0, Math.min(maxScroll, el.scrollTop + wheelDeltaToPixels(e, el)));
-            if (next === el.scrollTop) return;
-            el.scrollTop = next;
-            e.preventDefault();
-        };
-        document.addEventListener("wheel", onWheel, { capture: true, passive: false });
-        return () => document.removeEventListener("wheel", onWheel, { capture: true });
-    }, [isOpen]);
+    useWheelScroll(menuRef, isOpen);
 
     useEffect(() => {
         const handleClickOutside = (event: MouseEvent) => {

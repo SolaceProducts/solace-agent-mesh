@@ -17,7 +17,7 @@ import (
 
 const InvalidAgentSkillConfigMessage = "invalid agent skill configuration values"
 
-func buildAgentSkillRows(ctx context.Context, agentID string, skillIDs []string, bindings []SkillConfigBinding, repo *store.SkillRepo) ([]store.AgentSkillRow, error) {
+func buildAgentSkillRows(ctx context.Context, agentID string, skillIDs []string, bindings []SkillConfigBinding, repo *store.SkillRepo, models *store.ModelConfigRepo) ([]store.AgentSkillRow, error) {
 	existingRows, err := repo.GetAgentSkillRowsForAgent(ctx, agentID)
 	if err != nil {
 		return nil, fmt.Errorf("load existing agent skill rows: %w", err)
@@ -26,14 +26,14 @@ func buildAgentSkillRows(ctx context.Context, agentID string, skillIDs []string,
 	for _, r := range existingRows {
 		existingByID[r.SkillID] = r.ConfigValues
 	}
-	return agentSkillRowsOver(ctx, agentID, existingByID, skillIDs, bindings, repo)
+	return agentSkillRowsOver(ctx, agentID, existingByID, skillIDs, bindings, repo, models)
 }
 
-func buildNewAgentSkillRows(ctx context.Context, skillIDs []string, bindings []SkillConfigBinding, repo *store.SkillRepo) ([]store.AgentSkillRow, error) {
-	return agentSkillRowsOver(ctx, "", nil, skillIDs, bindings, repo)
+func buildNewAgentSkillRows(ctx context.Context, skillIDs []string, bindings []SkillConfigBinding, repo *store.SkillRepo, models *store.ModelConfigRepo) ([]store.AgentSkillRow, error) {
+	return agentSkillRowsOver(ctx, "", nil, skillIDs, bindings, repo, models)
 }
 
-func agentSkillRowsOver(ctx context.Context, agentID string, existingByID map[string]*string, skillIDs []string, bindings []SkillConfigBinding, repo *store.SkillRepo) ([]store.AgentSkillRow, error) {
+func agentSkillRowsOver(ctx context.Context, agentID string, existingByID map[string]*string, skillIDs []string, bindings []SkillConfigBinding, repo *store.SkillRepo, models *store.ModelConfigRepo) ([]store.AgentSkillRow, error) {
 	skillIDSet := make(map[string]struct{}, len(skillIDs))
 	for _, id := range skillIDs {
 		skillIDSet[id] = struct{}{}
@@ -71,11 +71,14 @@ func agentSkillRowsOver(ctx context.Context, agentID string, existingByID map[st
 			continue
 		}
 
-		schemasByTool := parseSkillBundledToolSchemas(sk.Name, sk.BundledTools)
+		schemasByTool := parseSkillBundledTools(sk.Name, sk.BundledTools)
 		validated, validationDetails := validateAgentSkillBindingValues(sk.Name, vals, schemasByTool)
-		for k, v := range validationDetails {
-			details[k] = append(details[k], v...)
+		mergeFieldDetails(details, "", validationDetails)
+		aliasDetails, aliasErr := toolModelAliasDetails(ctx, models, vals)
+		if aliasErr != nil {
+			return nil, aliasErr
 		}
+		mergeFieldDetails(details, sk.Name+"/", aliasDetails)
 		if len(details) > 0 {
 			continue
 		}
@@ -152,19 +155,12 @@ func validateAgentSkillBindingValues(skillName string, vals map[string]map[strin
 			details[skillName+"/"+toolName] = append(details[skillName+"/"+toolName], "unknown bundled tool for this skill")
 			continue
 		}
-		schemaByKey := make(map[string]configSchemaField, len(toolSchema))
-		for _, f := range toolSchema {
-			schemaByKey[f.Key] = f
-		}
+		problems := toolFieldProblems(schemaFieldsByKey(toolSchema), toolVals, unknownBundledToolFieldMsg)
 		out := make(map[string]any, len(toolVals))
 		for key, val := range toolVals {
-			entry, ok := schemaByKey[key]
-			if !ok {
-				details[skillName+"/"+toolName+"."+key] = append(details[skillName+"/"+toolName+"."+key], "unknown configuration field for this bundled tool")
-				continue
-			}
-			if msg := validateConfigValueType(entry, val); msg != "" {
-				details[skillName+"/"+toolName+"."+key] = append(details[skillName+"/"+toolName+"."+key], msg)
+			if msg, bad := problems[key]; bad {
+				path := skillName + "/" + toolName + "." + key
+				details[path] = append(details[path], msg)
 				continue
 			}
 			out[key] = val

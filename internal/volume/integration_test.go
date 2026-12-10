@@ -128,8 +128,8 @@ func TestBothStores_CleanupExpiredCascadesSessionAssociations(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CleanupExpired: %v", err)
 		}
-		if removed != 1 {
-			t.Errorf("removed = %d, want 1", removed)
+		if len(removed) != 1 || removed[0].ID != id {
+			t.Errorf("removed = %v, want only %s", removed, id)
 		}
 
 		ids, _ := svc.ListSessionVolumes(ctx, "sess-1")

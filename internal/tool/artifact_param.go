@@ -52,8 +52,14 @@ func artifactNotFoundHint(t Tool, resolveErr error) string {
 	if !errors.Is(resolveErr, ErrArtifactNotFound) {
 		return ""
 	}
-	return ArtifactNotFoundHintOf(t)
+	if hint := ArtifactNotFoundHintOf(t); hint != "" {
+		return hint
+	}
+	return artifactNotSavedHint
 }
+
+const artifactNotSavedHint = " No file with that name is saved in this session. " +
+	"If you have not saved it yet, save it in this reply, then call the tool again."
 
 func artifactResolutionCode(resolveErr error) ResultOption {
 	if errors.Is(resolveErr, ErrArtifactNotFound) || errors.Is(resolveErr, errArtifactVersionNotFound) {

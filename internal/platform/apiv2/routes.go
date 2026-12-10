@@ -29,15 +29,16 @@ const (
 )
 
 const (
-	GateAPIKeyRead     Gate = "apiKeyRead"
-	GateAPIKeyWrite    Gate = "apiKeyWrite"
-	GateRBACWrite      Gate = "rbacWrite"
-	GateSuperAdminRead Gate = "superAdminRead"
-	GateSignedIn       Gate = "signedIn"
-	GatePublic         Gate = "public"
-	GateBudgetAssign   Gate = "budgetAssign"
-	GateBudgetDelete   Gate = "budgetDelete"
-	GateUsageRead      Gate = "usageRead"
+	GateAPIKeyRead      Gate = "apiKeyRead"
+	GateAPIKeyWrite     Gate = "apiKeyWrite"
+	GateRBACWrite       Gate = "rbacWrite"
+	GateSuperAdminRead  Gate = "superAdminRead"
+	GateSuperAdminWrite Gate = "superAdminWrite"
+	GateSignedIn        Gate = "signedIn"
+	GatePublic          Gate = "public"
+	GateBudgetAssign    Gate = "budgetAssign"
+	GateBudgetDelete    Gate = "budgetDelete"
+	GateUsageRead       Gate = "usageRead"
 
 	GateLinkAgentRotateToken Gate = "linkAgentRotateToken"
 )
@@ -48,15 +49,16 @@ type gateDoc struct {
 }
 
 var gateDocs = map[Gate]gateDoc{
-	GateAPIKeyRead:     {Text: "the universal grant `*:*:*`.", AdmitsAPIKeys: true},
-	GateAPIKeyWrite:    {Text: "the universal grant `*:*:*`, held by a person who signed in. API keys are refused."},
-	GateRBACWrite:      {Text: "the universal grant `*:*:*`. While Agent Mesh uses its built-in identity provider, the request fails with 403.", AdmitsAPIKeys: true},
-	GateSuperAdminRead: {Text: "the universal grant `*:*:*`.", AdmitsAPIKeys: true},
-	GateSignedIn:       {Text: "any signed-in caller. No scope is required.", AdmitsAPIKeys: true},
-	GatePublic:         {Text: "none. The operation needs no sign-in."},
+	GateAPIKeyRead:      {Text: "the universal grant `*:*:*`.", AdmitsAPIKeys: true},
+	GateAPIKeyWrite:     {Text: "the universal grant `*:*:*`, held by a person who signed in. API keys are refused."},
+	GateRBACWrite:       {Text: "the universal grant `*:*:*`. While Agent Mesh uses its built-in identity provider, the request fails with 403.", AdmitsAPIKeys: true},
+	GateSuperAdminRead:  {Text: "the universal grant `*:*:*`.", AdmitsAPIKeys: true},
+	GateSuperAdminWrite: {Text: "the universal grant `*:*:*`, also while Agent Mesh uses its built-in identity provider.", AdmitsAPIKeys: true},
+	GateSignedIn:        {Text: "any signed-in caller. No scope is required.", AdmitsAPIKeys: true},
+	GatePublic:          {Text: "none. The operation needs no sign-in."},
 
-	GateBudgetAssign:         {Text: "both `budget:*:assign` and `budget:*:read`. The role editor does not offer `budget:*:assign`. The built-in `sam_manager` role and the universal grant `*:*:*` hold it, and a role created through the API or `sam config` can include it.", AdmitsAPIKeys: true},
-	GateBudgetDelete:         {Text: "both `budget:*:delete` and `budget:*:assign`, because a deleted budget's users revert to the default. The role editor offers neither. The built-in `sam_manager` role and the universal grant `*:*:*` hold them, and a role created through the API or `sam config` can include them.", AdmitsAPIKeys: true},
+	GateBudgetAssign:         {Text: "both `budget:*:assign` and `budget:*:read`.", AdmitsAPIKeys: true},
+	GateBudgetDelete:         {Text: "both `budget:*:delete` and `budget:*:assign`, because a deleted budget's users revert to the default.", AdmitsAPIKeys: true},
 	GateLinkAgentRotateToken: {Text: "both `agent_builder:*:update`, because it changes the stored token, and `agent_builder:*:deploy`, because it deploys the link agent again."},
 	GateUsageRead:            {Text: "`*:*:read_usage`. A scope with a partial wildcard, such as `a*:*:read_usage`, does not grant it.", AdmitsAPIKeys: true},
 }
@@ -100,6 +102,8 @@ func guard(rt Route, core *platpkg.PlatformCore, miniIDPMode bool, next http.Han
 		return entplatform.RequireSuperAdmin(core.Logger(), rt.AuditResource, entplatform.RefuseUnderMiniIDP(miniIDPMode, next))
 	case GateSuperAdminRead:
 		return entplatform.SuperAdminReadGate(loggerOf(core), next)
+	case GateSuperAdminWrite:
+		return entplatform.SuperAdminWriteGate(loggerOf(core), next)
 	case GateBudgetAssign:
 		return entplatform.BudgetAssignGate(next)
 	case GateBudgetDelete:
@@ -150,6 +154,7 @@ func routeGroups(deps *entplatform.RouteDeps, core *platpkg.PlatformCore, logger
 		{"budgetSubjectRoutes", func() []Route { return budgetSubjectRoutes(deps) }},
 		{"budgetSubjectTopUpRoutes", func() []Route { return budgetSubjectTopUpRoutes(deps) }},
 		{"usageRoutes", func() []Route { return usageRoutes(deps, logger) }},
+		{"usageExportRoutes", func() []Route { return usageExportRoutesOf(deps, core, logger) }},
 		{"modelRoutes", func() []Route { return modelRoutes(deps, core, logger) }},
 		{"modelLookupRoutes", func() []Route { return modelLookupRoutes(deps, core, logger) }},
 		{"serviceRoutes", func() []Route { return serviceRoutes(logger) }},

@@ -8,13 +8,16 @@ import { useMemo } from "react";
 import { PageLabel } from "@/common/layout";
 import { SyncStatusTooltip as SharedSyncStatusTooltip } from "@/common/status";
 
+import { valuesWithSchemaDefaults } from "@/utils/conditionalDisplay";
+
 import type { EventRule, Gateway, GatewayApiPath, GatewayFieldSchema, GatewaySchema } from "@/types/models";
 
 import { ToolCard } from "@/features/connectors/components/ToolCard";
 
-import { EventRuleCard } from "./EventRuleCard";
+import { EventRuleCardList } from "./EventRuleCard";
 import { GatewayDisplayField } from "./GatewayDisplayField";
 import { useAgentOptions, useWorkflowOptions } from "./hooks";
+import { DEFAULT_RUN_AS_LABEL, isRunAsField, runAsBlankMeansDefault, runAsFieldIsHidden } from "./runAs";
 import { sortFieldsByOrder } from "./utils/sortFieldsByOrder";
 import { buildEndpointUrl } from "./utils/teams";
 
@@ -54,11 +57,9 @@ interface GatewayConfigurationRendererProps {
     schemaInfo: GatewaySchema;
     values: Record<string, any>;
     shouldDisplayField?: (fieldConfig: GatewayFieldSchema) => boolean;
-    onViewRule?: (rule: EventRule) => void;
-    className?: string;
 }
 
-export const GatewayConfigurationRenderer = ({ schemaInfo, values, shouldDisplayField, onViewRule, className = "" }: GatewayConfigurationRendererProps) => {
+export const GatewayConfigurationRenderer = ({ schemaInfo, values, shouldDisplayField }: GatewayConfigurationRendererProps) => {
     const agentOptions = useAgentOptions();
     const agentDisplayOptions = useMemo(() => agentOptions.map(o => ({ value: o.name, label: o.displayName })), [agentOptions]);
     const { options: workflowOptions } = useWorkflowOptions();
@@ -70,26 +71,32 @@ export const GatewayConfigurationRenderer = ({ schemaInfo, values, shouldDisplay
         return fieldConfig.options;
     };
 
+    const effectiveValues = valuesWithSchemaDefaults(values, schemaInfo.schema);
+
     return (
         <>
             {sortFieldsByOrder(schemaInfo.schema)
-                .filter(([_, fieldConfig]) => !shouldDisplayField || shouldDisplayField(fieldConfig))
+                .filter(([_, fieldConfig]) => !runAsFieldIsHidden(schemaInfo.type, fieldConfig, effectiveValues) && (!shouldDisplayField || shouldDisplayField(fieldConfig)))
                 .map(([fieldName, fieldConfig]) => {
                     if (fieldConfig.type === "event_rules") {
-                        const rules = (values[fieldName] as EventRule[]) || [];
                         return (
-                            <div key={fieldName} className={`pt-2 ${className}`}>
+                            <div key={fieldName} className="flex flex-col gap-3 pt-2">
                                 <div>{fieldConfig.label}</div>
-                                {rules.length > 0 ? (
-                                    rules.map((rule, index) => <EventRuleCard key={index} rule={rule} onView={onViewRule ? () => onViewRule(rule) : undefined} />)
-                                ) : (
-                                    <div className="bg-(--secondary-w10) py-2 text-center text-sm text-(--secondary-text-wMain)">No event rules configured</div>
-                                )}
+                                <EventRuleCardList rules={Array.isArray(values[fieldName]) ? (values[fieldName] as EventRule[]) : []} />
                             </div>
                         );
                     }
-
-                    return <GatewayDisplayField key={fieldName} label={fieldConfig.label} value={values[fieldName]} fieldType={fieldConfig.type} options={displayOptionsFor(fieldConfig)} itemKey={fieldConfig.itemKey} />;
+                    return (
+                        <GatewayDisplayField
+                            key={fieldName}
+                            label={fieldConfig.label}
+                            value={values[fieldName]}
+                            fieldType={fieldConfig.type}
+                            options={displayOptionsFor(fieldConfig)}
+                            itemKey={fieldConfig.itemKey}
+                            emptyLabel={isRunAsField(fieldConfig) && runAsBlankMeansDefault(schemaInfo.type) ? DEFAULT_RUN_AS_LABEL : undefined}
+                        />
+                    );
                 })}
         </>
     );

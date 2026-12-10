@@ -899,11 +899,11 @@ func TestSkillRepo_MarkFailed(t *testing.T) {
 	}
 
 	past := time.Now().Add(-time.Hour).UnixMilli()
-	if failed, err := repo.FailStalePending(ctx, skill.ID, past); err != nil || failed {
+	if failed, err := repo.FailStalePending(ctx, skill.ID, past, nil); err != nil || failed {
 		t.Fatalf("FailStalePending before the skill went pending = %v, %v; want it kept", failed, err)
 	}
 	future := time.Now().Add(time.Hour).UnixMilli()
-	if failed, err := repo.FailStalePending(ctx, skill.ID, future); err != nil || !failed {
+	if failed, err := repo.FailStalePending(ctx, skill.ID, future, nil); err != nil || !failed {
 		t.Fatalf("FailStalePending = %v, %v; want the pending skill failed", failed, err)
 	}
 
@@ -921,10 +921,10 @@ func TestSkillRepo_MarkFailed(t *testing.T) {
 	if err := repo.SetDiscoveryStatus(ctx, skill.Name, "ready"); err != nil {
 		t.Fatalf("SetDiscoveryStatus: %v", err)
 	}
-	if failed, err := repo.FailStalePending(ctx, skill.ID, future); err != nil || failed {
+	if failed, err := repo.FailStalePending(ctx, skill.ID, future, nil); err != nil || failed {
 		t.Fatalf("FailStalePending on a discovered skill = %v, %v; want it kept", failed, err)
 	}
-	if failed, err := repo.FailStalePending(ctx, "e0000000-0000-0000-0000-000000000000", future); err != nil || failed {
+	if failed, err := repo.FailStalePending(ctx, "e0000000-0000-0000-0000-000000000000", future, nil); err != nil || failed {
 		t.Fatalf("FailStalePending on an unknown id = %v, %v; want nothing failed", failed, err)
 	}
 }

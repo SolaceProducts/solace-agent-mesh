@@ -8,6 +8,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/dbutil"
@@ -60,6 +61,30 @@ func (r *EvalRunResultRepo) ListByRunIDs(ctx context.Context, runIDs []string) (
 	return withScores(results, scores), nil
 }
 
+type EvalTrialTrace struct {
+	RunID          string  `db:"run_id"`
+	TraceID        *string `db:"trace_id"`
+	TokenBreakdown *string `db:"token_breakdown"`
+}
+
+func (r *EvalRunResultRepo) ListTrialTraces(ctx context.Context, runIDs []string) ([]EvalTrialTrace, error) {
+	var traces []EvalTrialTrace
+	for batch := range slices.Chunk(runIDs, dbutil.InClauseCap) {
+		ph, args, err := dbutil.InClause(batch)
+		if err != nil {
+			return nil, fmt.Errorf("EvalRunResultRepo.ListTrialTraces: %w", err)
+		}
+		rows, err := dbutil.QueryRows[EvalTrialTrace](ctx, r.db,
+			`SELECT run_id, trace_id, CASE WHEN trace_id IS NULL THEN token_breakdown END AS token_breakdown
+			 FROM eval_run_results WHERE run_id IN (`+ph+`)`, args...)
+		if err != nil {
+			return nil, fmt.Errorf("EvalRunResultRepo.ListTrialTraces: %w", err)
+		}
+		traces = append(traces, rows...)
+	}
+	return traces, nil
+}
+
 func (r *EvalRunResultRepo) GetByID(ctx context.Context, id string) (*EvalRunResultWithScores, error) {
 	row, err := dbutil.QueryRow[EvalRunResult](ctx, r.db, evalRunResultSelect+` WHERE id = ?`, id)
 	if err != nil {
@@ -90,7 +115,7 @@ func (r *EvalRunResultRepo) Create(ctx context.Context, res *EvalRunResult) erro
 	return nil
 }
 
-func (r *EvalRunResultRepo) CreateWithFiles(ctx context.Context, res *EvalRunResult, writeFiles func(ctx context.Context)) error {
+func (r *EvalRunResultRepo) CreateWithFiles(ctx context.Context, res *EvalRunResult, writeFiles func(ctx context.Context), deletes EvalFileDeletes, files EvalFileDeleteEvent) error {
 	if res.ID == "" {
 		res.ID = idgen.New()
 	}
@@ -101,18 +126,17 @@ func (r *EvalRunResultRepo) CreateWithFiles(ctx context.Context, res *EvalRunRes
 		if _, err := tx.ExecContext(ctx, evalRunResultInsert, evalRunResultInsertArgs(res)...); err != nil {
 			return fmt.Errorf("EvalRunResultRepo.CreateWithFiles: %w", err)
 		}
-		if writeFiles == nil {
-			return nil
+		if writeFiles != nil {
+			writeFiles(ctx)
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE eval_run_results SET artifacts_metadata = ?, execution_data_key = ?, task_events_key = ?,
+				   input_artifact_metadata = ?, expected_artifact_metadata = ? WHERE id = ?`,
+				res.ArtifactsMetadata, res.ExecutionDataKey, res.TaskEventsKey,
+				res.InputArtifactMetadata, res.ExpectedArtifactMetadata, res.ID); err != nil {
+				return fmt.Errorf("EvalRunResultRepo.CreateWithFiles record files: %w", err)
+			}
 		}
-		writeFiles(ctx)
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE eval_run_results SET artifacts_metadata = ?, execution_data_key = ?, task_events_key = ?,
-			   input_artifact_metadata = ?, expected_artifact_metadata = ? WHERE id = ?`,
-			res.ArtifactsMetadata, res.ExecutionDataKey, res.TaskEventsKey,
-			res.InputArtifactMetadata, res.ExpectedArtifactMetadata, res.ID); err != nil {
-			return fmt.Errorf("EvalRunResultRepo.CreateWithFiles record files: %w", err)
-		}
-		return nil
+		return writeFileDeleteEvent(ctx, tx, deletes, files)
 	})
 }
 
@@ -196,17 +220,17 @@ func withScores(results []*EvalRunResult, scores []*EvalRunScore) []*EvalRunResu
 const evalRunResultColumns = `id, run_id, example_id, trial_index, input_prompt, expected_response,
 	target_agent, target_type, agent_response, resolved_model_name, execution_data_key, task_events_key,
 	artifacts_metadata, input_artifact_metadata, expected_artifact_metadata, duration_seconds, error_message, failure_kind, created_time,
-	input_tokens, output_tokens, cached_input_tokens, reasoning_tokens, total_tokens, token_breakdown`
+	input_tokens, output_tokens, cached_input_tokens, reasoning_tokens, total_tokens, token_breakdown, trace_id`
 
 const evalRunResultInsert = `INSERT INTO eval_run_results (` + evalRunResultColumns + `)
-	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 func evalRunResultInsertArgs(res *EvalRunResult) []any {
 	return []any{
 		res.ID, res.RunID, res.ExampleID, res.TrialIndex, res.InputPrompt, res.ExpectedResponse,
 		res.TargetAgent, res.TargetType, res.AgentResponse, res.ResolvedModelName, res.ExecutionDataKey, res.TaskEventsKey,
 		res.ArtifactsMetadata, res.InputArtifactMetadata, res.ExpectedArtifactMetadata, res.DurationSeconds, res.ErrorMessage, res.FailureKind, res.CreatedTime,
-		res.InputTokens, res.OutputTokens, res.CachedInputTokens, res.ReasoningTokens, res.TotalTokens, res.TokenBreakdown,
+		res.InputTokens, res.OutputTokens, res.CachedInputTokens, res.ReasoningTokens, res.TotalTokens, res.TokenBreakdown, res.TraceID,
 	}
 }
 
@@ -216,7 +240,7 @@ const evalRunResultSelect = `SELECT ` + evalRunResultColumns + `
 const evalRunResultSelectWithExample = `SELECT r.id, r.run_id, r.example_id, r.trial_index, r.input_prompt, r.expected_response,
 	r.target_agent, r.target_type, r.agent_response, r.resolved_model_name, r.execution_data_key, r.task_events_key,
 	r.artifacts_metadata, r.input_artifact_metadata, r.expected_artifact_metadata, r.duration_seconds, r.error_message, r.failure_kind, r.created_time,
-	r.input_tokens, r.output_tokens, r.cached_input_tokens, r.reasoning_tokens, r.total_tokens, r.token_breakdown
+	r.input_tokens, r.output_tokens, r.cached_input_tokens, r.reasoning_tokens, r.total_tokens, r.token_breakdown, r.trace_id
 	FROM eval_run_results r
 	JOIN eval_examples e ON r.example_id = e.id`
 

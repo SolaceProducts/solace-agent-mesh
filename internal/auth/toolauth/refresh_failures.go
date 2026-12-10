@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/SolaceProducts/solace-agent-mesh/internal/rbac"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/tool"
 )
 
@@ -109,4 +110,11 @@ func (h *AuthHandler) refreshFailureErrorLocked(failure refreshFailure, cause er
 func refreshRateLimited(err error) bool {
 	transient, ok := errors.AsType[*transientRefreshError](err)
 	return ok && transient.status == http.StatusTooManyRequests
+}
+
+func outageStaysTransient(toolCtx *tool.Context, failure error) error {
+	if toolCtx == nil || !rbac.IsLiveAgentPrincipal(toolCtx.UserID) || !errors.Is(failure, ErrAuthRequired) {
+		return failure
+	}
+	return fmt.Errorf("%w: token refresh still failing transiently", ErrTransientRefresh)
 }

@@ -435,6 +435,45 @@ describe("processTaskForVisualization", () => {
         expect(result!.endTime).toBeUndefined();
     });
 
+    test("ignores a run-based agent's final re-send of its answer, because its completion carries the same answer", () => {
+        const agent = "ResearchAgent";
+        const subTaskId = "subtask-1";
+        const delegationRequest = createEvent({
+            direction: "request",
+            timestamp: "2024-01-01T00:00:00.100Z",
+            task_id: subTaskId,
+            source_entity: "Orchestrator",
+            target_entity: agent,
+            payload_summary: { method: "message/send" },
+            full_payload: {
+                method: "message/send",
+                params: { message: { parts: [{ kind: "text", text: "Please research" }], metadata: { parentTaskId: "task-1" } }, metadata: { function_call_id: "fc-1" } },
+            },
+        });
+        const answer = "The answer is 42.";
+        const streamedStatus = createStatusUpdateEvent(answer, agent, "2024-01-01T00:00:00.360Z", subTaskId);
+        const finalResend = { ...streamedStatus, full_payload: { ...streamedStatus.full_payload, result: { ...streamedStatus.full_payload.result, final: true } } };
+        const subTask = createTask({
+            taskId: subTaskId,
+            parentTaskId: "task-1",
+            events: [
+                delegationRequest,
+                createStatusUpdateEvent("The answer ", agent, "2024-01-01T00:00:00.200Z", subTaskId),
+                createStatusUpdateEvent("is 42.", agent, "2024-01-01T00:00:00.300Z", subTaskId),
+                createSignalEvent("llm_response", { data: { content: { parts: [{ text: answer }] } } }, agent, "2024-01-01T00:00:00.350Z", subTaskId),
+                finalResend,
+                createCompletedResponseEvent(answer, agent, "2024-01-01T00:00:00.400Z", subTaskId),
+            ],
+        });
+        const parentTask = createTask({ events: [createRequestEvent("Research this topic"), createCompletedResponseEvent("Done.", "Orchestrator", "2024-01-01T00:00:01.000Z")] });
+
+        const result = processTaskForVisualization(parentTask.events, { "task-1": parentTask, [subTaskId]: subTask }, parentTask);
+
+        const subTaskSteps = result!.steps.filter(s => s.owningTaskId === subTaskId);
+        expect(subTaskSteps.filter(s => s.type === "AGENT_RESPONSE_TEXT").map(s => s.data.text)).toEqual([answer]);
+        expect(subTaskSteps.find(s => s.type === "TASK_COMPLETED")?.data.finalMessage).toBe(answer);
+    });
+
     test("resolves agent slug to friendly display name via agentNameMap", () => {
         const slug = "agent_019e9334_15a5_73bb_917e_86d2816197ac";
         const requestEvent = createRequestEvent("Hello");

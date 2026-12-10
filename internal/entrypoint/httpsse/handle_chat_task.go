@@ -171,8 +171,7 @@ func (h *chatTaskHandler) handleList(w http.ResponseWriter, r *http.Request) {
 		offset := (page - 1) * pageSize
 		tasks, total, err := h.chatRepo.ListBySessionPage(r.Context(), sessionID, pageSize, offset)
 		if err != nil {
-			h.logger.Error("list chat tasks page", "error", err)
-			writeError(w, http.StatusInternalServerError, "failed to list chat tasks")
+			writeInternalError(w, h.logger, "failed to list chat tasks", "list chat tasks page", err)
 			return
 		}
 		resp := make([]TaskResponse, 0, len(tasks))
@@ -188,8 +187,7 @@ func (h *chatTaskHandler) handleList(w http.ResponseWriter, r *http.Request) {
 
 	tasks, err := h.chatRepo.ListBySession(r.Context(), sessionID)
 	if err != nil {
-		h.logger.Error("list chat tasks", "error", err)
-		writeError(w, http.StatusInternalServerError, "failed to list chat tasks")
+		writeInternalError(w, h.logger, "failed to list chat tasks", "list chat tasks", err)
 		return
 	}
 

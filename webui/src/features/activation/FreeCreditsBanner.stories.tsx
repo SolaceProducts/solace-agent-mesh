@@ -54,7 +54,7 @@ export const RunningLow: Story = {
     play: async ({ canvasElement }) => {
         const canvas = within(canvasElement);
         await expect(await canvas.findByRole("heading", { name: "85% of free credits used" })).toBeInTheDocument();
-        await expect(canvas.getByText(/Add a model before the credits run out/)).toBeInTheDocument();
+        await expect(canvas.getByText(/Add a model before they run out/)).toBeInTheDocument();
     },
 };
 
@@ -62,7 +62,7 @@ export const NoCreditsLeft: Story = {
     parameters: { msw: { handlers: onFreeCredits(0) } },
     play: async ({ canvasElement }) => {
         const canvas = within(canvasElement);
-        await expect(await canvas.findByRole("heading", { name: "No free credits left" })).toBeInTheDocument();
+        await expect(await canvas.findByRole("heading", { name: "No free trial credits left" })).toBeInTheDocument();
         await expect(canvas.getByRole("link", { name: "Contact Solace" })).toBeInTheDocument();
         await expect(canvas.getByRole("button", { name: "Replace With My Own Model" })).toBeInTheDocument();
     },

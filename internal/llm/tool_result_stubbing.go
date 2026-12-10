@@ -14,6 +14,25 @@ import (
 
 const geminiToolResultStubBatchBytes = 24 * 1024
 
+type promptPriceTier struct {
+	modelPattern   string
+	boundaryTokens int
+}
+
+var promptPriceTiers = []promptPriceTier{
+	{modelPattern: "haiku-5-5", boundaryTokens: 100_000},
+}
+
+func PromptPriceTierTokens(model string) int {
+	normalized := strings.ReplaceAll(strings.ToLower(model), ".", "-")
+	for _, tier := range promptPriceTiers {
+		if strings.Contains(normalized, tier.modelPattern) {
+			return tier.boundaryTokens
+		}
+	}
+	return 0
+}
+
 func ToolResultStubBatchBytes(provider, model string) int {
 	if schemas.ModelProvider(provider) == schemas.Gemini || isGeminiModel(model) {
 		return geminiToolResultStubBatchBytes

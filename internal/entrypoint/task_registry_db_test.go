@@ -18,7 +18,7 @@ func twoDBRegistries(t *testing.T) (TaskRegistry, TaskRegistry) {
 	t.Helper()
 	db := store.TestDB(t)
 	repo := store.NewTaskRecordRepo(db, "gw-test")
-	return NewDBTaskRegistry(repo, silentLogger()), NewDBTaskRegistry(repo, silentLogger())
+	return NewDBTaskRegistry(repo, silentLogger(), ""), NewDBTaskRegistry(repo, silentLogger(), "")
 }
 
 func TestDBTaskRegistry_OtherInstanceSeesTheRow(t *testing.T) {
@@ -197,7 +197,7 @@ func TestDBTaskRegistry_ClaimRunReportFallsBackToTheLocalOrigin(t *testing.T) {
 
 func TestDBTaskRegistry_DatabaseDownDegradesToEmptyAnswers(t *testing.T) {
 	db := store.TestDB(t)
-	reg := NewDBTaskRegistry(store.NewTaskRecordRepo(db, "gw-test"), silentLogger()).(*dbTaskRegistry)
+	reg := NewDBTaskRegistry(store.NewTaskRecordRepo(db, "gw-test"), silentLogger(), "").(*dbTaskRegistry)
 	id, unknown := idgen.New(), idgen.New()
 	if err := reg.Register(id, "agent-a", "user-1", TaskIdentity{TraceID: "trace-1"}); err != nil {
 		t.Fatal(err)
@@ -391,5 +391,30 @@ func TestDBTaskRegistry_MetadataOnlyTasksAreNotRestamped(t *testing.T) {
 	}
 	if other.Metadata(id) == nil {
 		t.Error("metadata of a task whose row still exists must be kept")
+	}
+}
+
+func TestDBTaskRegistry_DropMissingReportsOnlyIdsThatLeftTheLocalMap(t *testing.T) {
+	submitting, other := twoDBRegistries(t)
+	reg := submitting.(*dbTaskRegistry)
+	var dropped []string
+	reg.onDropped = func(ids []string) { dropped = append(dropped, ids...) }
+	reRegistered, plain := idgen.New(), idgen.New()
+	for _, id := range []string{reRegistered, plain} {
+		if err := submitting.Register(id, "agent-a", "user-1", TaskIdentity{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snapshot := reg.localSnapshot()
+	other.Remove(reRegistered)
+	other.Remove(plain)
+	if err := submitting.Register(reRegistered, "agent-a", "user-1", TaskIdentity{}); err != nil {
+		t.Fatal(err)
+	}
+
+	reg.dropMissing([]string{reRegistered, plain}, map[string]struct{}{}, snapshot)
+
+	if len(dropped) != 1 || dropped[0] != plain {
+		t.Fatalf("onDropped got %v, want only the plain id %s", dropped, plain)
 	}
 }

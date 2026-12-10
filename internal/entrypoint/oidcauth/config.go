@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/chatclient"
+
 	"github.com/SolaceProducts/solace-agent-mesh/internal/rbac"
 )
 
@@ -33,6 +35,8 @@ type Config struct {
 	AuthorizationService AuthorizationServiceConfig
 
 	SAMAccessToken SAMAccessTokenConfig
+
+	ChatClients *chatclient.Registry
 
 	SyntheticAuth *SyntheticAuthConfig
 }
@@ -133,10 +137,12 @@ func nonNegativeInt(v any) (int, bool) {
 	return n, n >= 0
 }
 
+const enterpriseAuthErrFmt = "enterprise auth: %w"
+
 func ParseConfig(m map[string]any, catalog map[string]*OIDCConfig) (*Config, error) {
 	satCfg, err := ParseSAMAccessTokenConfig(m)
 	if err != nil {
-		return nil, fmt.Errorf("enterprise auth: %w", err)
+		return nil, fmt.Errorf(enterpriseAuthErrFmt, err)
 	}
 	cfg := &Config{
 		SAMAccessToken:       satCfg,
@@ -153,6 +159,11 @@ func ParseConfig(m map[string]any, catalog map[string]*OIDCConfig) (*Config, err
 	cfg.FrontendRedirectURL = getString(m, "frontend_redirect_url")
 	cfg.FrontendServerURL = getString(m, "frontend_server_url")
 	cfg.SessionSecretKey = getString(m, "session_secret_key")
+	chatClients, err := chatclient.Parse(m[chatclient.ConfigKey])
+	if err != nil {
+		return nil, fmt.Errorf(enterpriseAuthErrFmt, err)
+	}
+	cfg.ChatClients = chatClients
 
 	if cfg.SessionSecretKey == "" {
 		cfg.SessionSecretKey = os.Getenv("SESSION_SECRET_KEY")
@@ -199,8 +210,10 @@ func ParseConfig(m map[string]any, catalog map[string]*OIDCConfig) (*Config, err
 		)
 	}
 
-	if cfg.SessionSecretKey == "" && cfg.OIDC.Issuer != "" {
-		return nil, fmt.Errorf("enterprise auth: session_secret_key (or SESSION_SECRET_KEY env var) must be configured when OIDC is enabled")
+	if cfg.OIDC.Issuer != "" {
+		if err = validateSessionSecretKey(cfg.SessionSecretKey); err != nil {
+			return nil, fmt.Errorf(enterpriseAuthErrFmt, err)
+		}
 	}
 
 	if authzRaw, ok := m["authorization_service"].(map[string]any); ok {
@@ -224,6 +237,23 @@ func ParseConfig(m map[string]any, catalog map[string]*OIDCConfig) (*Config, err
 	cfg.SyntheticAuth = syntheticCfg
 
 	return cfg, nil
+}
+
+var publishedSampleSessionSecretKeys = []string{
+	"please_change_me_in_production",
+	"dev-secret-key-change-me",
+	"dev-secret-key",
+	"your-session-secret",
+}
+
+func validateSessionSecretKey(s string) error {
+	switch {
+	case s == "":
+		return fmt.Errorf("session_secret_key (or SESSION_SECRET_KEY env var) must be configured when OIDC is enabled")
+	case slices.Contains(publishedSampleSessionSecretKeys, s):
+		return fmt.Errorf("session_secret_key is a published sample value; set SESSION_SECRET_KEY to a random secret")
+	}
+	return nil
 }
 
 func ParseAuthorizationServiceConfig(m map[string]any, cfg *AuthorizationServiceConfig) {

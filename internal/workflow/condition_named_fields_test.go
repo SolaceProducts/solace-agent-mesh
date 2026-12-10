@@ -11,6 +11,7 @@ import (
 )
 
 func TestEvaluateCondition_NamedNodeErrorListsItsFields(t *testing.T) {
+	t.Parallel()
 	outputs := map[string]map[string]any{
 		"fetch": {"output": map[string]any{"filename": "a.json", "version": 1}},
 	}
@@ -25,6 +26,7 @@ func TestEvaluateCondition_NamedNodeErrorListsItsFields(t *testing.T) {
 }
 
 func TestEvaluateCondition_UnnamedNodeErrorWithholdsItsFields(t *testing.T) {
+	t.Parallel()
 	outputs := map[string]map[string]any{
 		"classify": {"output": map[string]any{
 			"alice@example.com": 1,

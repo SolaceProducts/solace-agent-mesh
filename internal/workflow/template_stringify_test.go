@@ -20,6 +20,7 @@ func decodedOutputs(t *testing.T, raw string) map[string]map[string]any {
 }
 
 func TestInterpolatedNumbersAreNotScientificNotation(t *testing.T) {
+	t.Parallel()
 	outputs := decodedOutputs(t, `{
 		"total": 1000000,
 		"big": 12345678901234,
@@ -54,6 +55,7 @@ func TestInterpolatedNumbersAreNotScientificNotation(t *testing.T) {
 }
 
 func TestInterpolatedContainersAreJSON(t *testing.T) {
+	t.Parallel()
 	outputs := decodedOutputs(t, `{"arr": [1, 2, 3], "obj": {"a": 1}, "strs": ["x", "y"]}`)
 
 	cases := []struct{ name, in, want string }{
@@ -71,6 +73,7 @@ func TestInterpolatedContainersAreJSON(t *testing.T) {
 }
 
 func TestInterpolatedContainersAreNotHTMLEscaped(t *testing.T) {
+	t.Parallel()
 	outputs := decodedOutputs(t, `{
 		"filters": {"q": "shoes & socks"},
 		"tags": ["a&b", "<x>"],
@@ -92,6 +95,7 @@ func TestInterpolatedContainersAreNotHTMLEscaped(t *testing.T) {
 }
 
 func TestConcatUsesTheSameStringification(t *testing.T) {
+	t.Parallel()
 	outputs := decodedOutputs(t, `{"total": 1000000, "arr": [1,2]}`)
 
 	got, err := resolveConcat([]any{"n=", "{{n.output.total}}", ";a=", "{{n.output.arr}}"}, outputs, nil, nodeInputMode)
@@ -105,6 +109,7 @@ func TestConcatUsesTheSameStringification(t *testing.T) {
 }
 
 func TestWholeStringAndEmbeddedAgreeOnValue(t *testing.T) {
+	t.Parallel()
 	outputs := decodedOutputs(t, `{"total": 1000000}`)
 
 	whole, err := ResolveValue("{{n.output.total}}", outputs)

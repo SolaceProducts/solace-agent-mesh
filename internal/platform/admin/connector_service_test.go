@@ -171,7 +171,7 @@ func TestEnrichMCPManifestIfNeeded_EndToEnd(t *testing.T) {
 		"connection_type": "streamable-http",
 	}
 
-	out, ok, warnings := cs.enrichMCPManifestIfNeeded(context.Background(), "mcp", values)
+	out, ok, warnings := cs.enrichMCPManifestIfNeeded(context.Background(), "mcp", "remote", values)
 	if !ok {
 		t.Fatal("enrichMCPManifestIfNeeded returned ok=false, want true (discovery should have succeeded)")
 	}
@@ -247,7 +247,7 @@ func TestEnrichMCPManifestIfNeeded_SendsCustomHeaders(t *testing.T) {
 		"custom_headers":  map[string]any{"DD-API-KEY": "secret-key"},
 	}
 
-	_, _, _ = cs.enrichMCPManifestIfNeeded(context.Background(), "mcp", values)
+	_, _, _ = cs.enrichMCPManifestIfNeeded(context.Background(), "mcp", "remote", values)
 
 	mu.Lock()
 	defer mu.Unlock()

@@ -49,6 +49,10 @@ const (
 	EvidenceSystemUserID = "6f919ea1-0bcc-45d7-825a-f6fdbb388c1e"
 
 	ProvisionedViaSystem = "system"
+
+	ProvisionedViaJIT = "jit"
+
+	ProvisionedViaSCIM = "scim"
 )
 
 const (
@@ -72,6 +76,16 @@ func SystemUserName(sub string) string {
 
 func IsSystemPrincipal(userID string) bool {
 	return strings.HasPrefix(userID, SystemSubPrefix)
+}
+
+const LiveAgentSubPrefix = SystemSubPrefix + "live-agent-"
+
+func LiveAgentPrincipal(liveAgentID string) string { return LiveAgentSubPrefix + liveAgentID }
+
+func IsLiveAgentPrincipal(s string) bool { return strings.HasPrefix(s, LiveAgentSubPrefix) }
+
+func ClaimsLiveAgentNamespace(s string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(s)), LiveAgentSubPrefix)
 }
 
 type ReservedSystemUser struct {

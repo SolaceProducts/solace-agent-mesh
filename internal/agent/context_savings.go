@@ -33,11 +33,36 @@ func (a *Agent) agentTurnSpend(ctx context.Context, state *TaskExecutionState, p
 }
 
 func withheldBytesOf(messages []llm.ChatMessage) int64 {
+	fetchedAgain := callsWithAnUnreplacedResult(messages)
+	calls := toolCallsByID{}
 	var total int64
-	for i := range messages {
-		total += messages[i].WithheldBytes
+	for _, m := range messages {
+		calls.note(m)
+		if isReplacedToolResult(m) && fetchedAgain[calls[m.ToolCallID]] {
+			continue
+		}
+		total += m.WithheldBytes
 	}
 	return total
+}
+
+func callsWithAnUnreplacedResult(messages []llm.ChatMessage) map[toolCallIdentity]bool {
+	calls := toolCallsByID{}
+	unreplaced := map[toolCallIdentity]bool{}
+	for _, m := range messages {
+		calls.note(m)
+		if m.Role != "tool" || isReplacedToolResult(m) {
+			continue
+		}
+		if call, known := calls[m.ToolCallID]; known {
+			unreplaced[call] = true
+		}
+	}
+	return unreplaced
+}
+
+func isReplacedToolResult(m llm.ChatMessage) bool {
+	return m.Role == "tool" && isToolResultNote(m.Content)
 }
 
 func promptTextBytes(messages []llm.ChatMessage) int64 {
@@ -101,4 +126,49 @@ func uploadWithheldBytes(mimeType string, sizeBytes int64, summary string) int64
 		return 0
 	}
 	return tool.WithheldNet(sizeBytes, int64(len(summary)))
+}
+
+type toolCallIdentity struct {
+	name      string
+	arguments string
+}
+
+type toolCallsByID map[string]toolCallIdentity
+
+func (c toolCallsByID) note(m llm.ChatMessage) {
+	for _, tc := range m.ToolCalls {
+		c[tc.ID] = toolCallIdentity{name: tc.Name, arguments: canonicalArgs(tc.Arguments)}
+	}
+}
+
+func stubbedResultWithheldBytes(toolName string, result llm.ChatMessage, note string) int64 {
+	if toolName == loadArtifactToolName {
+		return 0
+	}
+	return tool.WithheldNet(result.WithheldBytes+int64(len(result.Content)), int64(len(note)))
+}
+
+func keepLargestBookingPerRepeatedCall(messages []llm.ChatMessage) {
+	calls := toolCallsByID{}
+	keptIndexByCall := map[toolCallIdentity]int{}
+	for i, m := range messages {
+		calls.note(m)
+		if !isReplacedToolResult(m) {
+			continue
+		}
+		call, known := calls[m.ToolCallID]
+		if !known {
+			continue
+		}
+		keptIndex, repeated := keptIndexByCall[call]
+		switch {
+		case !repeated:
+			keptIndexByCall[call] = i
+		case m.WithheldBytes > messages[keptIndex].WithheldBytes:
+			messages[keptIndex].WithheldBytes = 0
+			keptIndexByCall[call] = i
+		default:
+			messages[i].WithheldBytes = 0
+		}
+	}
 }

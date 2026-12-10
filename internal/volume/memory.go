@@ -48,8 +48,8 @@ func (m *MemoryStore) Create(_ context.Context, opts CreateOptions) (string, err
 		return "", fmt.Errorf("%w: external_path and copy_from_path are mutually exclusive", ErrInvalidOptions)
 	}
 	if linked && !filepath.IsAbs(opts.ExternalPath) {
-		return "", fmt.Errorf("%w: external_path must be absolute, got %q",
-			ErrInvalidOptions, opts.ExternalPath)
+		return "", &hostPathError{err: fmt.Errorf("%w: external_path must be absolute, got %q",
+			ErrInvalidOptions, opts.ExternalPath)}
 	}
 	if opts.CopyFromPath != "" {
 		return "", fmt.Errorf("%w: copy_from_path is not supported by MemoryStore (use FilesystemStore for copy semantics)", ErrInvalidOptions)
@@ -250,6 +250,10 @@ func (m *MemoryStore) RecordAccess(_ context.Context, id string) error {
 		return ErrNotFound
 	}
 	v.LastAccess = time.Now()
+	if v.TTL != nil && v.ExpiresAt != nil && !v.IsExpired() {
+		exp := v.LastAccess.Add(*v.TTL)
+		v.ExpiresAt = &exp
+	}
 	return nil
 }
 
@@ -267,13 +271,13 @@ func (m *MemoryStore) Resolve(_ context.Context, id string) (string, error) {
 	return v.Path, nil
 }
 
-func (m *MemoryStore) CleanupExpired(_ context.Context) (int, error) {
+func (m *MemoryStore) CleanupExpired(_ context.Context) ([]*Volume, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	var removed int
+	var removed []*Volume
 	for id, v := range m.volumes {
-		if v.IsExpired() {
+		if v.IsExpired() && liveWriteLockError(v) == nil {
 			delete(m.volumes, id)
 			for sid, vols := range m.sessionVolumes {
 				delete(vols, id)
@@ -281,7 +285,7 @@ func (m *MemoryStore) CleanupExpired(_ context.Context) (int, error) {
 					delete(m.sessionVolumes, sid)
 				}
 			}
-			removed++
+			removed = append(removed, v)
 		}
 	}
 	return removed, nil
@@ -360,6 +364,8 @@ func generateID() string {
 }
 
 var validIDPattern = regexp.MustCompile(`^vol-[a-zA-Z0-9_-]{1,64}$`)
+
+func ValidID(id string) bool { return validIDPattern.MatchString(id) }
 
 func validateCallerChosenIDHasPlainStorage(opts CreateOptions) error {
 	if opts.ID != "" && (opts.ExternalPath != "" || opts.CopyFromPath != "") {

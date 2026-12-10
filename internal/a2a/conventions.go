@@ -58,6 +58,20 @@ func AgentTypeFromCard(card AgentCard) string {
 	return "standard"
 }
 
+const AgentTypeParamLiveAgentID = "live_agent_id"
+
+func LiveAgentFromCard(card AgentCard) (liveAgentID string, ok bool) {
+	for _, ext := range card.Capabilities.Extensions {
+		if ext.URI != ExtensionURIAgentType {
+			continue
+		}
+		if id, isString := ext.Params[AgentTypeParamLiveAgentID].(string); isString && id != "" {
+			return id, true
+		}
+	}
+	return "", false
+}
+
 const ExtensionURIPriority = "https://solace.com/a2a/extensions/sam/priority"
 
 func PriorityFromCard(card AgentCard) int {

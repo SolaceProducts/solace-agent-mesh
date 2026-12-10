@@ -55,7 +55,7 @@ describe("deserializeChatMessages", () => {
             expect(result[0].userInputRequest?.responded).toBeFalsy();
         });
 
-        it("with two stacked requests, marks the earlier one responded and leaves the trailing one live", () => {
+        it("keeps two open questions of the same task both live, because one task can wait on several questions", () => {
             const result = deserializeChatMessages(
                 makeTask([
                     { id: "m-form1", type: "agent", parts: [], userInputRequest: { requestId: "r1", responded: false } },
@@ -63,8 +63,46 @@ describe("deserializeChatMessages", () => {
                 ]),
                 "session-1"
             );
-            expect(result[0].userInputRequest?.responded).toBe(true);
+            expect(result[0].userInputRequest?.responded).toBe(false);
             expect(result[1].userInputRequest?.responded).toBe(false);
+        });
+
+        it("keeps an open question live when a later question of the same task was answered first, because the agent still waits on it", () => {
+            const result = deserializeChatMessages(
+                makeTask([
+                    { id: "m-form1", type: "agent", parts: [], userInputRequest: { requestId: "r1", responded: false } },
+                    { id: "m-form2", type: "agent", parts: [], userInputRequest: { requestId: "r2", responded: true } },
+                ]),
+                "session-1"
+            );
+            expect(result[0].userInputRequest?.responded).toBe(false);
+            expect(result[1].userInputRequest?.responded).toBe(true);
+        });
+
+        it("marks an open question answered when a later message that is not a question follows it", () => {
+            const result = deserializeChatMessages(
+                makeTask([
+                    { id: "m-form1", type: "agent", parts: [], userInputRequest: { requestId: "r1", responded: false } },
+                    { id: "m-form2", type: "agent", parts: [], userInputRequest: { requestId: "r2", responded: true } },
+                    { id: "m-after", type: "agent", parts: [{ kind: "text", text: "carried on" }] },
+                ]),
+                "session-1"
+            );
+            expect(result[0].userInputRequest?.responded).toBe(true);
+        });
+
+        it("keeps an expired or cancelled question as it was saved instead of showing it answered", () => {
+            const result = deserializeChatMessages(
+                makeTask([
+                    { id: "m-expired", type: "agent", parts: [], userInputRequest: { requestId: "r1", timedOut: true } },
+                    { id: "m-cancelled", type: "agent", parts: [], userInputRequest: { requestId: "r2", cancelled: true } },
+                    { id: "m-after", type: "agent", parts: [{ kind: "text", text: "carried on" }] },
+                ]),
+                "session-1"
+            );
+            expect(result[0].userInputRequest?.responded).toBeFalsy();
+            expect(result[0].userInputRequest?.timedOut).toBe(true);
+            expect(result[1].userInputRequest?.responded).toBeFalsy();
         });
     });
 

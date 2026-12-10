@@ -15,7 +15,8 @@ import (
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc"
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
-	"google.golang.org/grpc/credentials"
+
+	"github.com/SolaceProducts/solace-agent-mesh/internal/logging"
 )
 
 const LogExportInterval = 1 * time.Second
@@ -48,12 +49,20 @@ func createOTLPHTTPLog(ctx context.Context, cfg ExporterConfig, logger *slog.Log
 		opts = append(opts, otlploghttp.WithCompression(comp))
 	}
 
+	tlsCfg, err := httpTLSConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if tlsCfg != nil {
+		opts = append(opts, otlploghttp.WithTLSClientConfig(tlsCfg))
+	}
+
 	exp, err := otlploghttp.New(ctx, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("create OTLP HTTP log exporter: %w", err)
 	}
 	logger.Info("created OTLP HTTP log exporter",
-		"endpoint", endpoint,
+		"endpoint", logging.RedactURL(endpoint),
 		"compression", cfg.Compression,
 	)
 	return exp, nil
@@ -67,15 +76,11 @@ func createOTLPGRPCLog(ctx context.Context, cfg ExporterConfig, logger *slog.Log
 	if len(cfg.Headers) > 0 {
 		opts = append(opts, otlploggrpc.WithHeaders(cfg.Headers))
 	}
-	if cfg.Insecure {
-		opts = append(opts, otlploggrpc.WithInsecure())
-	} else if cfg.CertificateFile != "" {
-		creds, err := credentials.NewClientTLSFromFile(cfg.CertificateFile, "")
-		if err != nil {
-			return nil, fmt.Errorf("load certificate %q: %w", cfg.CertificateFile, err)
-		}
-		opts = append(opts, otlploggrpc.WithTLSCredentials(creds))
+	creds, err := grpcTransportCredentials(cfg)
+	if err != nil {
+		return nil, err
 	}
+	opts = append(opts, otlploggrpc.WithTLSCredentials(creds))
 	if comp := mapGRPCCompression(cfg.Compression, logger); comp != "" {
 		opts = append(opts, otlploggrpc.WithCompressor(comp))
 	}
@@ -85,9 +90,9 @@ func createOTLPGRPCLog(ctx context.Context, cfg ExporterConfig, logger *slog.Log
 		return nil, fmt.Errorf("create OTLP gRPC log exporter: %w", err)
 	}
 	logger.Info("created OTLP gRPC log exporter",
-		"endpoint", cfg.Endpoint,
+		"endpoint", logging.RedactURL(cfg.Endpoint),
 		"compression", cfg.Compression,
-		"insecure", cfg.Insecure,
+		"tls", grpcUsesTLS(cfg.Endpoint, cfg.Insecure),
 	)
 	return exp, nil
 }

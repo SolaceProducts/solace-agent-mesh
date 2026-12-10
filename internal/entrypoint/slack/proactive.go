@@ -139,6 +139,7 @@ func (a *SlackGatewayAdapter) deliverToPlace(d a2a.NotifyDeliver) {
 		return
 	}
 	d.Artifacts = nil
+	d.Message = slackEscaper.Replace(d.Message)
 	a.deliverProactiveNotice(d, addr)
 }
 

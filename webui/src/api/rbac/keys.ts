@@ -34,8 +34,15 @@ export const rbacKeys = {
         lists: () => [...rbacKeys.claimMappings.all(), "list"] as const,
         list: (params?: Partial<ListClaimMappingsParams>) => [...rbacKeys.claimMappings.lists(), params ?? {}] as const,
     },
+    scopeCatalog: {
+        all: () => [...rbacKeys.all, "scopeCatalog"] as const,
+    },
     systemUsers: {
         all: () => [...rbacKeys.all, "serviceAccounts"] as const,
         list: () => [...rbacKeys.systemUsers.all(), "list"] as const,
+        detail: (id: string) => [...rbacKeys.systemUsers.all(), "detail", id] as const,
+        dependents: (id: string) => [...rbacKeys.systemUsers.all(), "dependents", id] as const,
+        runAsAccounts: () => [...rbacKeys.systemUsers.all(), "runAsAccounts"] as const,
+        experimentRunAsAccounts: () => [...rbacKeys.systemUsers.all(), "experimentRunAsAccounts"] as const,
     },
 } as const;

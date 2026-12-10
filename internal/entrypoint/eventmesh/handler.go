@@ -20,6 +20,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
 	gwauth "github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/auth"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/idgen"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/observability/tracing"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/rbac"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/sacexpr"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/taxonomy"
@@ -172,6 +173,8 @@ func (a *EventMeshAdapter) transformMessage(ctx context.Context, handler *EventH
 		UserID:         userID,
 		Structured:     structuredRequest != nil,
 		Deferred:       ackPolicy.Mode == "on_completion",
+		TraceParent:    msg.UserProperties[tracing.PropTraceParent],
+		TraceState:     msg.UserProperties[tracing.PropTraceState],
 	}, taskID, ackPolicy)
 }
 

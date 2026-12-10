@@ -22,6 +22,7 @@ import (
 
 const (
 	pythonSecretsTTL        = 30 * 24 * time.Hour
+	DefaultSecretTTL        = pythonSecretsTTL
 	errGetCredentialSession = "get credential session: %w"
 )
 

@@ -57,6 +57,12 @@ func (a *Agent) handleForwardedControl(ctx context.Context, msg *broker.Message)
 	if err := json.Unmarshal(msg.Payload, &req); err != nil {
 		return
 	}
+	if req.Method == "tasks/cancel" {
+		if taskID, ok := cancelTaskID(req); ok {
+			a.cancelHere(taskID)
+		}
+		return
+	}
 	a2aMsg, err := extractA2AMessage(req.Params)
 	if err != nil {
 		return
@@ -120,4 +126,13 @@ func (a *Agent) applyForwardedLogin(ctx context.Context, resp *a2a.AuthResponseD
 	state.mu.Unlock()
 	a.logger.Info("running a login-gated call signed in on another AWE", "taskID", state.TaskID, "toolCallID", claimed.ToolCallID)
 	a.completeLoginCall(ctx, state, &claimed, resp, userProps, nil, &authMuUnlocked)
+}
+
+func cancelTaskID(req a2a.Request) (string, bool) {
+	params, ok := req.Params.(map[string]any)
+	if !ok {
+		return "", false
+	}
+	taskID, _ := params["id"].(string)
+	return taskID, taskID != ""
 }

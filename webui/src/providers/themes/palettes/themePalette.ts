@@ -192,6 +192,14 @@ export type ThemePalette = {
         buttonTextHover: string;
     };
 
+    chip: {
+        bg: string;
+        bgHover: string;
+        bgPressed: string;
+        text: string;
+        actionText: string;
+    };
+
     lightSurface: {
         bg: string;
         bgActive: string;

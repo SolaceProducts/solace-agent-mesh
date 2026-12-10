@@ -944,9 +944,9 @@ func TestExtractEntraTenantID(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.url, func(t *testing.T) {
-			got, ok := extractEntraTenantID(tt.url)
+			got, ok := EntraTenantID(tt.url)
 			if ok != tt.wantOK || got != tt.wantTenant {
-				t.Errorf("extractEntraTenantID(%q) = (%q, %v), want (%q, %v)", tt.url, got, ok, tt.wantTenant, tt.wantOK)
+				t.Errorf("EntraTenantID(%q) = (%q, %v), want (%q, %v)", tt.url, got, ok, tt.wantTenant, tt.wantOK)
 			}
 		})
 	}

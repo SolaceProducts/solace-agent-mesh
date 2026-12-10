@@ -186,6 +186,10 @@ func (r *windowRig) rowState(t *testing.T, id string) string {
 	return row.State
 }
 
+func (r *windowRig) waitSupersededCounted() bool {
+	return waitFor(10*time.Second, func() bool { return r.metrics.total(metricWhatsAppParkedSuperseded) == 1 })
+}
+
 func (r *windowRig) sawLog(msg string) bool {
 	for _, rec := range r.logs.all() {
 		if rec.Message == msg {
@@ -294,7 +298,7 @@ func TestAdapter_SupersededParkIsCountedNotSilentlyDropped(t *testing.T) {
 	if got := rig.rowState(t, first.ID); got != store.WhatsAppOutboundSuperseded {
 		t.Errorf("displaced park = %q, want superseded — 'failed' has to keep meaning genuine non-delivery", got)
 	}
-	if rig.metrics.total(metricWhatsAppParkedSuperseded) != 1 {
+	if !rig.waitSupersededCounted() {
 		t.Errorf("superseded counter = %d, want 1", rig.metrics.total(metricWhatsAppParkedSuperseded))
 	}
 	newest := rig.waitParked(t, phone)
@@ -627,7 +631,7 @@ func TestAdapter_PeriodicTickerRetiresAParkNobodyCameBackFor(t *testing.T) {
 	if got := rig.rowState(t, parked.ID); got != store.WhatsAppOutboundSuperseded {
 		t.Errorf("swept park = %q, want superseded — nothing else was ever going to retire it", got)
 	}
-	if rig.metrics.total(metricWhatsAppParkedSuperseded) != 1 {
+	if !rig.waitSupersededCounted() {
 		t.Errorf("superseded counter = %d, want 1", rig.metrics.total(metricWhatsAppParkedSuperseded))
 	}
 }

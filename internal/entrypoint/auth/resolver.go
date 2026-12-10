@@ -51,6 +51,7 @@ type TokenClaims struct {
 	Roles          []string
 	Scopes         []string
 	PlatformUserID string
+	AuthMethod     string
 }
 
 type TokenVerifier interface {

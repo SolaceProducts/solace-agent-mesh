@@ -22,7 +22,6 @@ const (
 	timeoutSweepInterval = 15 * time.Second
 	timeoutSweepBatch    = 256
 	claimMaxAttempts     = 4
-	replyMaxRedelivery   = 3
 )
 
 func (n *NotifyCore) startHILRouter(loopCtx context.Context) error {
@@ -44,7 +43,7 @@ func (n *NotifyCore) startHILRouter(loopCtx context.Context) error {
 func (n *NotifyCore) replyQueueOptions() broker.QueueOptions {
 	opts := broker.QueueOptions{Named: true, Exclusive: false}
 	if n.approverSetsEnabled() {
-		opts.MaxRedelivery = replyMaxRedelivery
+		opts.MaxRedelivery = broker.DefaultMaxRedelivery
 	}
 	return opts
 }
@@ -157,6 +156,9 @@ func (n *NotifyCore) handleReply(ctx context.Context, msg *broker.Message) {
 }
 
 func (n *NotifyCore) dispatchReply(ctx context.Context, msg *broker.Message, resp a2a.UserInputResponseData, pr *store.PendingRequest) {
+	if pr == nil || pr.Approvers == nil {
+		resp.Reason = ""
+	}
 	switch {
 	case resp.Status == a2a.HILStatusDelivered:
 		if !n.recordCard(ctx, msg, resp, pr) {
@@ -167,6 +169,9 @@ func (n *NotifyCore) dispatchReply(ctx context.Context, msg *broker.Message, res
 		return
 	case resp.Status == a2a.HILStatusWithdrawn && pr != nil && pr.Approvers != nil:
 		n.withdraw(ctx, msg, resp.RequestID, pr)
+		return
+	case resp.Status != a2a.HILStatusWithdrawn && msg.UserProperties[a2a.PropReplyTo] != "":
+		n.closeAnsweredElsewhere(ctx, msg, resp, pr)
 		return
 	case pr == nil && msg.UserProperties[a2a.PropNotifyCard] != "":
 		n.logger.Info("notify: HIL answer for a request no longer on record; telling the answerer", "requestID", resp.RequestID)
@@ -326,7 +331,7 @@ func (n *NotifyCore) sweepTimeouts(ctx context.Context) {
 			var rec approverRecord
 			if json.Unmarshal([]byte(*pr.Approvers), &rec) == nil {
 				n.auditApproval(ctx, auth.HILApprovalEvent{RequestID: pr.RequestID, Outcome: auth.HILApprovalTimedOut}, rec)
-				n.announceResolution(ctx, pr.RequestID, rec, nil, a2a.NotifyOutcomeExpired, "")
+				n.announceResolution(ctx, pr.RequestID, rec, nil, a2a.NotifyOutcomeExpired, "", "")
 			}
 		}
 	}

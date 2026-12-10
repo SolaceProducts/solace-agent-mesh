@@ -43,7 +43,6 @@ func mediaFixture(t *testing.T, name string) []byte {
 
 func withDecisionMediaInput(t *testing.T) func(string, *stubServices) {
 	t.Helper()
-	t.Setenv(features.EnvVarName(features.KeyDecisionMediaInput), "")
 	return func(_ string, svc *stubServices) {
 		svc.features.Register(features.Definition{Key: features.KeyDecisionMediaInput, Default: true})
 	}
@@ -64,6 +63,7 @@ func (f *fakeJev) geminiMediaBlocks(t *testing.T) []map[string]any {
 }
 
 func TestDecisionNodeSendsEveryMediaKindToGemini(t *testing.T) {
+	t.Parallel()
 	heic := mediaFixture(t, "image.heic")
 	files := map[string][]byte{
 		"photo.heic":  heic,
@@ -114,6 +114,7 @@ func TestDecisionNodeSendsEveryMediaKindToGemini(t *testing.T) {
 }
 
 func TestDecisionNodeImageOnlyOutputKeepsItsShape(t *testing.T) {
+	t.Parallel()
 	photo := pngImage(t, 4, 4)
 	jev := &fakeJev{respond: geminiDepartmentAnswer("billing", 0.9)}
 	run := newDecisionRun(t, geminiMediaWorkflow("    images: [photo.png]\n", ""), jev, true,
@@ -134,6 +135,7 @@ func TestDecisionNodeImageOnlyOutputKeepsItsShape(t *testing.T) {
 }
 
 func TestDecisionMediaNeedsItsFeatureFlag(t *testing.T) {
+	t.Parallel()
 	for key, extra := range map[string]string{
 		"audio":            "    audio: [call.wav]\n",
 		"documents":        "    documents: [a.pdf]\n",
@@ -176,6 +178,7 @@ func TestDecisionMediaNeedsItsFeatureFlag(t *testing.T) {
 }
 
 func TestCheckDecisionMediaSupported(t *testing.T) {
+	t.Parallel()
 	openAI := "decision:\n  provider: openai\n  api_key: test-key\n  model: gpt-6-luna\n"
 	alias := "decision:\n  provider: openai\n  model_alias: decider\n"
 	cases := map[string]struct {
@@ -214,6 +217,7 @@ func TestCheckDecisionMediaSupported(t *testing.T) {
 }
 
 func TestDecisionNodeFailsOnTheWrongKindOfMedia(t *testing.T) {
+	t.Parallel()
 	jev := &fakeJev{respond: geminiDepartmentAnswer("billing", 0.9)}
 	run := newDecisionRun(t, geminiMediaWorkflow("    video: [song.mp3]\n", ""), jev, true,
 		withArtifacts(t, map[string][]byte{"song.mp3": mediaFixture(t, "tone.mp3")}), withDecisionMediaInput(t))
@@ -226,6 +230,7 @@ func TestDecisionNodeFailsOnTheWrongKindOfMedia(t *testing.T) {
 }
 
 func TestDecisionNodeEscalatesOverTheMediaCaps(t *testing.T) {
+	t.Parallel()
 	wav := mediaFixture(t, "tone.wav")
 	cases := map[string]struct {
 		node, decisionExtra string
@@ -249,6 +254,7 @@ func TestDecisionNodeEscalatesOverTheMediaCaps(t *testing.T) {
 }
 
 func TestDecisionNodeImageTypesFollowTheFlag(t *testing.T) {
+	t.Parallel()
 	var wide bytes.Buffer
 	if err := bmp.Encode(&wide, image.NewRGBA(image.Rect(0, 0, visionimage.MaxDim+500, 4))); err != nil {
 		t.Fatal(err)
@@ -314,6 +320,7 @@ func TestDecisionNodeImageTypesFollowTheFlag(t *testing.T) {
 }
 
 func TestParseDecisionMediaKeys(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		node, decisionExtra, wantErr string
 	}{
@@ -346,6 +353,7 @@ func TestParseDecisionMediaKeys(t *testing.T) {
 }
 
 func TestOperatorBlockTunesTheMediaCaps(t *testing.T) {
+	t.Parallel()
 	cfg, err := parseYAMLWorkflow(t, geminiMediaWorkflow("", "  max_media: 3\n"))
 	if err != nil {
 		t.Fatalf("parse: %v", err)
@@ -360,6 +368,7 @@ func TestOperatorBlockTunesTheMediaCaps(t *testing.T) {
 }
 
 func TestDecisionNodeEscalatesWhenMediaFilesTogetherExceedTheByteCap(t *testing.T) {
+	t.Parallel()
 	wav := mediaFixture(t, "tone.wav")
 	doc := strings.Replace(geminiMediaWorkflow("    audio: [a.wav, b.wav]\n", "  max_media_bytes: "+jsonNumber(float64(2*len(wav)-1))+"\n"),
 		"    default: fallback\n", escalateOnProviderError, 1)
@@ -378,6 +387,7 @@ func TestDecisionNodeEscalatesWhenMediaFilesTogetherExceedTheByteCap(t *testing.
 }
 
 func TestDecisionNodeSendsMediaFilesThatExactlyFillTheByteCap(t *testing.T) {
+	t.Parallel()
 	wav := mediaFixture(t, "tone.wav")
 	doc := geminiMediaWorkflow("    audio: [a.wav, b.wav]\n", "  max_media_bytes: "+jsonNumber(float64(2*len(wav)))+"\n")
 	jev := &fakeJev{respond: geminiDepartmentAnswer("billing", 0.9)}
@@ -391,6 +401,7 @@ func TestDecisionNodeSendsMediaFilesThatExactlyFillTheByteCap(t *testing.T) {
 }
 
 func TestDecisionNodeEscalatesWhenAConvertedImageExceedsMaxImageBytes(t *testing.T) {
+	t.Parallel()
 	gif := mediaFixture(t, "image.gif")
 	converted, err := visionimage.ToStillPNG(gif)
 	if err != nil || len(converted) <= len(gif) {
@@ -406,6 +417,7 @@ func TestDecisionNodeEscalatesWhenAConvertedImageExceedsMaxImageBytes(t *testing
 }
 
 func TestDecisionNodeImagePoolAndMediaPoolAreIndependent(t *testing.T) {
+	t.Parallel()
 	files := map[string][]byte{"a.png": pngImage(t, 4, 4), "b.png": pngImage(t, 5, 5), "call.wav": mediaFixture(t, "tone.wav")}
 	cases := map[string]struct {
 		node, decisionExtra string

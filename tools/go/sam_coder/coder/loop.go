@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"time"
@@ -20,7 +21,7 @@ const (
 	defaultMaxSteps    = 100
 	defaultPlanSteps   = 30
 	maxMaxSteps        = 300
-	completionTokens   = 8192
+	completionTokens   = 32000
 	historyByteBudget  = 300 << 10
 	historyElideTarget = historyByteBudget / 2
 	keptToolResults    = 6
@@ -61,21 +62,32 @@ type loopConfig struct {
 	deadline      time.Time
 	history       []sdk.ChatMessage
 	followUp      string
+	contextWindow int
+	countTokens   func(sdk.ChatUsage) int
+}
+
+func (c loopConfig) used(u sdk.ChatUsage) int {
+	if c.countTokens != nil {
+		return c.countTokens(u)
+	}
+	return tokensUsed(u)
 }
 
 type loopOutcome struct {
-	Report     string
-	Result     any
-	StopReason string
-	Steps      int
-	ToolCalls  int
-	ToolsUsed  map[string]int
-	Usage      sdk.ChatUsage
-	ModelTime  time.Duration
-	ToolTime   map[string]time.Duration
-	Model      string
-	Err        string
-	History    []sdk.ChatMessage
+	Report        string
+	Result        any
+	StopReason    string
+	Steps         int
+	ToolCalls     int
+	ToolsUsed     map[string]int
+	Usage         sdk.ChatUsage
+	ModelTime     time.Duration
+	ToolTime      map[string]time.Duration
+	Model         string
+	Err           string
+	History       []sdk.ChatMessage
+	Compactions   int
+	CutOffReplies int
 }
 
 func runLoop(ctx context.Context, chat chatFunc, ws *workspace, cfg loopConfig) (out loopOutcome) {
@@ -117,56 +129,87 @@ func runLoop(ctx context.Context, chat chatFunc, ws *workspace, cfg loopConfig) 
 		}
 	}
 	out = loopOutcome{ToolsUsed: map[string]int{}, ToolTime: map[string]time.Duration{}}
-	defer func() { out.History = msgs }()
+	defer func() { out.History = closeDanglingCalls(msgs) }()
 	nudges := 0
+	var retry compactionRetry
+	window := newContextWindow(cfg.contextWindow)
+	var warned int
 	var repeats repeatTracker
 	for step := 1; ; step++ {
-		if cfg.maxTokens > 0 && tokensUsed(out.Usage) >= cfg.maxTokens {
+		if cfg.maxTokens > 0 && cfg.used(out.Usage) >= cfg.maxTokens {
 			out.StopReason = stopMaxTokens
 			return out
 		}
 		out.Steps = step
 		final, finalReason := step > cfg.maxSteps || (!cfg.deadline.IsZero() && time.Now().After(cfg.deadline)), stopMaxSteps
-		if cfg.maxTokens > 0 && tokensUsed(out.Usage) >= cfg.maxTokens-cfg.maxTokens/tokenCapReportShare {
+		if cfg.maxTokens > 0 && cfg.used(out.Usage) >= cfg.maxTokens-cfg.maxTokens/tokenCapReportShare {
 			final, finalReason = true, stopMaxTokens
 		}
 		opts := sdk.ChatOptions{Tools: tools, MaxTokens: completionTokens, ReasoningEffort: cfg.reasoning}
 		if final {
-			msgs = append(msgs, sdk.ChatMessage{Role: "user", Content: finalPrompt})
+			prompt := finalPrompt
+			if finalReason == stopMaxTokens {
+				prompt = strings.Replace(prompt, "reached the step limit", "used nearly all of the token budget", 1)
+			}
+			msgs = append(msgs, sdk.ChatMessage{Role: "user", Content: prompt})
 			opts.ToolChoice = "none"
 			if cfg.result != nil {
-				opts.Tools, opts.ToolChoice = []sdk.ChatTool{cfg.result.tool}, "required"
+				opts.Tools, opts.ToolChoice, opts.ReasoningEffort = []sdk.ChatTool{cfg.result.tool}, "required", ""
 			}
 		}
-		if elideOldToolResults(msgs, historyByteBudget, historyElideTarget, keptToolResults) {
-			if cfg.mode != modePlan {
-				msgs = repinPlan(msgs, ws.root)
+		if window.over(msgs) {
+			limit := window.byteLimit()
+			compacted, attempted := false, false
+			if !final && retry.allowed(msgs, limit) {
+				msgs, compacted = compact(ctx, chat, msgs, opts, step, cfg, &out)
+				attempted = true
 			}
-			if cfg.notes != nil && !final {
-				msgs = append(msgs, sdk.ChatMessage{Role: "user", Content: cfg.notes.afterElision()})
+			fitted := compacted && historyBytes(msgs) <= limit
+			if compacted || elideOldToolResults(msgs, min(limit, historyBytes(msgs)-1), limit/2, keptToolResults) {
+				window.rebase(msgs)
+				if cfg.mode != modePlan {
+					msgs = repinPlan(msgs, ws.root)
+				}
+				if cfg.notes != nil && !final {
+					msgs = append(msgs, sdk.ChatMessage{Role: "user", Content: cfg.notes.afterElision()})
+				}
+			}
+			if attempted {
+				retry.record(fitted, historyBytes(msgs))
 			}
 		}
 
 		asked := time.Now()
 		res, err := chat(ctx, msgs, opts)
 		if isCategory(err, sdk.ChatErrorContextOverflow) {
-			if elideOldToolResults(msgs, 0, 0, 1) && cfg.mode != modePlan {
+			compacted := false
+			if limit := window.byteLimit(); !final && retry.allowed(msgs, limit) {
+				msgs, compacted = compact(ctx, chat, msgs, opts, step, cfg, &out)
+				retry.record(compacted && historyBytes(msgs) <= limit, historyBytes(msgs))
+				if compacted && cfg.mode != modePlan {
+					msgs = repinPlan(msgs, ws.root)
+				}
+				if compacted && cfg.notes != nil {
+					msgs = append(msgs, sdk.ChatMessage{Role: "user", Content: cfg.notes.afterElision()})
+				}
+			}
+			if !compacted && elideOldToolResults(msgs, 0, 0, 1) && cfg.mode != modePlan {
 				msgs = repinPlan(msgs, ws.root)
 			}
+			window.rebase(msgs)
 			res, err = chat(ctx, msgs, opts)
 		}
 		outOfTime := false
 		for attempt := 1; attempt <= transientChatRetries && isTransient(err) && ctx.Err() == nil; attempt++ {
-			backoff := time.Duration(attempt) * transientChatBackoff
+			backoff := retryBackoff(attempt)
 			if !final && !cfg.deadline.IsZero() && time.Now().Add(backoff).After(cfg.deadline) {
 				outOfTime = true
 				break
 			}
-			select {
-			case <-ctx.Done():
-			case <-time.After(backoff):
-				res, err = chat(ctx, msgs, opts)
+			if !sleepFor(ctx, backoff) {
+				break
 			}
+			res, err = chat(ctx, msgs, opts)
 		}
 		out.ModelTime += time.Since(asked)
 		if outOfTime {
@@ -184,8 +227,14 @@ func runLoop(ctx context.Context, chat chatFunc, ws *workspace, cfg loopConfig) 
 			usage := res.Usage
 			cfg.record(Event{Kind: EventModel, Step: step, At: asked, Duration: time.Since(asked), Content: res.Content, ToolCalls: res.ToolCalls, Usage: &usage})
 		}
-		msgs = append(msgs, sdk.ChatMessage{Role: "assistant", Content: res.Content, ToolCalls: res.ToolCalls})
+		msgs = append(msgs, sdk.ChatMessage{Role: "assistant", Content: res.Content, ToolCalls: replayableCalls(res)})
+		window.record(res.Usage, msgs)
 
+		if cutOff(res) && !final {
+			out.CutOffReplies++
+			msgs = append(msgs, cutOffAnswers(res.ToolCalls)...)
+			continue
+		}
 		if len(res.ToolCalls) == 0 && cfg.result != nil && !final && nudges < resultNudges {
 			nudges++
 			msgs = append(msgs, sdk.ChatMessage{Role: "user", Content: resultNudgePrompt})
@@ -235,6 +284,9 @@ func runLoop(ctx context.Context, chat chatFunc, ws *workspace, cfg loopConfig) 
 		}
 		if cfg.maxSteps >= stepsLeftMinSteps && step == cfg.maxSteps-stepsLeftWarning {
 			msgs[len(msgs)-1].Content += stepsLeftNote
+		}
+		if note := tokenBudgetNote(cfg.maxTokens, cfg.used(out.Usage), &warned); note != "" {
+			msgs[len(msgs)-1].Content += note
 		}
 		if !submitted {
 			msgs[len(msgs)-1].Content += cfg.notes.reminder(step)
@@ -294,8 +346,21 @@ func elideOldToolResults(msgs []sdk.ChatMessage, budget, target, keep int) bool 
 			toolIdx = append(toolIdx, i)
 		}
 	}
+	old := toolIdx[:max(len(toolIdx)-keep, 0)]
+	stale := supersededResults(msgs)
+	order := make([]int, 0, len(old))
+	for _, i := range old {
+		if stale[i] {
+			order = append(order, i)
+		}
+	}
+	for _, i := range old {
+		if !stale[i] {
+			order = append(order, i)
+		}
+	}
 	elided := false
-	for _, i := range toolIdx[:max(len(toolIdx)-keep, 0)] {
+	for _, i := range order {
 		total -= len(msgs[i].Content) - len(elidedToolResult)
 		msgs[i].Content = elidedToolResult
 		elided = true
@@ -304,6 +369,31 @@ func elideOldToolResults(msgs []sdk.ChatMessage, budget, target, keep int) bool 
 		}
 	}
 	return elided
+}
+
+func supersededResults(msgs []sdk.ChatMessage) map[int]bool {
+	calls := map[string]string{}
+	for _, m := range msgs {
+		for _, c := range m.ToolCalls {
+			calls[c.ID] = c.Name + "\x00" + c.Arguments
+		}
+	}
+	stale := map[int]bool{}
+	latest := map[string]bool{}
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role != "tool" || msgs[i].Content == elidedToolResult {
+			continue
+		}
+		sig, ok := calls[msgs[i].ToolCallID]
+		if !ok {
+			continue
+		}
+		if latest[sig] {
+			stale[i] = true
+		}
+		latest[sig] = true
+	}
+	return stale
 }
 
 func repinPlan(msgs []sdk.ChatMessage, root string) []sdk.ChatMessage {
@@ -319,12 +409,167 @@ func repinPlan(msgs []sdk.ChatMessage, root string) []sdk.ChatMessage {
 	return append(msgs, sdk.ChatMessage{Role: "user", Content: pinnedPlanHeader + plan})
 }
 
+const (
+	cutOffToolResult = "error: your reply hit the output limit and was cut off, so this call was not run. Make it smaller: write a large file in parts, or split the edits across several calls."
+	cutOffPrompt     = "Your last reply hit the output limit and was cut off. Reply again in full, but shorter."
+)
+
+func cutOff(res *sdk.ChatResult) bool {
+	switch res.FinishReason {
+	case "length", "max_tokens", "model_context_window_exceeded":
+		return true
+	}
+	return false
+}
+
+func replayableCalls(res *sdk.ChatResult) []sdk.ChatToolCall {
+	if !cutOff(res) || len(res.ToolCalls) == 0 {
+		return res.ToolCalls
+	}
+	calls := slices.Clone(res.ToolCalls)
+	for i := range calls {
+		calls[i].Arguments = "{}"
+	}
+	return calls
+}
+
+func cutOffAnswers(calls []sdk.ChatToolCall) []sdk.ChatMessage {
+	if len(calls) == 0 {
+		return []sdk.ChatMessage{{Role: "user", Content: cutOffPrompt}}
+	}
+	answers := make([]sdk.ChatMessage, 0, len(calls))
+	for _, c := range calls {
+		answers = append(answers, sdk.ChatMessage{Role: "tool", ToolCallID: c.ID, Name: c.Name, Content: cutOffToolResult})
+	}
+	return answers
+}
+
+func compact(ctx context.Context, chat chatFunc, msgs []sdk.ChatMessage, opts sdk.ChatOptions, step int, cfg loopConfig, out *loopOutcome) ([]sdk.ChatMessage, bool) {
+	asked := time.Now()
+	summary, res, err := summarizeHistory(ctx, chat, msgs, opts, cfg.deadline)
+	out.ModelTime += time.Since(asked)
+	if res != nil {
+		addUsage(&out.Usage, res.Usage)
+		if cfg.record != nil {
+			usage := res.Usage
+			cfg.record(Event{Kind: EventCompaction, Step: step, At: asked, Duration: time.Since(asked), Content: res.Content, Usage: &usage})
+		}
+	}
+	if err != nil {
+		return msgs, false
+	}
+	out.Compactions++
+	return compactedHistory(msgs, summary), true
+}
+
 const tokenCapReportShare = 10
 
 const (
-	transientChatRetries = 3
-	transientChatBackoff = 10 * time.Second
+	defaultContextWindow = 200_000
+	compactTriggerPct    = 90
+	budgetWarnHalfPct    = 50
+	budgetWarnQuarterPct = 75
 )
+
+type contextWindow struct {
+	limit  int
+	tokens int
+	bytes  int
+	seen   bool
+}
+
+func newContextWindow(tokens int) *contextWindow {
+	if tokens <= 0 {
+		tokens = defaultContextWindow
+	}
+	return &contextWindow{limit: max(tokens-completionTokens, tokens/2) * compactTriggerPct / 100}
+}
+
+func (w *contextWindow) record(u sdk.ChatUsage, msgs []sdk.ChatMessage) {
+	if u.PromptTokens > 0 {
+		w.tokens, w.bytes, w.seen = tokensUsed(u), historyBytes(msgs), true
+	}
+}
+
+func (w *contextWindow) rebase(msgs []sdk.ChatMessage) {
+	if w.seen {
+		w.bytes = historyBytes(msgs)
+		w.tokens = w.bytes / approxBytesPerToken
+	}
+}
+
+func (w *contextWindow) over(msgs []sdk.ChatMessage) bool {
+	if !w.seen {
+		return historyBytes(msgs) > historyByteBudget
+	}
+	return w.tokens+max(historyBytes(msgs)-w.bytes, 0)/approxBytesPerToken > w.limit
+}
+
+func (w *contextWindow) byteLimit() int {
+	if !w.seen {
+		return historyByteBudget
+	}
+	return w.limit * approxBytesPerToken
+}
+
+func tokenBudgetNote(maxTokens, used int, warned *int) string {
+	if maxTokens <= 0 {
+		return ""
+	}
+	pct := used * 100 / maxTokens
+	for _, level := range []int{budgetWarnQuarterPct, budgetWarnHalfPct} {
+		if pct >= level && *warned < level {
+			*warned = level
+			return fmt.Sprintf("\n\nAbout %d tokens of your budget remain (%d%% is spent). Do the essential work first and leave anything optional.", max(maxTokens-used, 0), pct)
+		}
+	}
+	return ""
+}
+
+const (
+	transientChatRetries    = 3
+	transientChatBackoff    = 10 * time.Second
+	transientChatBackoffCap = time.Minute
+	backoffJitter           = 0.1
+)
+
+func retryBackoff(attempt int) time.Duration {
+	d := min(transientChatBackoff<<min(max(attempt-1, 0), 10), transientChatBackoffCap)
+	return time.Duration(float64(d) * (1 - backoffJitter + 2*backoffJitter*rand.Float64()))
+}
+
+var sleepFor = func(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
+	}
+}
+
+const unrunToolResult = "not run: the session ended before this call was made."
+
+func closeDanglingCalls(msgs []sdk.ChatMessage) []sdk.ChatMessage {
+	var out []sdk.ChatMessage
+	for i := 0; i < len(msgs); i++ {
+		out = append(out, msgs[i])
+		if msgs[i].Role != "assistant" || len(msgs[i].ToolCalls) == 0 {
+			continue
+		}
+		calls, answered := msgs[i].ToolCalls, map[string]bool{}
+		for i+1 < len(msgs) && msgs[i+1].Role == "tool" {
+			i++
+			answered[msgs[i].ToolCallID] = true
+			out = append(out, msgs[i])
+		}
+		for _, c := range calls {
+			if !answered[c.ID] {
+				out = append(out, sdk.ChatMessage{Role: "tool", ToolCallID: c.ID, Name: c.Name, Content: unrunToolResult})
+			}
+		}
+	}
+	return out
+}
 
 func isTransient(err error) bool {
 	return isCategory(err, sdk.ChatErrorTimeout) || isCategory(err, sdk.ChatErrorRateLimit) || isCategory(err, sdk.ChatErrorUnavailable)

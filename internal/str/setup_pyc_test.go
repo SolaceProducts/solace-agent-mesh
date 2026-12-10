@@ -184,7 +184,7 @@ func TestProcessPackage_FlatPythonPrecompilesBytecode(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "python", "dep.py"), "y = 2\n")
 
 	p := NewPackageProcessor(dir, slog.Default())
-	tools, errs := p.processPackage(t.Context(), dir, "flatpkg")
+	tools, errs, _ := p.processPackage(t.Context(), dir, "flatpkg")
 	if len(errs) > 0 || len(tools) == 0 {
 		t.Fatalf("processPackage: tools=%d errs=%v", len(tools), errs)
 	}

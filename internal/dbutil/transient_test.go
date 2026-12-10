@@ -56,6 +56,49 @@ func TestIsTransient(t *testing.T) {
 	}
 }
 
+func TestIsUnavailable(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"net error", &net.OpError{Op: "dial", Err: errors.New("refused")}, true},
+		{"wrapped net error", fmt.Errorf("query: %w", &net.OpError{Op: "read", Err: errors.New("reset")}), true},
+		{"connect error", &pgconn.ConnectError{}, true},
+		{"unexpected EOF", io.ErrUnexpectedEOF, true},
+		{"bad conn", driver.ErrBadConn, true},
+		{"conn done", sql.ErrConnDone, true},
+		{"connection closed", fmt.Errorf("query: %w", pgconn.ErrConnClosed), true},
+		{"connection exception class", &pgconn.PgError{Code: "08006"}, true},
+		{"terminated session", fmt.Errorf("query: %w", &pgconn.PgError{Code: "57P01"}), true},
+		{"crash shutdown", &pgconn.PgError{Code: "57P02"}, true},
+		{"database starting up", &pgconn.PgError{Code: "57P03"}, true},
+		{"read-only transaction", &pgconn.PgError{Code: "25006"}, true},
+		{"bad password", &pgconn.PgError{Code: "28P01"}, false},
+		{"bad password inside a connection failure", &net.OpError{Op: "dial", Err: &pgconn.PgError{Code: "28P01"}}, false},
+		{"too many connections", &pgconn.PgError{Code: "53300"}, false},
+		{"disk full", &pgconn.PgError{Code: "53100"}, false},
+		{"statement timeout", &pgconn.PgError{Code: "57014"}, false},
+		{"serialization failure", &pgconn.PgError{Code: "40001"}, false},
+		{"lock not available", &pgconn.PgError{Code: "55P03"}, false},
+		{"system error class", &pgconn.PgError{Code: "58030"}, false},
+		{"undefined table", &pgconn.PgError{Code: "42P01"}, false},
+		{"deadline exceeded", fmt.Errorf("read: %w", context.DeadlineExceeded), false},
+		{"canceled", context.Canceled, false},
+		{"plain error", errors.New("x"), false},
+		{"nil", nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := IsUnavailable(tc.err); got != tc.want {
+				t.Errorf("IsUnavailable(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestIsBusy(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

@@ -247,6 +247,22 @@ the client secret included.
   provider. Without one, or when its lookup finds no profile, a task carries
   only the user's ID. The default, `false`, withholds it from a third-party
   agent.
+- `allowedToolScopes` limits the scopes the agent's tools may name as
+  required. The agent names those scopes itself when it describes itself, and
+  Agent Mesh tells it with each task which of them the user holds, so an
+  agent that may name any scope can learn which users hold scopes that have
+  nothing to do with it. List up to 64 scopes, each `*` or three segments,
+  `<category>:<resource>:<verb>`, where a segment may be `*`:
+
+  ```yaml
+  spec:
+    allowedToolScopes:
+      - tool:claims_*:invoke
+  ```
+
+  A description that names a scope outside the list is refused, and the
+  agent takes no tasks until it sends one that is accepted. Leave the key out
+  to let the agent's tools name any scope.
 
 Every optional key left out of the file is cleared or reset to its default at
 the next apply. The file is the whole link agent, not a patch. Two keys are

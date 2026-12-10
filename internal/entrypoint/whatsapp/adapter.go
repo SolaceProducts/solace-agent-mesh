@@ -947,6 +947,9 @@ func (a *Adapter) trySubmit(env *ingressEnvelope, mentionText string, parts []a2
 		return outcomeDeclined, taxonomy.RejectAgentNotFound
 	}
 	if res.Refused() {
+		if res.RefusalReason == taxonomy.RejectAccessUnconfirmed {
+			return outcomeAuthzUnavailable, res.RefusalReason
+		}
 		return outcomeUnauthorized, res.RefusalReason
 	}
 	agentName := res.Name

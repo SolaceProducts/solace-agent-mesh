@@ -47,6 +47,10 @@ vi.mock("@/hooks/useNotificationSSE", () => ({
 vi.mock("@/hooks/useDesktopFileDialogErrors", () => ({
     useDesktopFileDialogErrors: () => {},
 }));
+vi.mock("./withheld", () => ({
+    withheldRoutes: [],
+    useWithheldNavItems: () => [{ parentId: "evaluations", item: { id: "contributed", label: "Contributed", route: "/contributed", routeMatch: "/contributed" } }],
+}));
 
 describe("AppLayout model warning banner", () => {
     test("does not show warning when models are configured", async () => {
@@ -163,6 +167,17 @@ describe("AppLayout — navigation sidebar by UI mode (characterization)", () =>
     });
 });
 
+describe("AppLayout — withheld nav contributions", () => {
+    test("lists a contributed item under its parent", async () => {
+        mockModelConfigStatus.mockReturnValue({ data: { configured: true } });
+        renderWithProviders(<AppLayout />, { initialPath: "/contributed" });
+
+        fireEvent.click(screen.getByRole("button", { name: "Evaluations" }));
+
+        expect(await screen.findByRole("link", { name: "Contributed" })).toHaveAttribute("href", "/contributed");
+    });
+});
+
 describe("AppLayout — browser tab title wiring", () => {
     beforeEach(() => {
         document.title = "Solace Agent Mesh";
@@ -257,6 +272,7 @@ describe("activeNavItemId", () => {
         ["/evaluations", "eval-reports"],
         ["/agents", "agents"],
         ["/agent-mesh", "agentMesh"],
+        ["/memories", "memories"],
         ["/chat", "chat"],
         ["/", "chat"],
     ])("resolves %s to %s", (path, expected) => {

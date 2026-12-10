@@ -359,7 +359,7 @@ func TestSeedPlatformAuthzDefaults(t *testing.T) {
 		p.ConfigurePlatformAuth(appConfig, slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
 
 		logs := buf.String()
-		if strings.Contains(logs, "falling back to dev middleware") {
+		if strings.Contains(logs, "failed to create platform authorization service") {
 			t.Fatalf("platform API auth downgraded to dev identity: idp_claims had no config block to read\n%s", logs)
 		}
 		if !strings.Contains(logs, "oidcProvider=azure") || !strings.Contains(logs, "claimKey=groups") {
@@ -953,7 +953,7 @@ func TestProviderConfigurePlatformAuthEnabled(t *testing.T) {
 	p := setupBootstrappedProvider(t, map[string]any{})
 	p.useAuth = true
 
-	t.Run("falls back to dev middleware when authz service creation fails", func(t *testing.T) {
+	t.Run("returns deny-all middleware when authz service creation fails", func(t *testing.T) {
 		mw := p.ConfigurePlatformAuth(map[string]any{
 			"authorization_service": map[string]any{
 				"type":                           "default_rbac",
@@ -974,6 +974,51 @@ func TestProviderConfigurePlatformAuthEnabled(t *testing.T) {
 			t.Fatal("expected non-nil middleware")
 		}
 	})
+}
+
+func TestProviderConfigurePlatformAuth_FailsClosedWhenAuthzBuildFails(t *testing.T) {
+	t.Parallel()
+
+	p := setupBootstrappedProvider(t, map[string]any{})
+	p.useAuth = true
+
+	mw := p.ConfigurePlatformAuth(map[string]any{
+		"authorization_service": map[string]any{
+			"type":                           "default_rbac",
+			"role_to_scope_definitions_path": filepath.Join(t.TempDir(), "missing-roles.yaml"),
+		},
+	}, discardLogger())
+
+	var reached, gotIdentity bool
+	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached = true
+		if id, ok := auth.SubjectFromContext(r.Context()); ok && id != nil {
+			gotIdentity = true
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/platform/agents", nil)
+	req.Header.Set("X-SAM-Scopes", "*")
+	resp := httptest.NewRecorder()
+	handler.ServeHTTP(resp, req)
+
+	if gotIdentity {
+		t.Fatal("platform auth enabled with an unreadable roles file resolved the request to the dev identity")
+	}
+	if reached {
+		t.Fatal("platform auth enabled with an unbuildable authorization service let the request through")
+	}
+	if resp.Code != http.StatusServiceUnavailable {
+		t.Errorf("status = %d, want 503; body=%s", resp.Code, resp.Body.String())
+	}
+
+	reached, gotIdentity = false, false
+	health := httptest.NewRecorder()
+	handler.ServeHTTP(health, httptest.NewRequest(http.MethodGet, "/health", nil))
+	if !reached || gotIdentity || health.Code != http.StatusOK {
+		t.Errorf("/health: reached=%v identity=%v status=%d, want it passed through without an identity like the enterprise middleware",
+			reached, gotIdentity, health.Code)
+	}
 }
 
 func TestMergePlatformAuthzFromGateway(t *testing.T) {

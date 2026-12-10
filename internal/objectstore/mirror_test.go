@@ -310,3 +310,22 @@ func TestIsNoop_ReturnsFalseForCloud(t *testing.T) {
 		t.Errorf("IsNoop(cloudMirror) = true, want false")
 	}
 }
+
+func TestMirror_FetchAllContinuesPastAFailedObjectAndNamesItsBundle(t *testing.T) {
+	t.Parallel()
+	m, remote, local := newFilesystemMirrorForTest(t)
+	writeRemote(t, remote, "ns/tool-packages/blocked/package.zip", []byte("blocked-bytes"))
+	writeRemote(t, remote, "ns/tool-packages/fine/package.zip", []byte("fine-bytes"))
+	if err := os.MkdirAll(filepath.Join(local, "blocked", "package.zip", "in-the-way"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	err := m.FetchAll(t.Context())
+
+	if got := FailedBundles(err); len(got) != 1 || got[0] != "blocked" {
+		t.Errorf("FailedBundles(FetchAll error %v) = %v, want [blocked]", err, got)
+	}
+	if got, readErr := os.ReadFile(filepath.Join(local, "fine", "package.zip")); readErr != nil || string(got) != "fine-bytes" {
+		t.Errorf("fine/package.zip after a sync where another object failed = %q, %v, want fine-bytes", got, readErr)
+	}
+}

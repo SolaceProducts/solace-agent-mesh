@@ -137,6 +137,7 @@ func assertArtifactAccepted(t *testing.T, f *messageOwnerFixture, q broker.Queue
 var traceIDInBody = regexp.MustCompile(`"traceId":"[^"]*"`)
 
 func TestHandleMessage_ArtifactReference_ByOwnership(t *testing.T) {
+	t.Parallel()
 	aliceSession := idgen.New()
 	bobSession := idgen.New()
 
@@ -247,6 +248,7 @@ func TestHandleMessage_ArtifactReference_AnyForeignPartRefusesTheMessage(t *test
 }
 
 func TestHandleMessage_ArtifactReference_ProjectShare(t *testing.T) {
+	t.Parallel()
 	setup := func(t *testing.T, sharing *mockProjectSharingService) (*messageOwnerFixture, broker.Queue, *store.Project) {
 		t.Helper()
 		f, q := newMessageOwnerFixture(t)

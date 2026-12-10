@@ -58,15 +58,15 @@ const (
 )
 
 func (a *Agent) boundOversizedPayload(ctx context.Context, r *tool.Result, combined map[string]any,
-	encoded []byte, toolCtx *tool.Context, sp *StatusPublisher) (text string, withheldBytes int64) {
+	encoded []byte, toolCtx *tool.Context, sp *StatusPublisher) (text string, withheldBytes int64, inArtifact bool) {
 	_, ceiling := a.toolOutputCaps()
 	if len(encoded) <= ceiling || !a.toolResultProcessingEnabled() {
-		return string(encoded), 0
+		return string(encoded), 0, false
 	}
 	if w := r.ContentWindow; w != nil && w.Filename != "" && w.FirstLine >= 1 && w.Version >= 0 {
 		if out := truncateWindowToCeiling(combined, w, ceiling); out != "" {
 			a.logger.Debug("tool result over the ceiling", "bytes", len(encoded), "ceiling", ceiling, "action", "truncated")
-			return out, 0
+			return out, 0, true
 		}
 	}
 	var saved *savedArtifactInfo
@@ -79,10 +79,10 @@ func (a *Agent) boundOversizedPayload(ctx context.Context, r *tool.Result, combi
 	if saved == nil {
 		a.logger.Warn("tool result over the ceiling could not be saved", "bytes", len(encoded), "ceiling", ceiling,
 			"action", "head")
-		return view, 0
+		return view, 0, false
 	}
 	a.logger.Debug("tool result over the ceiling", "bytes", len(encoded), "ceiling", ceiling, "action", "spilled")
-	return view, spilledResultWithheldBytes(encoded, view)
+	return view, spilledResultWithheldBytes(encoded, view), true
 }
 
 const producedArtifactsKey = "produced_artifacts"

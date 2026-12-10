@@ -20,6 +20,7 @@ func parkedRuleExecutor(state *WorkflowExecutionState, parked map[string]parkedS
 }
 
 func TestParkedLocked_EachWorkflowShape(t *testing.T) {
+	t.Parallel()
 	mapBranches := func() map[string][]BranchInfo {
 		return map[string][]BranchInfo{"m": {{Index: 0, SubTaskID: "b0"}, {Index: 1, SubTaskID: "b1"}}}
 	}

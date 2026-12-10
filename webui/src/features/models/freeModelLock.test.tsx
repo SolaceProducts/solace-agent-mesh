@@ -55,6 +55,7 @@ beforeEach(() => {
     vi.mocked(useFreeModel).mockReturnValue({
         chosen: true,
         inUse: true,
+        anyOnFreeModel: true,
         known: true,
         isFreeModel: model => model.id === freeGeneral.id,
         freeModelLabel: model => (model.id === freeGeneral.id ? { modelName: "Sonnet 5.5", provider: "anthropic", providerName: "Anthropic" } : undefined),
@@ -71,7 +72,7 @@ describe("the models list", () => {
         const row = screen.getByTestId("modelRow-general");
         expect(within(row).getByText("Anthropic")).toBeInTheDocument();
         expect(within(row).getByText("Sonnet 5.5")).toBeInTheDocument();
-        expect(row).toHaveTextContent("Powered byClaude");
+        expect(row).toHaveTextContent("Powered by Claude");
         expect(row).not.toHaveTextContent("OpenAI");
         expect(row).not.toHaveTextContent("solace-free");
     });
@@ -109,7 +110,7 @@ describe("the free model's details", () => {
         expect(screen.getByText("Free credits banner")).toBeInTheDocument();
         expect(screen.getByText("Anthropic")).toBeInTheDocument();
         expect(screen.getByText("Sonnet 5.5")).toBeInTheDocument();
-        expect(screen.getByText("Claude")).toBeInTheDocument();
+        expect(screen.getByText("Powered by Claude")).toBeInTheDocument();
         expect(screen.queryByText("solace-free")).not.toBeInTheDocument();
         expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
         expect(screen.queryByTestId("modelMoreButton")).not.toBeInTheDocument();

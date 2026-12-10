@@ -223,7 +223,7 @@ func (s *ConnectorService) CreateWithSpecRead(ctx context.Context, req CreateCon
 		return nil, err
 	}
 
-	vs, enriched, discoveryWarnings := s.enrichMCPManifestIfNeeded(ctx, req.Type, req.Values)
+	vs, enriched, discoveryWarnings := s.enrichMCPManifestIfNeeded(ctx, req.Type, req.Subtype, req.Values)
 	warnings = append(warnings, discoveryWarnings...)
 	if enriched {
 		req.Values = vs
@@ -252,7 +252,7 @@ func (s *ConnectorService) CreateWithSpecRead(ctx context.Context, req CreateCon
 		return nil, fmt.Errorf("create connector: %w", err)
 	}
 
-	resp := s.buildResponse(connector, 0)
+	resp := s.buildResponse(connector, connectorAgentCounts{})
 	resp.Warnings = warnings
 	return resp, nil
 }
@@ -266,7 +266,7 @@ func (s *ConnectorService) GetByID(ctx context.Context, id string) (*ConnectorRe
 		return nil, &NotFoundError{Resource: "connector", ID: id}
 	}
 
-	counts, _ := s.connectorRepo.GetAgentCounts(ctx, []string{id})
+	counts := s.agentCounts(ctx, nil, []string{id})
 	return s.buildResponse(connector, counts[id]), nil
 }
 
@@ -417,7 +417,7 @@ func (s *ConnectorService) ListPaginated(ctx context.Context, pageNumber, pageSi
 	for i, c := range connectors {
 		ids[i] = c.ID
 	}
-	counts, _ := s.connectorRepo.GetAgentCounts(ctx, ids)
+	counts := s.agentCounts(ctx, nil, ids)
 
 	responses := make([]ConnectorResponse, len(connectors))
 	for i, c := range connectors {
@@ -523,7 +523,7 @@ func (s *ConnectorService) readMCPManifest(ctx context.Context, id string, req U
 	if err != nil {
 		return mcpToolListRefresh{}, fmt.Errorf(errGetConnectorWrap, err)
 	}
-	if existing == nil || existing.Type != "mcp" {
+	if existing == nil || existing.Type != "mcp" || isAWSContextConnector(existing.Type, derefStr(existing.Subtype)) {
 		return mcpToolListRefresh{}, nil
 	}
 	credentials := maps.Clone(reqValues)
@@ -865,9 +865,13 @@ func inheritStoredValues(existing *store.Connector, newValues, existingValues ma
 		}
 	}
 	requestedHIL := newValues["hil"]
+	requestedExternalID, sentExternalID := newValues[awsContextExternalIDField]
 	merged, err := mergeSecretFields(newValues, existingValues, getSecretRegistry().ConnectorSecretFields(connType, subtype))
 	if err != nil {
 		return nil, nil, err
+	}
+	if isAWSContextConnector(connType, subtype) {
+		dropStoredExternalIDUnderSignIn(merged, requestedExternalID, sentExternalID)
 	}
 	mergeHiddenFields(merged, existingValues, getHiddenRegistry().ConnectorHiddenFields(connType, subtype))
 	if connType == "mcp" {
@@ -1050,19 +1054,20 @@ func (s *ConnectorService) persistConnectorUpdate(ctx context.Context, tx *dbuti
 	return fmt.Errorf("update connector: %w", err)
 }
 
-func (s *ConnectorService) agentCount(ctx context.Context, tx *dbutil.Tx, id string) int {
-	var counts map[string]int
-	if tx != nil {
-		counts, _ = s.connectorRepo.GetAgentCountsInTx(ctx, tx, []string{id})
-	} else {
-		counts, _ = s.connectorRepo.GetAgentCounts(ctx, []string{id})
-	}
-	return counts[id]
+func (s *ConnectorService) agentCount(ctx context.Context, tx *dbutil.Tx, id string) connectorAgentCounts {
+	return s.agentCounts(ctx, tx, []string{id})[id]
 }
 
 func (s *ConnectorService) CollectAgentRegistrations(ctx context.Context, connectorID string) (regs []ConnectorAgentRegistration, incomplete bool) {
 	if s.redeploy.agentRepo == nil || s.agentRegistry == nil {
 		return nil, false
+	}
+	filter, err := agentDisplayFilterFor(ctx, s.redeploy.db, agentViewerOf(ctx))
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Warn("find the agents that belong to Live Agents for the registration aggregation failed", "connectorId", connectorID, "error", err)
+		}
+		return nil, true
 	}
 	var out []ConnectorAgentRegistration
 	page := 1
@@ -1079,7 +1084,7 @@ func (s *ConnectorService) CollectAgentRegistrations(ctx context.Context, connec
 		if len(agents) == 0 {
 			break
 		}
-		for _, a := range agents {
+		for _, a := range dropHiddenAgents(filter, agents, func(a store.AgentWithRelations) string { return a.Agent.ID }) {
 			card := s.agentRegistry.Get(AgentInstanceName(a.Agent))
 			if card == nil {
 				continue
@@ -1200,7 +1205,7 @@ func (s *ConnectorService) UploadResource(ctx context.Context, id, filename stri
 		}
 	}
 
-	counts, _ := s.connectorRepo.GetAgentCounts(ctx, []string{id})
+	counts := s.agentCounts(ctx, nil, []string{id})
 	resp := s.buildResponse(updated, counts[id])
 	resp.Warnings = slices.Concat(removedGateWarnings(removedGates), uncheckedWarnings)
 	return resp, nil
@@ -1456,8 +1461,8 @@ func (s *ConnectorService) persistSpecURL(ctx context.Context, tx *dbutil.Tx, co
 	return removed, nil
 }
 
-func (s *ConnectorService) enrichMCPManifestIfNeeded(ctx context.Context, connType string, raw any) (map[string]any, bool, []string) {
-	if s.mcpSvc == nil || connType != "mcp" {
+func (s *ConnectorService) enrichMCPManifestIfNeeded(ctx context.Context, connType, subtype string, raw any) (map[string]any, bool, []string) {
+	if s.mcpSvc == nil || connType != "mcp" || isAWSContextConnector(connType, subtype) {
 		return nil, false, nil
 	}
 	values, ok := raw.(map[string]any)
@@ -1673,20 +1678,56 @@ func mcpDiscoverRequestFromValues(values map[string]any) (MCPDiscoverRequest, bo
 	return req, true
 }
 
-func (s *ConnectorService) buildResponse(c *store.Connector, agentCount int) *ConnectorResponse {
+type connectorAgentCounts struct {
+	shown          int
+	liveAgentOwned int
+}
+
+func (s *ConnectorService) agentCounts(ctx context.Context, tx *dbutil.Tx, ids []string) map[string]connectorAgentCounts {
+	read := s.connectorRepo.GetAgentCounts
+	readLiveAgent := s.connectorRepo.GetLiveAgentCounts
+	if tx != nil {
+		read = func(ctx context.Context, ids []string) (map[string]int, error) {
+			return s.connectorRepo.GetAgentCountsInTx(ctx, tx, ids)
+		}
+		readLiveAgent = func(ctx context.Context, ids []string) (map[string]int, error) {
+			return s.connectorRepo.GetLiveAgentCountsInTx(ctx, tx, ids)
+		}
+	}
+	logger := s.logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	shown, err := read(ctx, ids)
+	if err != nil {
+		logger.Warn("connector: count the agents bound to connectors failed", "error", err)
+	}
+	owned, err := readLiveAgent(ctx, ids)
+	if err != nil {
+		logger.Warn("connector: count the Live Agent agents bound to connectors failed", "error", err)
+	}
+	counts := make(map[string]connectorAgentCounts, len(ids))
+	for _, id := range ids {
+		counts[id] = connectorAgentCounts{shown: shown[id], liveAgentOwned: owned[id]}
+	}
+	return counts
+}
+
+func (s *ConnectorService) buildResponse(c *store.Connector, counts connectorAgentCounts) *ConnectorResponse {
 	resp := &ConnectorResponse{
-		ID:          c.ID,
-		Name:        c.Name,
-		Description: derefStr(c.Description),
-		Type:        c.Type,
-		Subtype:     derefStr(c.Subtype),
-		AgentCount:  agentCount,
-		HasResource: c.ResourceKey != nil && *c.ResourceKey != "",
-		ContentHash: derefStr(c.ContentHash),
-		CreatedBy:   c.CreatedBy,
-		UpdatedBy:   c.UpdatedBy,
-		CreatedTime: Timestamp(c.CreatedTime),
-		UpdatedTime: Timestamp(c.UpdatedTime),
+		ID:             c.ID,
+		Name:           c.Name,
+		Description:    derefStr(c.Description),
+		Type:           c.Type,
+		Subtype:        derefStr(c.Subtype),
+		AgentCount:     counts.shown,
+		LiveAgentCount: counts.liveAgentOwned,
+		HasResource:    c.ResourceKey != nil && *c.ResourceKey != "",
+		ContentHash:    derefStr(c.ContentHash),
+		CreatedBy:      c.CreatedBy,
+		UpdatedBy:      c.UpdatedBy,
+		CreatedTime:    Timestamp(c.CreatedTime),
+		UpdatedTime:    Timestamp(c.UpdatedTime),
 	}
 
 	if c.Values != nil {

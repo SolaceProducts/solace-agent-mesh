@@ -36,6 +36,7 @@ type Session struct {
 	ScheduledTaskID          *string             `json:"scheduledTaskId" example:"0190f5e9-3c4d-7e5f-8a6b-7c8d9e0f1a2b"`
 	ScheduledTaskName        *string             `json:"scheduledTaskName" example:"Daily digest"`
 	IsEphemeralTest          bool                `json:"isEphemeralTest" example:"false"`
+	ShareScope               *string             `json:"shareScope" example:"private"`
 	CreatedBy                string              `json:"createdBy" example:"jane.doe@example.com"`
 	CreatedTime              apicontract.Instant `json:"createdTime"`
 	UpdatedTime              apicontract.Instant `json:"updatedTime"`

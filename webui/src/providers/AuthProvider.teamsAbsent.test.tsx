@@ -11,8 +11,6 @@ import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 
-import { CsrfContext, type CsrfContextValue } from "@/providers/contexts/CsrfContext";
-
 import { LOGIN_POPUP_NAME } from "@/utils/loginRedirect";
 
 import { MockConfigProvider } from "@/testing/providers/MockConfigProvider";
@@ -43,19 +41,12 @@ const LOGIN_URL = `${ORIGIN}/api/v1/auth/login`;
 
 const server = setupServer();
 
-const csrfValue: CsrfContextValue = {
-    fetchCsrfToken: vi.fn().mockResolvedValue("test-csrf"),
-    clearCsrfToken: vi.fn(),
-};
-
 function TestWrapper({ children }: { children: ReactNode }) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     return (
         <QueryClientProvider client={client}>
             <MockConfigProvider mockValues={{ configUseAuthorization: true, configAuthLoginUrl: LOGIN_URL, webuiServerUrl: ORIGIN }}>
-                <CsrfContext.Provider value={csrfValue}>
-                    <AuthProvider>{children}</AuthProvider>
-                </CsrfContext.Provider>
+                <AuthProvider>{children}</AuthProvider>
             </MockConfigProvider>
         </QueryClientProvider>
     );

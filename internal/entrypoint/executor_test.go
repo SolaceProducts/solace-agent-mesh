@@ -309,6 +309,8 @@ func TestGatewayExecutor_RemoveInstance_ColdCache_DeprovisionsByName(t *testing.
 		"solace-agent-mesh/q/gdk/gateway/ghost-gw",
 		"solace-agent-mesh/q/gdk/whatsapp_ingress/ghost-gw",
 		"solace-agent-mesh/q/gdk/whatsapp_ingress/ghost-gw/v2",
+		"solace-agent-mesh/q/gdk/googlechat_ingress/ghost-gw",
+		"solace-agent-mesh/q/gdk/googlechat_ingress/ghost-gw/v2",
 	} {
 		if !slices.Contains(names, want) {
 			t.Errorf("DeprovisionQueue calls = %v, want to include %q", names, want)

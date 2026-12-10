@@ -76,6 +76,7 @@ func TestAccessibleProject_FoldedIdentitiesAreOtherUsers(t *testing.T) {
 }
 
 func TestHandleMessage_ArtifactReference_FoldedIdentitiesAreOtherUsers(t *testing.T) {
+	t.Parallel()
 	for _, tc := range foldedIdentities {
 		t.Run(tc.name, func(t *testing.T) {
 			f, q := newMessageOwnerFixture(t)

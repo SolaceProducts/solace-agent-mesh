@@ -72,6 +72,9 @@ func extractToolNamesFromConnector(conn *store.Connector) []toolNameEntry {
 	case "knowledge_base":
 		return extractKBToolNames(conn, source)
 	case "mcp":
+		if isAWSContextConnector(conn.Type, connectorSubtype(conn)) {
+			return extractAWSContextToolNames(values, source)
+		}
 		return extractMCPToolNames(values, source)
 	case "api":
 		return extractAPIToolNames(values, source)
@@ -187,6 +190,18 @@ func extractKBToolNames(conn *store.Connector, source string) []toolNameEntry {
 	}
 	prefix = strings.ReplaceAll(prefix, "-", "_")
 	return []toolNameEntry{{Name: "query_bedrock_kb_" + prefix, Source: source}}
+}
+
+func extractAWSContextToolNames(values map[string]any, source string) []toolNameEntry {
+	names := splitMCPNameList(values["allow_list"])
+	if len(names) == 0 {
+		names = awsContextReadTools
+	}
+	entries := make([]toolNameEntry, 0, len(names))
+	for _, name := range names {
+		entries = append(entries, toolNameEntry{Name: mcp.SAMToolName(name, ""), Source: source})
+	}
+	return entries
 }
 
 func extractMCPToolNames(values map[string]any, source string) []toolNameEntry {

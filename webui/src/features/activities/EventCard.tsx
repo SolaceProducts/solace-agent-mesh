@@ -4,7 +4,7 @@
 // included in the LICENSE file.
 
 import React, { useMemo, useState } from "react";
-import { ArrowLeftCircle, ArrowRightCircle, Clock, Database, Hash, Info, Maximize2, MessageSquare, Minimize2, Tag } from "lucide-react";
+import { ArrowLeftCircle, ArrowRightCircle, Clock, Database, Hash, Info, Maximize2, MessageCircle, Minimize2, Tag } from "lucide-react";
 
 import type { DataPart, FilePart, Part as A2APart, TextPart } from "@/types/a2a";
 import { type A2AEventSSEPayload } from "@/types/sse";
@@ -61,7 +61,7 @@ const EventCard: React.FC<EventCardProps> = ({ event }) => {
             case "artifact-update":
                 return <Database size={16} className="mr-1.5 flex-shrink-0 text-(--info-wMain)" />;
             default:
-                return <MessageSquare size={16} className="mr-1.5 flex-shrink-0 text-(--secondary-wMain)" />;
+                return <MessageCircle size={16} className="mr-1.5 flex-shrink-0 text-(--secondary-wMain)" />;
         }
     };
 

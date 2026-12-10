@@ -16,6 +16,15 @@ import (
 
 var connectorCache = sync.OnceValue(buildConnectorTypeSchemas)
 
+func defaultSubtype(connType string, sortedNames []string) string {
+	for _, name := range sortedNames {
+		if !entplatform.ConnectorSubtypeHasOwnFeatureFlag(connType, name) {
+			return name
+		}
+	}
+	return sortedNames[0]
+}
+
 func ConnectorTypeSchemas() map[string]map[string]ConnectorSubtypeSchema {
 	return connectorCache()
 }
@@ -50,7 +59,7 @@ func LookupConnectorType(t, sub string) (ConnectorSubtypeSchema, error) {
 		if len(names) == 0 {
 			return ConnectorSubtypeSchema{}, fmt.Errorf("connector type %q has no subtypes", t)
 		}
-		sub = names[0]
+		sub = defaultSubtype(t, names)
 	}
 	s, ok := subs[sub]
 	if !ok {

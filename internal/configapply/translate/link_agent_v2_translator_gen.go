@@ -96,6 +96,14 @@ func ForwardLinkAgentV2(in map[string]any, hooks LinkAgentV2Hooks) (wire.CreateL
 		out.Wake = typed
 	}
 
+	if v, ok := in["allowedToolScopes"]; ok {
+		xs, err := coerceStringSlice("allowedToolScopes", v)
+		if err != nil {
+			return out, err
+		}
+		out.AllowedToolScopes = xs
+	}
+
 	return out, nil
 }
 
@@ -147,6 +155,10 @@ func ReverseLinkAgentV2(in wire.LinkAgentResponse, hooks LinkAgentV2Hooks) (map[
 		if !isZeroAny(anyWake) {
 			out["wake"] = anyWake
 		}
+	}
+
+	if len(in.AllowedToolScopes) > 0 {
+		out["allowedToolScopes"] = in.AllowedToolScopes
 	}
 
 	return out, nil

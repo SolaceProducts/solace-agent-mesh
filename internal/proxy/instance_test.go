@@ -25,6 +25,7 @@ import (
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent/session"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/agentmemory"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact/filesystem"
 	artmem "github.com/SolaceProducts/solace-agent-mesh/internal/artifact/memory"
@@ -45,10 +46,11 @@ func newTestMonitor() *observability.Monitor {
 }
 
 type mockServices struct {
-	brk     broker.Broker
-	arts    *artifact.ScopedService
-	metrics runtime.Metrics
-	creds   auth.CredentialService
+	brk      broker.Broker
+	arts     *artifact.ScopedService
+	metrics  runtime.Metrics
+	creds    auth.CredentialService
+	sessions session.Store
 }
 
 func (s *mockServices) Broker() broker.Broker    { return s.brk }
@@ -64,7 +66,8 @@ func (s *mockServices) Metrics() runtime.Metrics {
 func (s *mockServices) Tracer() runtime.Tracer             { return runtime.NoopTracer{} }
 func (s *mockServices) LLM(_ string) llm.Client            { return nil }
 func (s *mockServices) Artifacts() *artifact.ScopedService { return s.arts }
-func (s *mockServices) Sessions() session.Store            { return nil }
+func (s *mockServices) Sessions() session.Store            { return s.sessions }
+func (s *mockServices) AgentMemory() *agentmemory.Service  { return nil }
 func (s *mockServices) Authenticator() auth.Authenticator  { return auth.NoopAuthenticator{} }
 func (s *mockServices) ToolAuthorizer() auth.ToolAuthorizer {
 	return auth.NoopToolAuthorizer{}

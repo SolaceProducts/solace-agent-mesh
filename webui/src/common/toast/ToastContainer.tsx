@@ -5,11 +5,11 @@
 
 import { useChatContext } from "@/providers/contexts";
 
+import type { Notification } from "@/types";
+
 import { Toast } from "./Toast";
 
-export function ToastContainer() {
-    const { notifications } = useChatContext();
-
+export function ToastList({ notifications }: Readonly<{ notifications: Notification[] }>) {
     if (notifications.length === 0) {
         return null;
     }
@@ -23,4 +23,9 @@ export function ToastContainer() {
             ))}
         </div>
     );
+}
+
+export function ToastContainer() {
+    const { notifications } = useChatContext();
+    return <ToastList notifications={notifications} />;
 }

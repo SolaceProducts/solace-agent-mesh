@@ -21,15 +21,14 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/activation"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/freellm"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/httputil"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/idgen"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/tokenbroker"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/solaceid"
 )
 
-var activationAppOrigins = map[string]bool{
-	"wails://wails":           true,
-	"http://wails.localhost":  true,
-	"https://wails.localhost": true,
+func isActivationAppOrigin(origin string) bool {
+	return httputil.IsDesktopOrigin(origin)
 }
 
 type ActivationResponse struct {
@@ -306,7 +305,7 @@ func requireActivationAppOrigin(w http.ResponseWriter, r *http.Request) bool {
 	if origin == "" && r.Header.Get("Sec-Fetch-Site") != "cross-site" && isLoopbackHost(r.Host) {
 		return true
 	}
-	if activationAppOrigins[origin] || isGatewaysOwnPageOnLoopback(origin, r.Host) {
+	if isActivationAppOrigin(origin) || isGatewaysOwnPageOnLoopback(origin, r.Host) {
 		return true
 	}
 	writeError(w, http.StatusForbidden, "Activation can only be changed from Solace Agent Mesh.")

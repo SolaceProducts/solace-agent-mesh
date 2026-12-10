@@ -33,6 +33,31 @@ func TestParseConfig_MissingSessionSecretKey_WithOIDC(t *testing.T) {
 	}
 }
 
+func TestParseConfig_RejectsPublishedSampleSessionSecretKey_WithOIDC(t *testing.T) {
+	t.Parallel()
+	catalog := map[string]*OIDCConfig{
+		"only": {
+			Issuer:       "https://idp.example.com",
+			ClientID:     "c",
+			ClientSecret: "s",
+		},
+	}
+	for _, secret := range []string{
+		"please_change_me_in_production",
+		"dev-secret-key-change-me",
+		"dev-secret-key",
+		"your-session-secret",
+	} {
+		t.Run(secret, func(t *testing.T) {
+			t.Parallel()
+			_, err := ParseConfig(map[string]any{"session_secret_key": secret}, catalog)
+			if err == nil || !strings.Contains(err.Error(), "published sample value") {
+				t.Fatalf("ParseConfig(session_secret_key=%q) err = %v, want published sample value rejection", secret, err)
+			}
+		})
+	}
+}
+
 func TestParseConfig_Minimal(t *testing.T) {
 	catalog := map[string]*OIDCConfig{
 		"azure": {

@@ -11,6 +11,10 @@ import { SCOPES } from "./scopes";
 
 export const ACTIVITY_MONITOR_DISPLAY_NAME = "Activity Monitor";
 
+export function withoutPromptVariables(text: string): string {
+    return text.replaceAll(/\{(?=\{)/g, "{ ").replaceAll(/\}(?=\})/g, "} ");
+}
+
 export function resolveActivityMonitor(cards: readonly AgentCardInfo[] | undefined): AgentCardInfo | undefined {
     return cards?.find(card => card.displayName === ACTIVITY_MONITOR_DISPLAY_NAME || card.name === ACTIVITY_MONITOR_DISPLAY_NAME);
 }

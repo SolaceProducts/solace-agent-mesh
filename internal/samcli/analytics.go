@@ -38,15 +38,8 @@ func newAnalyticsCmd() *cobra.Command {
 
 Collection is on unless you turn it off. The decision and the anonymous
 identifier behind it are stored per installation, and turning it off
-discards the identifier. Once the SAM Desktop license is accepted, the
-desktop app and sam commands file their analytics under the Solace ID
-account that accepted it, with the email domain, so turning collection off
-and on again no longer separates what they share.
-
-The decision lives in the installation's database, which for a local install is
-the same one the web UI writes to. An Entrypoint configured with its own
-session_service.database_url keeps its decision there instead, so point
---database-url at it. A command given a store names the one it wrote to.
+discards the identifier. Your license agreement explains what is collected
+and how it is used.
 
 Every subcommand prints the resulting decision. Use status to read it without
 changing anything.
@@ -55,8 +48,7 @@ Examples:
   sam analytics status
   sam analytics enable
   sam analytics disable
-  sam analytics status --format json
-  SAM_ANALYTICS_DATABASE_URL=... sam analytics status`,
+  sam analytics status --format json`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return cmd.Help()
 		},
@@ -126,10 +118,7 @@ func newAnalyticsEnableCmd() *cobra.Command {
 		Long: `Turn on sharing of product analytics from this installation.
 
 An installation with no anonymous identifier is issued one; an installation
-that already has one keeps it, so re-running this does not split its history.
-Once the SAM Desktop license is accepted, the desktop app and sam commands
-file their analytics under the Solace ID account that accepted it, with the
-email domain.`,
+that already has one keeps it, so re-running this does not split its history.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runAnalyticsSetConsent(cmd, productanalytics.ConsentGranted, format, databaseURL)
 		},
@@ -146,10 +135,7 @@ func newAnalyticsDisableCmd() *cobra.Command {
 		Short: "Stop sharing product analytics from this installation",
 		Long: `Turn off sharing of product analytics from this installation.
 
-The anonymous identifier is discarded. Before the SAM Desktop license is
-accepted, nothing shared after you turn collection back on can be linked to
-what was shared before; after it is accepted, the desktop app and sam
-commands file both under the same Solace ID account.`,
+The anonymous identifier is discarded.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runAnalyticsSetConsent(cmd, productanalytics.ConsentDenied, format, databaseURL)
 		},

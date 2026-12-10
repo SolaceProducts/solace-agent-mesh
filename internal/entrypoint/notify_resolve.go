@@ -14,12 +14,15 @@ import (
 	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/backoff"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
 )
 
 var notifyResolveDeadline = 4 * time.Second
 
 const notifyResolveClockGrace = 15 * time.Second
+
+var notifyResolveBindRetry = backoff.Exponential{Initial: 5 * time.Second, Max: time.Minute, Jitter: 0.2}
 
 func (g *GatewayCore) StartNotifyResolveConsumer(ctx context.Context, gatewayType string, logger *slog.Logger, resolve func(context.Context, a2a.NotifyResolveRequest) a2a.NotifyResolveResponse) {
 	if g == nil || g.svc == nil {
@@ -34,26 +37,46 @@ func (g *GatewayCore) StartNotifyResolveConsumer(ctx context.Context, gatewayTyp
 		return
 	}
 	queueName := a2a.QueueName(g.Namespace(), "gdk", "notify_resolve", gatewayType)
-	topic := a2a.NotifyResolveSubscription(g.Namespace(), gatewayType)
-	opts := broker.QueueOptions{Named: true, Exclusive: false, MaxRedelivery: 3}
-	if err := broker.ProvisionQueue(ctx, brk, queueName, opts, topic); err != nil {
-		logger.Error("notify resolve: provision queue failed; address resolution disabled", "gatewayType", gatewayType, "error", err)
+	err := g.bindNotifyResolveQueue(ctx, brk, queueName, gatewayType, logger, resolve)
+	if err == nil || ctx.Err() != nil {
 		return
+	}
+	logger.Warn("notify resolve: binding the queue failed; address resolution off until a retry binds it", "queue", queueName, "gatewayType", gatewayType, "error", err)
+	go g.retryNotifyResolveBind(ctx, notifyResolveBindRetry, brk, queueName, gatewayType, logger, resolve)
+}
+
+func (g *GatewayCore) retryNotifyResolveBind(ctx context.Context, retry backoff.Exponential, brk broker.Broker, queueName, gatewayType string, logger *slog.Logger, resolve func(context.Context, a2a.NotifyResolveRequest) a2a.NotifyResolveResponse) {
+	for attempt := 2; ; attempt++ {
+		if retry.Wait(ctx) != nil {
+			return
+		}
+		err := g.bindNotifyResolveQueue(ctx, brk, queueName, gatewayType, logger, resolve)
+		if err == nil || ctx.Err() != nil {
+			return
+		}
+		logger.Warn("notify resolve: binding the queue failed again; retrying", "queue", queueName, "gatewayType", gatewayType, "attempt", attempt, "error", err)
+	}
+}
+
+func (g *GatewayCore) bindNotifyResolveQueue(ctx context.Context, brk broker.Broker, queueName, gatewayType string, logger *slog.Logger, resolve func(context.Context, a2a.NotifyResolveRequest) a2a.NotifyResolveResponse) error {
+	topic := a2a.NotifyResolveSubscription(g.Namespace(), gatewayType)
+	opts := broker.QueueOptions{Named: true, Exclusive: false, MaxRedelivery: broker.DefaultMaxRedelivery}
+	if err := broker.ProvisionQueue(ctx, brk, queueName, opts, topic); err != nil {
+		return fmt.Errorf("provision queue: %w", err)
 	}
 	q, err := brk.CreateQueue(queueName, opts)
 	if err != nil {
-		logger.Error("notify resolve: create queue failed; address resolution disabled", "gatewayType", gatewayType, "error", err)
-		return
+		return fmt.Errorf("create queue: %w", err)
 	}
 	if err := brk.Subscribe(q, topic); err != nil {
-		logger.Error("notify resolve: subscribe failed; address resolution disabled", "gatewayType", gatewayType, "error", err)
-		return
+		return fmt.Errorf("subscribe: %w", err)
 	}
 	g.advertiseResolvesAddress()
 	go receiveNotifyMessages(ctx, brk, q, logger, func(msg *broker.Message) {
 		g.answerNotifyResolve(ctx, brk, msg, logger, resolve)
 	})
 	logger.Info("notify address resolution enabled", "queue", queueName, "gatewayType", gatewayType)
+	return nil
 }
 
 func (g *GatewayCore) NotifyResolverBound() bool {

@@ -423,8 +423,12 @@ func TestExecute_DirectMode_TmpdirIsPerCallAndRemoved(t *testing.T) {
 			t.Errorf("%s = %v, want %q", strings.ToUpper(key), res.ToolResult[key], tmpdir)
 		}
 	}
-	if res.ToolResult["home"] != "/home/someone" {
-		t.Errorf("HOME = %v, want the STR's own HOME in direct mode", res.ToolResult["home"])
+	wantHome := filepath.Join(filepath.Dir(tmpdir), workDirHome)
+	if runtime.GOOS != "linux" {
+		wantHome = "/home/someone"
+	}
+	if res.ToolResult["home"] != wantHome {
+		t.Errorf("HOME = %v, want %q", res.ToolResult["home"], wantHome)
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())

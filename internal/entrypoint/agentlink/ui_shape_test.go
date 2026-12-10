@@ -17,6 +17,7 @@ import (
 )
 
 func TestEverySignalTypeIsAShapeTheLinkRefuses(t *testing.T) {
+	t.Parallel()
 	file, err := parser.ParseFile(gotoken.NewFileSet(), "../../a2a/protocol.go", nil, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -49,6 +50,7 @@ func TestEverySignalTypeIsAShapeTheLinkRefuses(t *testing.T) {
 }
 
 func TestAShapeSAMActsOnIsFoundAtAnyDepth(t *testing.T) {
+	t.Parallel()
 	for kind := range uiActedTypes {
 		for name, v := range map[string]any{
 			"top level":        map[string]any{"type": kind},
@@ -82,6 +84,7 @@ func TestAShapeSAMActsOnIsFoundAtAnyDepth(t *testing.T) {
 }
 
 func TestTheLinkSDKLeavesOutTheSameShapesTheEntrypointRefuses(t *testing.T) {
+	t.Parallel()
 	src, err := os.ReadFile("../../../python/sam-link-sdk/src/sam_link_sdk/link/v2.py")
 	if err != nil {
 		t.Fatal(err)

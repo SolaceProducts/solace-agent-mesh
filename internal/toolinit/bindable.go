@@ -18,6 +18,7 @@ const (
 	reasonSentinelAnalytics = "Sentinel analytics, admin only, outside the builder toolset catalog"
 	reasonSentinelDatadog   = "Sentinel Datadog analysis, admin only, outside the builder toolset catalog"
 	reasonActivityMonitor   = "Activity Monitor tool, outside the builder toolset catalog"
+	reasonAgentMemory       = "agent memory tool, in the memory_tools group of an agent with agent_memory enabled; in no toolset"
 )
 
 var nonBindableGroups = []string{
@@ -57,6 +58,9 @@ var nonBindableBuiltins = map[string]string{
 	"summarize_feedback":            reasonActivityMonitor,
 	"list_feedback":                 reasonActivityMonitor,
 	"explain_feedback":              reasonActivityMonitor,
+	"memory_search":                 reasonAgentMemory,
+	"memory_save":                   reasonAgentMemory,
+	"report_usage":                  reasonActivityMonitor,
 }
 
 func AgentBindableBuiltin(name string) bool {

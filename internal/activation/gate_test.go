@@ -84,7 +84,6 @@ func TestTheGateServesWhatTheSignInNeeds(t *testing.T) {
 		{http.MethodGet, "/api/v1/config/"},
 		{http.MethodGet, "/api/v1/config/features"},
 		{http.MethodGet, "/api/v1/config/capabilities"},
-		{http.MethodGet, "/api/v1/csrf-token"},
 		{http.MethodGet, "/api/v2/chat/config"},
 		{http.MethodGet, "/api/v2/chat/config/login"},
 		{http.MethodGet, "/api/v1/version"},

@@ -11,16 +11,18 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	platpkg "github.com/SolaceProducts/solace-agent-mesh/internal/platform"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 )
 
 type redeployPayload struct {
-	AgentIDs    []string `json:"agentIds"`
-	WorkflowIDs []string `json:"workflowIds,omitempty"`
-	Name        string   `json:"name,omitempty"`
-	UserID      string   `json:"userId"`
+	AgentIDs     []string `json:"agentIds"`
+	WorkflowIDs  []string `json:"workflowIds,omitempty"`
+	Name         string   `json:"name,omitempty"`
+	UserID       string   `json:"userId"`
+	UploadNumber int      `json:"uploadNumber,omitempty"`
 }
 
 type RedeployPublisher struct {
@@ -28,6 +30,8 @@ type RedeployPublisher struct {
 	agentRepo         *store.AgentRepo
 	workflowDeploySvc *WorkflowDeploymentService
 	workflowRepo      *store.WorkflowRepo
+	toolsetRepo       *store.ToolPackageRepo
+	skillRepo         *store.SkillRepo
 	logger            *slog.Logger
 }
 
@@ -41,10 +45,42 @@ func (p *RedeployPublisher) WithWorkflowRedeploy(svc *WorkflowDeploymentService,
 	return p
 }
 
+func (p *RedeployPublisher) WithUploadCheck(toolsets *store.ToolPackageRepo, skills *store.SkillRepo) *RedeployPublisher {
+	p.toolsetRepo = toolsets
+	p.skillRepo = skills
+	return p
+}
+
+func (p *RedeployPublisher) supersededUpload(ctx context.Context, eventType string, payload redeployPayload) bool {
+	if payload.UploadNumber == 0 || payload.Name == "" {
+		return false
+	}
+	current := 0
+	switch {
+	case strings.HasPrefix(eventType, "tool.") && p.toolsetRepo != nil:
+		pkg, err := p.toolsetRepo.GetByName(ctx, payload.Name)
+		if err != nil || pkg == nil {
+			return false
+		}
+		current = pkg.UploadNumber
+	case strings.HasPrefix(eventType, "skill.") && p.skillRepo != nil:
+		sk, err := p.skillRepo.GetByName(ctx, payload.Name)
+		if err != nil || sk == nil {
+			return false
+		}
+		current = sk.UploadNumber
+	}
+	return current > payload.UploadNumber
+}
+
 func (p *RedeployPublisher) PublishOutboxEvent(ctx context.Context, event store.OutboxEvent) error {
 	var payload redeployPayload
 	if err := json.Unmarshal([]byte(event.Payload), &payload); err != nil {
 		return fmt.Errorf("outbox: invalid payload for event %s: %w", event.ID, err)
+	}
+	if p.supersededUpload(ctx, event.EventType, payload) {
+		p.logger.Debug("outbox: skipping the redeploy of an upload a newer upload replaced", "event", event.EventType, "name", payload.Name, "uploadNumber", payload.UploadNumber)
+		return nil
 	}
 
 	result := fanOutRedeploys(ctx, payload.AgentIDs,

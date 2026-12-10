@@ -19,10 +19,9 @@ import (
 
 const noticeMarkerFile = ".product-analytics-notice"
 
-const noticeText = `Agent Mesh collects usage data to help improve the product. It is
-anonymous until the SAM Desktop license is accepted, and linked to the
-Solace ID account that accepted it after that. It is on unless you turn it
-off. This setting applies to this installation.
+const noticeText = `Agent Mesh collects usage data to help improve the product. Your license
+agreement explains what is collected and how it is used. It is on unless you
+turn it off. This setting applies to this installation.
 
   Turn off: sam analytics disable
   Turn on:  sam analytics enable

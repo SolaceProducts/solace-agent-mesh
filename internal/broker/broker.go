@@ -109,6 +109,8 @@ func (s BindState) String() string {
 	return "active"
 }
 
+const DefaultMaxRedelivery = 5
+
 type QueueOptions struct {
 	Named bool
 
@@ -121,6 +123,8 @@ type QueueOptions struct {
 	RespectTTL bool
 
 	QuotaMB uint
+
+	SilentDiscard bool
 
 	OnBindState func(BindState)
 }
@@ -160,6 +164,17 @@ func Bound(b Broker, q Queue) bool {
 	return true
 }
 
+type InMemory interface {
+	InMemorySince() (time.Time, bool)
+}
+
+func InMemorySince(b Broker) (time.Time, bool) {
+	if m, ok := b.(InMemory); ok {
+		return m.InMemorySince()
+	}
+	return time.Time{}, false
+}
+
 type Message struct {
 	ID string
 
@@ -180,6 +195,8 @@ type Message struct {
 	Redelivered bool
 
 	ReplicationGroupMessageID string
+
+	SentAt time.Time
 
 	redeliveries int
 

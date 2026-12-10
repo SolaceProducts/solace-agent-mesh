@@ -22,6 +22,7 @@ func workflowInputOutputs(supplied map[string]any) map[string]map[string]any {
 }
 
 func TestResolveValue_UnsuppliedWorkflowInput_KeyIsOmitted(t *testing.T) {
+	t.Parallel()
 	outputs := workflowInputOutputs(map[string]any{"supplied": "yes"})
 	input := map[string]any{
 		"present": "{{workflow.input.supplied}}",
@@ -45,6 +46,7 @@ func TestResolveValue_UnsuppliedWorkflowInput_KeyIsOmitted(t *testing.T) {
 }
 
 func TestResolveValue_ExplicitNullWorkflowInput_IsStillSent(t *testing.T) {
+	t.Parallel()
 	outputs := workflowInputOutputs(map[string]any{"format": nil})
 
 	got, err := ResolveValue(map[string]any{"format": "{{workflow.input.format}}"}, outputs)
@@ -62,6 +64,7 @@ func TestResolveValue_ExplicitNullWorkflowInput_IsStillSent(t *testing.T) {
 }
 
 func TestResolveValue_UnsuppliedWorkflowInput_NestedAndListPositions(t *testing.T) {
+	t.Parallel()
 	outputs := workflowInputOutputs(map[string]any{"supplied": "yes"})
 
 	t.Run("nested map key is dropped", func(t *testing.T) {
@@ -113,6 +116,7 @@ func TestResolveValue_UnsuppliedWorkflowInput_NestedAndListPositions(t *testing.
 }
 
 func TestResolveValue_UnsuppliedWorkflowInput_EmbeddedReferenceUnchanged(t *testing.T) {
+	t.Parallel()
 	outputs := workflowInputOutputs(map[string]any{"supplied": "yes"})
 
 	got, err := ResolveValue(map[string]any{"path": "dir/{{workflow.input.never_supplied}}.txt"}, outputs)
@@ -126,6 +130,7 @@ func TestResolveValue_UnsuppliedWorkflowInput_EmbeddedReferenceUnchanged(t *test
 }
 
 func TestResolveValue_Coalesce_AbsenceHandling(t *testing.T) {
+	t.Parallel()
 	outputs := map[string]map[string]any{
 		"workflow_input": {"output": map[string]any{"explicitNull": nil}},
 		"ran":            {"output": map[string]any{}},
@@ -189,6 +194,7 @@ func TestResolveValue_Coalesce_AbsenceHandling(t *testing.T) {
 }
 
 func TestResolveValue_UnsuppliedNestedField_KeyIsOmitted(t *testing.T) {
+	t.Parallel()
 	outputs := workflowInputOutputs(map[string]any{
 		"address": map[string]any{"city": "Ottawa"},
 	})
@@ -211,6 +217,7 @@ func TestResolveValue_UnsuppliedNestedField_KeyIsOmitted(t *testing.T) {
 }
 
 func TestResolveValue_SuppliedInputTooShallowToNavigate_KeepsTheKey(t *testing.T) {
+	t.Parallel()
 	outputs := workflowInputOutputs(map[string]any{"user": "12345"})
 
 	got, err := ResolveValue(map[string]any{"userId": "{{workflow.input.user.id}}"}, outputs)
@@ -228,6 +235,7 @@ func TestResolveValue_SuppliedInputTooShallowToNavigate_KeepsTheKey(t *testing.T
 }
 
 func TestResolveOutputMapping_UnsuppliedWorkflowInput_KeepsTheKeyAsNull(t *testing.T) {
+	t.Parallel()
 	outputs := workflowInputOutputs(map[string]any{"supplied": "yes"})
 	mapping := map[string]any{
 		"echo":     "{{workflow.input.supplied}}",
@@ -294,6 +302,7 @@ func (t *argRecordingTool) Execute(_ context.Context, args map[string]any, _ *to
 }
 
 func TestDispatchToolNode_UnsuppliedWorkflowInput_NotSentToTheTool(t *testing.T) {
+	t.Parallel()
 	node := &NodeConfig{ID: "create", Type: "tool", ToolName: "create_draft", Input: map[string]any{
 		"to":     "{{workflow.input.to}}",
 		"userId": "{{workflow.input.userId}}",
@@ -345,6 +354,7 @@ func TestDispatchToolNode_UnsuppliedWorkflowInput_NotSentToTheTool(t *testing.T)
 }
 
 func TestBuildRequestParts_UnsuppliedWorkflowInput_AbsentFromTheAgentRequest(t *testing.T) {
+	t.Parallel()
 	node := &NodeConfig{ID: "draft", Type: "agent", AgentName: "agentA", Input: map[string]any{
 		"to":     "{{workflow.input.to}}",
 		"userId": "{{workflow.input.userId}}",
@@ -387,6 +397,7 @@ func TestBuildRequestParts_UnsuppliedWorkflowInput_AbsentFromTheAgentRequest(t *
 }
 
 func TestBuildRequestParts_AllKeysDropped_StillShipsAnEmptyInputPart(t *testing.T) {
+	t.Parallel()
 	for _, nodeType := range []string{"agent", "workflow"} {
 		t.Run(nodeType, func(t *testing.T) {
 			node := &NodeConfig{ID: "only", Type: nodeType, AgentName: "agentA", WorkflowName: "childWf",
@@ -434,6 +445,7 @@ func TestBuildRequestParts_AllKeysDropped_StillShipsAnEmptyInputPart(t *testing.
 }
 
 func TestOutputMappingNull_SurvivesAParentsStrictReference(t *testing.T) {
+	t.Parallel()
 	childMapping := map[string]any{"optional": "{{workflow.input.never_supplied}}"}
 	childOutput, err := resolveOutputMapping(childMapping, workflowInputOutputs(map[string]any{}), nil)
 	if err != nil {
@@ -462,6 +474,7 @@ func TestOutputMappingNull_SurvivesAParentsStrictReference(t *testing.T) {
 }
 
 func TestResolveNodeInput_UnsuppliedWorkflowInput_AbsentFromTheJSON(t *testing.T) {
+	t.Parallel()
 	node := &NodeConfig{ID: "create", Type: "tool", ToolName: "create_draft", Input: map[string]any{
 		"to":     "{{workflow.input.to}}",
 		"userId": "{{workflow.input.userId}}",

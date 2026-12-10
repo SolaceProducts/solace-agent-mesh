@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"testing"
 
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/runas"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 )
 
@@ -51,7 +52,7 @@ func TestCreateGateway_EventMesh_AWEShapeMigratedAndPersisted(t *testing.T) {
 		},
 	}
 
-	resp, err := svc.Create(context.Background(), req, "user1")
+	resp, err := svc.Create(context.Background(), req, runas.PlatformCaller("user1"))
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -109,7 +110,7 @@ func TestCreateGateway_EventMesh_DynamicTargetRejected(t *testing.T) {
 		},
 	}
 
-	_, err := svc.Create(context.Background(), req, "user1")
+	_, err := svc.Create(context.Background(), req, runas.PlatformCaller("user1"))
 	if err == nil {
 		t.Fatal("expected ValidationError for dynamic target, got nil")
 	}

@@ -31,7 +31,7 @@ func ExtractAppConfigMap(cfg config.Config) map[string]any {
 	for _, key := range []string{
 		"worker_id", "namespace", "default_timeout_seconds",
 		"skills_dir", "toolsets_dir", "sandbox", "artifact_service",
-		"volume_root",
+		"volume_root", "volume_service",
 		"packages_dir", "tools_dir",
 		"model",
 		config.KeyToolModelAlias,

@@ -612,7 +612,7 @@ func waitSkillsDiscovered(ctx context.Context, c *Client, uploaded []skillOpResu
 			return sk.DiscoveryStatus, nil
 		})
 		switch {
-		case isForbidden(err):
+		case IsForbidden(err):
 			return false
 		case err != nil:
 			res.Err = &skillDiscoveryError{ID: res.Op.ID, Name: res.Op.Name, PollErr: err}
@@ -652,7 +652,7 @@ func holdAgentsOnUndiscoveredSkills(plan *agentKindPlan, undiscovered map[string
 	return &ready, held
 }
 
-func isForbidden(err error) bool {
+func IsForbidden(err error) bool {
 	httpErr, ok := errors.AsType[*HTTPError](err)
 	return ok && httpErr.StatusCode == http.StatusForbidden
 }

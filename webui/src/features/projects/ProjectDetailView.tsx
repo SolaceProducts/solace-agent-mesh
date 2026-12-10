@@ -19,7 +19,7 @@ import { isProjectTextOverLimit, useProjectFieldLimits, validateProjectName } fr
 import { Footer, Header, MessageBanner } from "@/common";
 import { useIsMobile, useIsProjectOwner, useIsProjectSharingEnabled, useSessionStorage } from "@/hooks";
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Spinner, Tabs, TabsList, TabsTrigger } from "@/ui";
-import { cn } from "@/utils";
+import { cn, getErrorMessage } from "@/utils";
 
 import { DefaultAgentSection } from "./DefaultAgentSection";
 import { DeleteProjectDialog } from "./DeleteProjectDialog";
@@ -180,7 +180,7 @@ export const ProjectDetailView = ({ project, onBack, onStartNewChat, onChatClick
             setIsDeleteDialogOpen(false);
             onBack();
         } catch (error) {
-            console.error("Failed to delete project:", error);
+            addNotification(getErrorMessage(error, "The project could not be deleted. Try again."), "warning");
         } finally {
             setIsDeleting(false);
         }

@@ -79,8 +79,8 @@ func TestConnectorIsAgentOnly_AgreesWithTheDescribePath(t *testing.T) {
 	agentOnlyDescriber := reflect.ValueOf((*ToolDescriber).describeAgentOnlyConnector).Pointer()
 	for connType, describe := range connectorDescribers {
 		describedAgentOnly := reflect.ValueOf(describe).Pointer() == agentOnlyDescriber
-		if connectorIsAgentOnly(connType) != describedAgentOnly {
-			t.Errorf("connector type %q: connectorIsAgentOnly = %v but describe-tools agent-only = %v", connType, connectorIsAgentOnly(connType), describedAgentOnly)
+		if connectorIsAgentOnly(connType, "") != describedAgentOnly {
+			t.Errorf("connector type %q: connectorIsAgentOnly = %v but describe-tools agent-only = %v", connType, connectorIsAgentOnly(connType, ""), describedAgentOnly)
 		}
 	}
 }

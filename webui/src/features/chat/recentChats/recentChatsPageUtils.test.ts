@@ -11,7 +11,7 @@ import { NO_PROJECT_LABEL, NO_PROJECT_VALUE, UNRESOLVED_PROJECT_FILTER } from "@
 
 import type { Session } from "@/types";
 
-import { collectMessageTexts, filterSessions, resolveProjectFilterId, sortSharedChats } from "./recentChatsPageUtils";
+import { collectMessageTexts, filterSessions, recentChatsPath, recentChatsTabFor, resolveProjectFilterId, sortSharedChats, tabFromSearchParam } from "./recentChatsPageUtils";
 
 const mk = (p: Partial<Session>): Session => p as Session;
 
@@ -82,7 +82,6 @@ describe("sortSharedChats", () => {
         accessLevel: "resource_viewer",
         sharedAt: new Date(sharedAtMs).toISOString(),
         shareUrl: `https://example.com/${id}`,
-        sessionId: null,
     });
 
     test("orders most recently shared first", () => {
@@ -131,5 +130,51 @@ describe("resolveProjectFilterId", () => {
 
     test("sends the value the gateway recognises", () => {
         expect(NO_PROJECT_VALUE).toBe("__no_project__");
+    });
+});
+
+describe("recentChatsTabFor", () => {
+    const sessions = [mk({ id: "chat-1", source: "chat" }), mk({ id: "task-1", source: "scheduler" })];
+
+    test("a shared chat opens the Shared with Me tab", () => {
+        expect(recentChatsTabFor({ kind: "shared", id: "share-1" }, sessions)).toBe("shared");
+    });
+
+    test("a scheduled task's chat opens the Scheduled Tasks tab", () => {
+        expect(recentChatsTabFor({ kind: "session", id: "task-1" }, sessions)).toBe("scheduler");
+    });
+
+    test("an own chat opens the Chats tab", () => {
+        expect(recentChatsTabFor({ kind: "session", id: "chat-1" }, sessions)).toBe("chat");
+    });
+
+    test("a chat that is not in the recent list, or no open chat, opens the Chats tab", () => {
+        expect(recentChatsTabFor({ kind: "session", id: "older" }, sessions)).toBe("chat");
+        expect(recentChatsTabFor(null, sessions)).toBe("chat");
+    });
+});
+
+describe("recentChatsPath", () => {
+    test("names every tab but Chats in the URL", () => {
+        expect(recentChatsPath("/recent-chats", "chat")).toBe("/recent-chats");
+        expect(recentChatsPath("/recent-chats", "scheduler")).toBe("/recent-chats?tab=scheduler");
+        expect(recentChatsPath("/recent-chats", "shared")).toBe("/recent-chats?tab=shared");
+    });
+});
+
+describe("tabFromSearchParam", () => {
+    const allOn = { agentMode: false, chatSharingEnabled: true, schedulerEnabled: true };
+
+    test("opens the tab the URL names", () => {
+        expect(tabFromSearchParam("shared", allOn)).toBe("shared");
+        expect(tabFromSearchParam("scheduler", allOn)).toBe("scheduler");
+        expect(tabFromSearchParam(null, allOn)).toBe("chat");
+    });
+
+    test("falls back to Chats for a tab that is turned off, unknown, or in agent mode", () => {
+        expect(tabFromSearchParam("shared", { ...allOn, chatSharingEnabled: false })).toBe("chat");
+        expect(tabFromSearchParam("scheduler", { ...allOn, schedulerEnabled: false })).toBe("chat");
+        expect(tabFromSearchParam("bogus", allOn)).toBe("chat");
+        expect(tabFromSearchParam("scheduler", { ...allOn, agentMode: true })).toBe("chat");
     });
 });

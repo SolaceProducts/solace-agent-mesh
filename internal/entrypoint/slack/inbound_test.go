@@ -99,8 +99,9 @@ func TestInbound_ReplayedOnOtherInstance(t *testing.T) {
 	inst, api := newSlackInstances(t, 2, SlackConfig{InitialStatusMessage: "Working on it"})
 	dead, survivor := inst[0], inst[1]
 	key := inboundMessageKey(twoInstanceChannel, twoInstanceThread)
-	if _, err := dead.core.AcceptInbound(t.Context(), key, string(eventPayload(t, dmEvent()))); err != nil {
-		t.Fatal(err)
+	claim, err := store.NewEntrypointInboundRepo(dead.core.Store()).Claim(t.Context(), "test-gw", key, string(eventPayload(t, dmEvent())), time.Minute)
+	if err != nil || claim.Outcome != store.ClaimAcquired {
+		t.Fatalf("seed claim = %+v, %v", claim, err)
 	}
 
 	lapsed, err := store.NewEntrypointInboundRepo(survivor.core.Store()).TakeLapsed(t.Context(), "test-gw", 0, 10)

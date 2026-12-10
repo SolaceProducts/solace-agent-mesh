@@ -378,6 +378,10 @@ func (c *BrokerClient) PublishTask(ctx context.Context, params PublishTaskParams
 	if beforePublish != nil {
 		beforePublish(taskID, traceID)
 	}
+	if err := ctx.Err(); err != nil {
+		c.unbindTask(taskID)
+		return taskID, fmt.Errorf("eval broker client: publish: %w", err)
+	}
 	if err := c.broker.Publish(ctx, out.Topic, out); err != nil {
 		c.unbindTask(taskID)
 		return taskID, fmt.Errorf("eval broker client: publish: %w", err)

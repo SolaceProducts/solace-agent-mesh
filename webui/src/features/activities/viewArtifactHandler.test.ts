@@ -14,7 +14,7 @@ import { viewArtifactHandler } from "./viewArtifactHandler";
 
 function mockChatContext(overrides: Partial<ChatContextValue> = {}): ChatContextValue {
     return {
-        handleSwitchSession: vi.fn().mockResolvedValue(undefined),
+        handleSwitchSession: vi.fn().mockResolvedValue(true),
         setActiveSidePanelTab: vi.fn(),
         setIsSidePanelCollapsed: vi.fn(),
         openArtifactForPreview: vi.fn().mockResolvedValue(null),
@@ -75,6 +75,21 @@ describe("viewArtifactHandler", () => {
         expect(ctx.handleSwitchSession).toHaveBeenCalledWith("session-1");
         expect(ctx.navigateArtifactVersion).not.toHaveBeenCalled();
         expect(navigate).toHaveBeenCalledWith("/chat");
+    });
+
+    test("opens nothing and stays put when the artifact's chat could not be opened", async () => {
+        const ctx = mockChatContext({ handleSwitchSession: vi.fn().mockResolvedValue(false) });
+
+        await viewArtifactHandler({ filename: "report.md", mimeType: "text/markdown", size: 1024, lastModified: ts, sessionId: "session-1" } as ArtifactInfo, 2, ctx, navigate);
+        await flushAnimationFrames();
+
+        expect(ctx.handleSwitchSession).toHaveBeenCalledWith("session-1");
+        expect(ctx.setActiveSidePanelTab).not.toHaveBeenCalled();
+        expect(ctx.setIsSidePanelCollapsed).not.toHaveBeenCalled();
+        expect(ctx.openArtifactForPreview).not.toHaveBeenCalled();
+        expect(ctx.navigateArtifactVersion).not.toHaveBeenCalled();
+        expect(navigate).not.toHaveBeenCalled();
+        expect(ctx.openSidePanelTab).not.toHaveBeenCalled();
     });
 
     test("calls openSidePanelTab after two animation frames", async () => {

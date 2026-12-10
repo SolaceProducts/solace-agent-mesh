@@ -8,9 +8,11 @@ package agent
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent/session"
@@ -232,12 +234,54 @@ func TestShapeToolsKeepsEveryToolAndPeerFiles(t *testing.T) {
 
 var testStubBatchBytes = llm.ToolResultStubBatchBytes("gemini", "")
 
+const (
+	kib                  = 1024
+	restorableTestBytes  = 200 * kib
+	restorableTestFile   = "tool_result_0123456789ab.json"
+	restorableTestPrefix = "a"
+	triggerBytes         = (stubTriggerTokens - stubNextResultMargin) * 4
+	clearStepBytes       = 80_000
+)
+
 func toolTurn(id string, size int) []llm.ChatMessage {
 	return []llm.ChatMessage{
 		{Role: "user", Content: "q " + id},
 		{Role: "tool", Content: strings.Repeat("r", size), ContentBlocks: []llm.ContentBlock{{Type: "text"}}, ToolCallID: id, WithheldBytes: 99},
 		{Role: "assistant", Content: "answer " + id},
 	}
+}
+
+func keptResults() []llm.ChatMessage {
+	return slices.Concat(toolTurn("kept1", 10), toolTurn("kept2", 10), toolTurn("kept3", 10))
+}
+
+func padTurn() []llm.ChatMessage {
+	return []llm.ChatMessage{{Role: "user", Content: strings.Repeat("p", triggerBytes)}, {Role: "assistant", Content: "ok"}}
+}
+
+func triggeredHistory(sizes ...int) []llm.ChatMessage {
+	history := padTurn()
+	for i, size := range sizes {
+		history = slices.Concat(history, toolTurn(fmt.Sprintf("c%d", i), size))
+	}
+	return slices.Concat(history, keptResults())
+}
+
+func namedToolTurn(id, toolName, content string, ref *llm.ResultArtifactRef) []llm.ChatMessage {
+	return []llm.ChatMessage{
+		{Role: "user", Content: "q " + id},
+		{Role: "assistant", ToolCalls: []llm.ToolCall{{ID: id, Name: toolName, Arguments: `{"x":1}`}}},
+		{Role: "tool", Content: content, ToolCallID: id, ResultArtifact: ref},
+		{Role: "assistant", Content: "answer " + id},
+	}
+}
+
+func restorableContent() string {
+	return restorableTestPrefix + strings.Repeat("é", restorableTestBytes/2)
+}
+
+func restorableRef(content string) *llm.ResultArtifactRef {
+	return &llm.ResultArtifactRef{Filename: restorableTestFile, Version: 2, Bytes: int64(len(content))}
 }
 
 func stubbedIDs(history []llm.ChatMessage) []string {
@@ -250,54 +294,61 @@ func stubbedIDs(history []llm.ChatMessage) []string {
 	return ids
 }
 
-func TestStubToolResultsKeepsEverythingButToolOutput(t *testing.T) {
-	history := []llm.ChatMessage{
-		{Role: "user", Content: "q"},
-		{Role: "tool", Content: "big result", ToolCallID: "c1"},
-		{Role: "tool", Content: "", ToolCallID: "c2"},
-		{Role: "assistant", Content: "answer"},
+func requireOnlyToolOutputChanged(t *testing.T, before, after []llm.ChatMessage) {
+	t.Helper()
+	if len(before) != len(after) {
+		t.Fatalf("history has %d messages after stubbing, want %d", len(after), len(before))
 	}
-
-	got := stubToolResults(history, 0)
-
-	if ids := stubbedIDs(got); !slices.Equal(ids, []string{"c1", "c2"}) {
-		t.Errorf("stubbed %v, want every replayed result, the empty one included", ids)
-	}
-	if got[0].Content != "q" || got[3].Content != "answer" || history[1].Content != "big result" {
-		t.Error("only the replayed tool output may change, and the input must not")
-	}
-}
-
-func TestStubToolResultsKeepsResultsUntilTheBatchFills(t *testing.T) {
-	quarter := testStubBatchBytes / 4
-	history := slices.Concat(toolTurn("c1", quarter), toolTurn("c2", quarter))
-
-	got := stubToolResults(history, testStubBatchBytes)
-
-	if ids := stubbedIDs(got); len(ids) != 0 {
-		t.Errorf("stubbed %v, want no result stubbed while the replayed results are under one batch", ids)
-	}
-	for _, m := range got {
-		if m.Role == "tool" && m.WithheldBytes != 99 {
-			t.Errorf("kept result %s books %d withheld bytes, want its 99: the prompt still carries its reference", m.ToolCallID, m.WithheldBytes)
+	for i := range before {
+		if before[i].Role == "tool" {
+			if after[i].ToolCallID != before[i].ToolCallID {
+				t.Errorf("message %d lost its call id: %+v", i, after[i])
+			}
+			continue
+		}
+		if !reflect.DeepEqual(before[i], after[i]) {
+			t.Errorf("message %d changed from %+v to %+v, want only tool output to change", i, before[i], after[i])
 		}
 	}
 }
 
-func TestStubToolResultsBatchBoundaryEdges(t *testing.T) {
-	batch := testStubBatchBytes
+func TestStubToolResultsWaitsForALargeHistory(t *testing.T) {
+	withOldResult := func(size int) []llm.ChatMessage {
+		return slices.Concat(
+			[]llm.ChatMessage{{Role: "user", Content: "q c0"}, {Role: "tool", Content: strings.Repeat("r", size), ToolCallID: "c0"}, {Role: "assistant", Content: "answer c0"}},
+			keptResults(),
+		)
+	}
+	fixedBytes := int(promptTextBytes(withOldResult(0)))
+	cases := []struct {
+		name string
+		size int
+		want []string
+	}{
+		{"one byte under 100,000 estimated tokens clears nothing", triggerBytes - fixedBytes - 1, nil},
+		{"exactly 100,000 estimated tokens clears", triggerBytes - fixedBytes, []string{"c0"}},
+		{"a small history clears nothing", 3 * kib, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := stubToolResults(withOldResult(tc.size), stubPolicy{})
+
+			if ids := stubbedIDs(got); !slices.Equal(ids, tc.want) {
+				t.Errorf("cleared %v, want %v", ids, tc.want)
+			}
+		})
+	}
+}
+
+func TestStubToolResultsNeverClearsTheThreeMostRecentResults(t *testing.T) {
 	cases := []struct {
 		name  string
 		sizes []int
 		want  []string
 	}{
-		{"a result straddling the boundary is stubbed", []int{batch * 5 / 8, batch * 5 / 8, batch * 5 / 8}, []string{"c0", "c1"}},
-		{"exactly one batch stubs every result", []int{batch / 2, batch / 2}, []string{"c0", "c1"}},
-		{"one byte under a batch stubs nothing", []int{batch / 2, batch/2 - 1}, nil},
-		{"one byte over a batch keeps the result starting on it", []int{batch / 2, batch / 2, 1}, []string{"c0", "c1"}},
-		{"a single result larger than a batch is stubbed", []int{batch + batch/4}, []string{"c0"}},
-		{"an empty result before the boundary is stubbed", []int{0, batch}, []string{"c0", "c1"}},
-		{"an empty result on the boundary is kept", []int{batch, 0}, []string{"c0"}},
+		{"three results are all kept", []int{200 * kib, 200 * kib, 200 * kib}, nil},
+		{"the fourth from the end is the newest one cleared", []int{200 * kib, 200 * kib, 200 * kib, 200 * kib}, []string{"c0"}},
+		{"six results clear only the three oldest", []int{100 * kib, 100 * kib, 100 * kib, 100 * kib, 100 * kib, 100 * kib}, []string{"c0", "c1", "c2"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -306,68 +357,170 @@ func TestStubToolResultsBatchBoundaryEdges(t *testing.T) {
 				history = slices.Concat(history, toolTurn(fmt.Sprintf("c%d", i), size))
 			}
 
-			got := stubToolResults(history, testStubBatchBytes)
+			got := stubToolResults(history, stubPolicy{})
 
 			if ids := stubbedIDs(got); !slices.Equal(ids, tc.want) {
-				t.Errorf("stubbed %v, want %v", ids, tc.want)
+				t.Errorf("cleared %v, want %v", ids, tc.want)
 			}
+			requireOnlyToolOutputChanged(t, history, got)
+		})
+	}
+}
+
+func TestStubToolResultsKeepsBookedBytesOfWhatItKeepsAndBooksWhatTheNoteKeepsOut(t *testing.T) {
+	history := slices.Concat(toolTurn("c0", 200*kib), toolTurn("c1", 200*kib), toolTurn("c2", 200*kib), toolTurn("c3", 200*kib))
+
+	got := stubToolResults(history, stubPolicy{})
+
+	for i, m := range got {
+		if m.Role != "tool" {
+			continue
+		}
+		want, wantBlocks := int64(99), 1
+		if m.Content == stubbedToolResult {
+			want, wantBlocks = 99+int64(len(history[i].Content))-placeholderBytes, 0
+		}
+		if m.WithheldBytes != want || len(m.ContentBlocks) != wantBlocks {
+			t.Errorf("result %s books %d withheld bytes with %d blocks, want %d with %d", m.ToolCallID, m.WithheldBytes, len(m.ContentBlocks), want, wantBlocks)
+		}
+	}
+	if history[1].Content != strings.Repeat("r", 200*kib) {
+		t.Error("the input history must not change")
+	}
+}
+
+func TestStubToolResultsStepEdges(t *testing.T) {
+	cases := []struct {
+		name  string
+		sizes []int
+		batch int
+		want  []string
+	}{
+		{"results under one step clear nothing", []int{40_000, 39_999}, 0, nil},
+		{"exactly one step clears every result starting inside it", []int{40_000, 40_000}, 0, []string{"c0", "c1"}},
+		{"a result starting past the boundary stays", []int{50_000, 50_000, 50_000}, 0, []string{"c0", "c1"}},
+		{"a single result of at least a step is cleared", []int{100_000}, 0, []string{"c0"}},
+		{"results under the minimum are never counted or cleared", []int{stubMinResultBytes - 1, 100_000}, 0, []string{"c1"}},
+		{"a result of exactly the minimum counts", []int{stubMinResultBytes, 100_000}, 0, []string{"c0", "c1"}},
+		{"the Gemini batch is smaller than a step and changes nothing", []int{50_000, 50_000, 50_000}, testStubBatchBytes, []string{"c0", "c1"}},
+		{"a batch larger than a step widens it", []int{50_000, 50_000, 50_000}, 160_000, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			history := triggeredHistory(tc.sizes...)
+
+			got := stubToolResults(history, stubPolicy{batchBytes: tc.batch})
+
+			if ids := stubbedIDs(got); !slices.Equal(ids, tc.want) {
+				t.Errorf("cleared %v, want %v", ids, tc.want)
+			}
+		})
+	}
+}
+
+func TestStubToolResultsOnlyGrowsBetweenStepBoundaries(t *testing.T) {
+	const turns = 30
+	const resultSize = 10 * kib
+	var history, previous []llm.ChatMessage
+	rewrites := 0
+	for turn := range turns {
+		earlier := len(history)
+		history = slices.Concat(history, toolTurn(fmt.Sprintf("c%d", turn), resultSize))
+		got := stubToolResults(slices.Concat(padTurn(), history, keptResults()), stubPolicy{})
+		if previous != nil {
+			for _, id := range stubbedIDs(previous) {
+				if !slices.Contains(stubbedIDs(got), id) {
+					t.Fatalf("turn %d un-clears %s, which an earlier turn already cleared", turn, id)
+				}
+			}
+			offset := len(padTurn())
+			if !slices.EqualFunc(previous[offset:offset+earlier], got[offset:offset+earlier], func(a, b llm.ChatMessage) bool { return a.Content == b.Content }) {
+				rewrites++
+			}
+		}
+		previous = got
+	}
+	if maxRewrites := turns * resultSize / clearStepBytes; rewrites == 0 || rewrites > maxRewrites {
+		t.Errorf("earlier history changed on %d of %d turns, want between 1 and %d: once per step of results", rewrites, turns, maxRewrites)
+	}
+}
+
+func TestStubToolResultsLeavesAReferenceToTheSavedResult(t *testing.T) {
+	content := restorableContent()
+	history := slices.Concat(padTurn(), namedToolTurn("c0", "lookup", content, restorableRef(content)), keptResults())
+	at := len(padTurn()) + 2
+	want := "[The result of lookup (204801 bytes) is left out to save space. It was saved as artifact \"tool_result_0123456789ab.json\" version 2; read it with load_artifact, or search it with artifact_grep if available, and call lookup again only if the user asks for current data. It began: aééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé]"
+
+	first := stubToolResults(history, stubPolicy{})
+	second := stubToolResults(history, stubPolicy{})
+
+	if first[at].Content != want {
+		t.Errorf("reference =\n%s\nwant\n%s", first[at].Content, want)
+	}
+	if second[at].Content != first[at].Content {
+		t.Error("the same history must clear to the same bytes every request, or the prompt cache misses")
+	}
+	if history[at].Content != content {
+		t.Error("the input history must not change")
+	}
+	requireOnlyToolOutputChanged(t, history, first)
+}
+
+func TestStubToolResultsWithoutASavedResult(t *testing.T) {
+	big := strings.Repeat("r", restorableTestBytes)
+	cases := []struct {
+		name string
+		turn []llm.ChatMessage
+		want string
+	}{
+		{"a tool with no saved copy gets the plain note", namedToolTurn("c0", "lookup", big, nil), stubbedToolResult},
+		{"a result whose call is not in the history gets the plain note", toolTurn("c0", restorableTestBytes), stubbedToolResult},
+		{
+			"load_artifact says the same read can be repeated", namedToolTurn("c0", "load_artifact", big, nil),
+			"[The output of load_artifact is left out to save space. It reads from a saved artifact, so repeat the same call if you need it again.]",
+		},
+		{
+			"artifact_grep says the same read can be repeated", namedToolTurn("c0", "artifact_grep", big, nil),
+			"[The output of artifact_grep is left out to save space. It reads from a saved artifact, so repeat the same call if you need it again.]",
+		},
+		{
+			"query_data_with_sql says the same read can be repeated", namedToolTurn("c0", "query_data_with_sql", big, nil),
+			"[The output of query_data_with_sql is left out to save space. It reads from a saved artifact, so repeat the same call if you need it again.]",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := stubToolResults(slices.Concat(padTurn(), tc.turn, keptResults()), stubPolicy{})
+
 			for _, m := range got {
-				if m.Role != "tool" {
-					continue
-				}
-				want, wantBlocks := int64(99), 1
-				if m.Content == stubbedToolResult {
-					want, wantBlocks = 0, 0
-				}
-				if m.WithheldBytes != want {
-					t.Errorf("result %s books %d withheld bytes, want %d", m.ToolCallID, m.WithheldBytes, want)
-				}
-				if len(m.ContentBlocks) != wantBlocks {
-					t.Errorf("result %s carries %d content blocks, want %d", m.ToolCallID, len(m.ContentBlocks), wantBlocks)
+				if m.ToolCallID == "c0" && m.Content != tc.want {
+					t.Errorf("result replayed as %q, want %q", m.Content, tc.want)
 				}
 			}
 		})
 	}
 }
 
-func TestStubToolResultsStubsEveryResultThatStartsBeforeTheBoundary(t *testing.T) {
-	half := testStubBatchBytes / 2
-	history := slices.Concat(toolTurn("c1", half), toolTurn("c2", half), toolTurn("c3", half), toolTurn("c4", half/4))
+func TestBuildMessagesReplaysASavedResultAsAReference(t *testing.T) {
+	agent, _, _ := newTestAgent()
+	content := restorableContent()
+	rows := llmMessagesToSessionMessages(slices.Concat(
+		padTurn(), namedToolTurn("c0", "lookup", content, restorableRef(content)), keptResults(),
+	), "task-1")
+	sess := &session.Session{SessionID: "sess", Messages: rows}
 
-	got := stubToolResults(history, testStubBatchBytes)
+	messages, _ := agent.buildMessages(context.Background(), nil, sess, "next", gatewayContext{})
 
-	if ids := stubbedIDs(got); !slices.Equal(ids, []string{"c1", "c2"}) {
-		t.Errorf("stubbed %v, want c1 and c2, which start before the first batch boundary; c3 starts on it", ids)
-	}
-	if got[0].Content != "q c1" || got[2].Content != "answer c1" || history[1].Content == stubbedToolResult {
-		t.Error("only replayed tool output may change, and the input must not")
-	}
-	if got[1].ToolCallID != "c1" {
-		t.Errorf("stubbed result lost its call id: %+v", got[1])
-	}
-}
-
-func TestStubToolResultsOnlyGrowsBetweenBoundaries(t *testing.T) {
-	resultSize := testStubBatchBytes / 5
-	var history []llm.ChatMessage
-	var previous []llm.ChatMessage
-	rewrites := 0
-	for turn := range 20 {
-		history = slices.Concat(history, toolTurn(fmt.Sprintf("c%d", turn), resultSize))
-		got := stubToolResults(history, testStubBatchBytes)
-		for i := range previous {
-			if previous[i].Content != got[i].Content {
-				rewrites++
-				break
-			}
+	var replayed string
+	for _, m := range messages {
+		if m.Role == "tool" && m.ToolCallID == "c0" {
+			replayed = m.Content
 		}
-		if previous != nil && len(stubbedIDs(previous)) > len(stubbedIDs(got)) {
-			t.Fatalf("turn %d stubs fewer results than the turn before", turn)
-		}
-		previous = got
 	}
-	if want := 20 * resultSize / testStubBatchBytes; rewrites != want {
-		t.Errorf("earlier history changed on %d of 20 turns, want %d: once per batch of results", rewrites, want)
+	for _, want := range []string{"The result of lookup", `artifact "tool_result_0123456789ab.json" version 2`, "call lookup again only if the user asks for current data"} {
+		if !strings.Contains(replayed, want) {
+			t.Errorf("replayed result %q lacks %q", replayed, want)
+		}
 	}
 }
 
@@ -395,5 +548,197 @@ func TestPromptWithEmbedsOnTeachesTheChatEmbeds(t *testing.T) {
 	}
 	if strings.Contains(got, "Using Dynamic Embeds") {
 		t.Error("the prompt must not carry the full embed guide")
+	}
+}
+
+var coldTestStart = time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
+
+func timedTurn(id string, size int, at time.Time) []llm.ChatMessage {
+	turn := toolTurn(id, size)
+	for i := range turn {
+		turn[i].Timestamp = at
+	}
+	return turn
+}
+
+func timedHistory(sizes []int, gaps []time.Duration) []llm.ChatMessage {
+	var history []llm.ChatMessage
+	at := coldTestStart
+	for i, size := range sizes {
+		if i > 0 {
+			at = at.Add(gaps[i-1])
+		}
+		history = slices.Concat(history, timedTurn(fmt.Sprintf("c%d", i), size, at))
+	}
+	return history
+}
+
+func evenGaps(n int, gap time.Duration) []time.Duration {
+	gaps := make([]time.Duration, n)
+	for i := range gaps {
+		gaps[i] = gap
+	}
+	return gaps
+}
+
+func lastStamp(history []llm.ChatMessage) time.Time {
+	return history[len(history)-1].Timestamp
+}
+
+func TestStubToolResultsClearsAtColdStartsOnlyWithTheFlag(t *testing.T) {
+	const ttl = 5 * time.Minute
+	oneMinute := evenGaps(4, time.Minute)
+	coldBeforeLast := []time.Duration{time.Minute, time.Minute, time.Minute, 10 * time.Minute}
+	sizes := []int{30 * kib, 30 * kib, 30 * kib, 30 * kib, 30 * kib}
+	cases := []struct {
+		name  string
+		flag  bool
+		sizes []int
+		gaps  []time.Duration
+		ttl   time.Duration
+		idle  time.Duration
+		want  []string
+	}{
+		{"a warm request clears nothing", true, sizes, oneMinute, ttl, time.Minute, nil},
+		{"a cold current request clears everything outside the three newest results", true, sizes, oneMinute, ttl, ttl + time.Second, []string{"c0", "c1"}},
+		{"the same cold request clears nothing with the flag off", false, sizes, oneMinute, ttl, ttl + time.Second, nil},
+		{"a gap of exactly the TTL is still warm", true, sizes, oneMinute, ttl, ttl, nil},
+		{"a cold request inside the history clears what precedes the three results before it", true, sizes, coldBeforeLast, ttl, time.Minute, []string{"c0"}},
+		{"a TTL of zero makes every request cold", true, sizes, oneMinute, 0, time.Second, []string{"c0", "c1"}},
+		{"a one hour TTL keeps a ten minute gap warm", true, sizes, evenGaps(4, 10*time.Minute), time.Hour, 10 * time.Minute, nil},
+		{"a one hour TTL goes cold after two hours", true, sizes, evenGaps(4, 10*time.Minute), time.Hour, 2 * time.Hour, []string{"c0", "c1"}},
+		{
+			"results under the minimum are never cleared", true,
+			[]int{stubMinResultBytes - 1, 30 * kib, 30 * kib, 30 * kib, 30 * kib}, oneMinute, ttl, time.Hour, []string{"c1"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			history := timedHistory(tc.sizes, tc.gaps)
+
+			got := stubToolResults(history, stubPolicy{clearOnColdCache: tc.flag, cacheTTL: tc.ttl, now: lastStamp(history).Add(tc.idle)})
+
+			if ids := stubbedIDs(got); !slices.Equal(ids, tc.want) {
+				t.Errorf("cleared %v, want %v", ids, tc.want)
+			}
+		})
+	}
+}
+
+func TestStubToolResultsNeverTreatsMissingTimestampsAsCold(t *testing.T) {
+	stamped := timedHistory([]int{30 * kib, 30 * kib, 30 * kib, 30 * kib, 30 * kib}, evenGaps(4, time.Minute))
+	unstamped := slices.Concat(toolTurn("c0", 30*kib), toolTurn("c1", 30*kib), toolTurn("c2", 30*kib), toolTurn("c3", 30*kib), toolTurn("c4", 30*kib))
+	cases := []struct {
+		name    string
+		history []llm.ChatMessage
+		policy  stubPolicy
+	}{
+		{"history without timestamps and a TTL of zero", unstamped, stubPolicy{clearOnColdCache: true, now: coldTestStart.Add(24 * time.Hour)}},
+		{"history without timestamps and a warm TTL", unstamped, stubPolicy{clearOnColdCache: true, cacheTTL: time.Minute, now: coldTestStart.Add(24 * time.Hour)}},
+		{"stamped history and a policy without a clock under a warm TTL", stamped, stubPolicy{clearOnColdCache: true, cacheTTL: time.Hour}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if ids := stubbedIDs(stubToolResults(tc.history, tc.policy)); len(ids) != 0 {
+				t.Errorf("cleared %v, want none", ids)
+			}
+		})
+	}
+}
+
+func TestStubToolResultsWarmRequestsAfterAColdOneReplayTheSameHistory(t *testing.T) {
+	const ttl = 5 * time.Minute
+	gaps := []time.Duration{time.Minute, time.Minute, time.Minute, 10 * time.Minute, time.Minute, time.Minute}
+	sizes := []int{30 * kib, 30 * kib, 30 * kib, 30 * kib, 30 * kib, 30 * kib, 30 * kib}
+	full := timedHistory(sizes, gaps)
+	var previous []llm.ChatMessage
+	for turns := 5; turns <= len(sizes); turns++ {
+		history := full[:turns*3]
+		got := stubToolResults(history, stubPolicy{clearOnColdCache: true, cacheTTL: ttl, now: lastStamp(history).Add(time.Minute)})
+		cleared := stubbedIDs(got)
+		if !slices.Equal(cleared, []string{"c0"}) {
+			t.Fatalf("with %d requests the warm request cleared %v, want only c0, the result before the three results ahead of the cold start", turns, cleared)
+		}
+		if previous != nil && !slices.EqualFunc(previous, got[:len(previous)], func(a, b llm.ChatMessage) bool { return a.Content == b.Content }) {
+			t.Fatalf("with %d requests the earlier history changed bytes, which would miss the prompt cache", turns)
+		}
+		previous = got
+	}
+}
+
+func TestStubToolResultsColdClearingAddsToTheSizeTrigger(t *testing.T) {
+	gaps := []time.Duration{time.Minute, time.Minute, time.Minute, 10 * time.Minute, time.Minute, time.Minute}
+	history := timedHistory([]int{150_000, 150_000, 150_000, 20_000, 20_000, 20_000, 10}, gaps)
+	now := lastStamp(history).Add(time.Minute)
+	cases := []struct {
+		name string
+		flag bool
+		want []string
+	}{
+		{"with the flag off only the size trigger clears", false, []string{"c0", "c1", "c2"}},
+		{"with the flag on the cold start also clears what the size trigger kept", true, []string{"c0", "c1", "c2", "c3"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := stubToolResults(history, stubPolicy{clearOnColdCache: tc.flag, cacheTTL: 5 * time.Minute, now: now})
+
+			if ids := stubbedIDs(got); !slices.Equal(ids, tc.want) {
+				t.Errorf("cleared %v, want %v", ids, tc.want)
+			}
+		})
+	}
+}
+
+func TestBuildMessagesClearsAtAColdStartUsingTheStoredTimestamps(t *testing.T) {
+	agent, _, _ := newTestAgent()
+	rows := llmMessagesToSessionMessages(slices.Concat(
+		namedToolTurn("c0", "lookup", strings.Repeat("r", 4*kib), nil), keptResults(),
+	), "task-1")
+	for i := range rows {
+		rows[i].Timestamp = coldTestStart
+	}
+	sess := &session.Session{SessionID: "sess", Messages: rows}
+	turns := historyTurns{stubs: stubPolicy{clearOnColdCache: true, cacheTTL: 5 * time.Minute, now: coldTestStart.Add(time.Hour)}}
+
+	messages, _ := agent.buildMessagesForTask(context.Background(), nil, sess, turns, "next", gatewayContext{})
+
+	for _, m := range messages {
+		if m.Role == "tool" && m.ToolCallID == "c0" && m.Content != stubbedToolResult {
+			t.Errorf("c0 replayed as %.60q, want it cleared by the cold request", m.Content)
+		}
+	}
+}
+
+func TestStubToolResultsTriggersEarlierOnAModelWithAPromptPriceTier(t *testing.T) {
+	const (
+		tierTokens        = 100_000
+		padBytes          = 55_000 * 4
+		oldResultBytes    = 100 * kib
+		overheadTokens    = 80_000
+		doubledTierTokens = 2 * tierTokens
+	)
+	history := slices.Concat(
+		[]llm.ChatMessage{{Role: "user", Content: strings.Repeat("p", padBytes)}, {Role: "assistant", Content: "ok"}},
+		toolTurn("c0", oldResultBytes),
+		keptResults(),
+	)
+	cases := []struct {
+		name   string
+		policy stubPolicy
+		want   []string
+	}{
+		{"a model without a tier waits for 100,000 projected tokens", stubPolicy{}, nil},
+		{"a tiered model clears at 85 percent of the tier", stubPolicy{tierTokens: tierTokens}, []string{"c0"}},
+		{"the system prompt and tool definitions count toward the projection", stubPolicy{tierTokens: doubledTierTokens, overheadBytes: overheadTokens * 4}, []string{"c0"}},
+		{"a tier far above the projection clears nothing", stubPolicy{tierTokens: 4 * tierTokens}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := stubToolResults(history, tc.policy)
+
+			if ids := stubbedIDs(got); !slices.Equal(ids, tc.want) {
+				t.Errorf("cleared %v, want %v", ids, tc.want)
+			}
+		})
 	}
 }

@@ -46,6 +46,10 @@ export const SCOPES = {
         read: collectionScope("analytics", "read"),
         read_content: collectionScope("analytics", "read_content"),
     },
+    memory: {
+        read: collectionScope("memory", "read"),
+        update: collectionScope("memory", "update"),
+    },
     activity: {
         readAny: anyInstanceScope("activity", "read"),
     },

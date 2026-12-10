@@ -23,11 +23,13 @@ const STUB_REPORT = {
     summaryScores: null,
     modelConfigs: [],
     runCount: 1,
+    cost: { total: "0.0991650000", trials: 8, pricedTrials: 4 },
 };
 
 const reports = vi.hoisted(() => ({
     lastOptions: undefined as { targetType?: string } | undefined,
     targets: [] as { name: string; targetType: "agent" | "workflow" }[],
+    rows: undefined as Record<string, unknown>[] | undefined,
 }));
 
 vi.mock("@/features/evaluations/hooks", async () => {
@@ -38,7 +40,7 @@ vi.mock("@/features/evaluations/hooks", async () => {
             reports.lastOptions = options;
             return {
                 data: {
-                    data: [STUB_REPORT],
+                    data: reports.rows ?? [STUB_REPORT],
                     meta: { pagination: { pageNumber: 1, pageSize: 20, count: 1, totalPages: 1, nextPage: null } },
                 },
                 isLoading: false,
@@ -82,9 +84,9 @@ vi.mock("@/api/evaluations/versioned", async () => {
 
 import { EvalOverviewPage } from "./EvalOverviewPage";
 
-function renderPage() {
+function renderPage(scopes?: string[]) {
     return render(
-        <StoryProvider>
+        <StoryProvider userContextValues={scopes ? { scopes, isSuperAdmin: false } : undefined}>
             <MemoryRouter initialEntries={["/evaluations/lab"]}>
                 <Routes>
                     <Route path="/evaluations/lab" element={<EvalOverviewPage />} />
@@ -246,5 +248,41 @@ describe("EvalOverviewPage — workflow targets", () => {
         expect(screen.queryByTestId("reportsTargetType")).toBeNull();
         expect(screen.getByText("All Agents")).toBeInTheDocument();
         expect(reports.lastOptions?.targetType).toBeUndefined();
+    });
+});
+
+describe("EvalOverviewPage — Experiment Report History cost", () => {
+    test("shows each report's estimated cost, with a Partial badge when only some runs are priced", async () => {
+        renderPage();
+        expect(await screen.findByRole("columnheader", { name: "Cost" })).toBeInTheDocument();
+        expect(screen.getByTestId("reportCost")).toHaveTextContent("$0.099");
+        expect(screen.getByTestId("reportCostPartial")).toHaveTextContent("Partial");
+    });
+
+    test("waits for a running report's spend instead of calling it unpriced", async () => {
+        reports.rows = [{ ...STUB_REPORT, status: "running", completedAt: undefined, cost: { total: null, trials: 2, pricedTrials: 0 } }];
+        try {
+            renderPage();
+            expect(await screen.findByTestId("reportCost")).toHaveTextContent("No cost yet");
+        } finally {
+            reports.rows = undefined;
+        }
+    });
+
+    test("leaves the Cost column out for a user who can't see usage", async () => {
+        renderPage(["evaluation:_:read"]);
+        expect(await screen.findByRole("columnheader", { name: "Status" })).toBeInTheDocument();
+        expect(screen.queryByRole("columnheader", { name: "Cost" })).toBeNull();
+        expect(screen.queryByTestId("reportCost")).toBeNull();
+    });
+
+    test("says a report's cost is not available when it has none", async () => {
+        reports.rows = [{ ...STUB_REPORT, cost: undefined }];
+        try {
+            renderPage();
+            expect(await screen.findByTestId("reportCost")).toHaveTextContent("Not available");
+        } finally {
+            reports.rows = undefined;
+        }
     });
 });

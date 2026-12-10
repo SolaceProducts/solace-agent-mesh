@@ -23,6 +23,7 @@ type Route struct {
 	AllowAPIKey   bool
 	Stability     Stability
 	MaxBodyBytes  int64
+	BeforeDecode  func(r *http.Request) error
 	Doc           Doc
 	Deprecation   *httputil.Deprecation
 	Handler       Handler
@@ -72,7 +73,7 @@ type Guard func(rt Route, next http.HandlerFunc) http.HandlerFunc
 func Mount(mux *http.ServeMux, prefix string, routes []Route, guard Guard, allowAPIKey func(pattern string)) {
 	for _, rt := range routes {
 		pattern := rt.Method + " " + prefix + rt.Path
-		mux.HandleFunc(pattern, guard(rt, Deprecated(rt.Deprecation, rt.CapBody(rt.Handler.serve))))
+		mux.HandleFunc(pattern, guard(rt, Deprecated(rt.Deprecation, rt.checkBeforeDecode(rt.CapBody(rt.Handler.serve)))))
 		if rt.AllowAPIKey && rt.Published && allowAPIKey != nil {
 			allowAPIKey(pattern)
 		}
@@ -105,6 +106,19 @@ func Deprecated(d *httputil.Deprecation, next http.HandlerFunc) http.HandlerFunc
 		runtime.MetricProvider().Counter(deprecatedRequestsMetric, 1, "route.template", route, "deprecation.kind", kind)
 	}
 	return httputil.WithDeprecation(counted, next)
+}
+
+func (rt Route) checkBeforeDecode(next http.HandlerFunc) http.HandlerFunc {
+	if rt.BeforeDecode == nil {
+		return next
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if err := rt.BeforeDecode(r); err != nil {
+			writeHandlerError(w, err, "Unable to complete the request")
+			return
+		}
+		next(w, r)
+	}
 }
 
 func (rt Route) CapBody(next http.HandlerFunc) http.HandlerFunc {

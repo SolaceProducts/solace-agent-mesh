@@ -577,9 +577,19 @@ def _run_provider_tool(
         log.exception("Tool execution failed: %s", e)
         return execution_failure(e)
 
-def _read_argsfile(path: str) -> Dict[str, Any]:
-    """Read and parse the runner_args.json file."""
-    return json.loads(Path(path).read_text())
+def _read_argsfile(path: str) -> Optional[Dict[str, Any]]:
+    """Read and parse the runner_args.json file, deleting it under the STR.
+
+    See ``tool_runner.consume_runner_args``. Returns ``None`` after writing the
+    error result when the file could not be deleted; the tool must not run.
+    """
+    from .tool_runner import consume_runner_args
+
+    runner_args, removal_error = consume_runner_args(Path(path))
+    if removal_error:
+        _write_result(runner_args, {"error": removal_error})
+        return None
+    return runner_args
 
 def _normalize_envelope(result: Dict[str, Any]) -> Dict[str, Any]:
     """Normalize the result envelope to always-both-keys, matching Go's wire format.
@@ -662,6 +672,8 @@ def tool_cli(func: Callable) -> Callable:
             sys.exit(1)
 
         runner_args = _read_argsfile(argsfile)
+        if runner_args is None:
+            return
         result = _run_function_tool(func, runner_args)
         _write_result(runner_args, result)
 
@@ -716,6 +728,8 @@ def dynamic_tool_cli(tool_class: Type) -> Callable:
             sys.exit(1)
 
         runner_args = _read_argsfile(argsfile)
+        if runner_args is None:
+            return
         result = _run_class_tool(tool_class, runner_args)
         _write_result(runner_args, result)
 
@@ -789,6 +803,8 @@ def provider_cli(provider_class: Type) -> Callable:
             sys.exit(1)
 
         runner_args = _read_argsfile(argsfile)
+        if runner_args is None:
+            return
         tool_name = runner_args.get("tool_name", "")
         if not tool_name:
             print("Error: tool_name is required in argsfile for provider tools", file=sys.stderr)

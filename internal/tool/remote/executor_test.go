@@ -16,6 +16,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a/remotetool"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/str"
 )
 
 const (
@@ -119,6 +120,132 @@ func TestExecutorInvokeStampsTTL(t *testing.T) {
 	wantTTL := time.Duration(toolTimeoutSeconds)*time.Second + exe.InvokeBuffer()
 	if msg.TTL != wantTTL {
 		t.Errorf("invoke message TTL = %v, want %v", msg.TTL, wantTTL)
+	}
+
+	cancel()
+	<-done
+}
+
+func TestExecutorWaitsLongerForACallBoundToAVolume(t *testing.T) {
+	t.Parallel()
+	const toolTimeout = 7 * time.Second
+	tests := []struct {
+		name     string
+		bindings []remotetool.VolumeBinding
+		want     time.Duration
+	}{
+		{"no volume", nil, toolTimeout + 2*time.Second},
+		{"bound to a volume", []remotetool.VolumeBinding{{VolumeID: "vol-1", MountPath: "/workspace"}},
+			toolTimeout + 2*time.Second + str.VolumeRestoreTimeout + str.VolumeComputeWaitTimeout + str.VolumeSaveTimeout},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			exe, _ := newTestExecutor(t)
+			startExecutor(t, exe)
+
+			call, err := exe.Begin(t.Context(), "corr-"+tt.name, &InvokeRequest{
+				ToolName:       "volume_wait_tool",
+				TimeoutSeconds: int(toolTimeout / time.Second),
+				VolumeBindings: tt.bindings,
+			}, nil)
+
+			if err != nil {
+				t.Fatalf("Begin: %v", err)
+			}
+			if got := call.Timeout(); got != tt.want {
+				t.Errorf("Begin(%d bindings).Timeout() = %v, want %v", len(tt.bindings), got, tt.want)
+			}
+		})
+	}
+}
+
+func TestExecutorInvokeSendsItsDeadline(t *testing.T) {
+	exe, brk := newTestExecutor(t)
+	startExecutor(t, exe)
+
+	const toolName = "deadline_tool"
+	captureQ, err := brk.CreateQueue("capture-deadline", broker.QueueOptions{Named: true})
+	if err != nil {
+		t.Fatalf("CreateQueue(capture-deadline): %v", err)
+	}
+	if err = brk.Subscribe(captureQ, remotetool.InvokeTopic(testNamespace, toolName)); err != nil {
+		t.Fatalf("Subscribe(capture-deadline, invoke topic of %q): %v", toolName, err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	const waitForAnswer = 7*time.Second + 2*time.Second
+	before := time.Now()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = exe.Invoke(ctx, "corr-deadline-1", &InvokeRequest{ToolName: toolName, TimeoutSeconds: 7}, nil)
+	}()
+
+	captureCtx, ccancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer ccancel()
+	msg, err := brk.Receive(captureCtx, captureQ)
+	if err != nil {
+		t.Fatalf("capture invoke message: %v", err)
+	}
+	msg.Ack()
+	after := time.Now()
+
+	deadline, ok := remotetool.Deadline(msg.UserProperties)
+	if !ok {
+		t.Fatalf("invoke deadlineUnixMs = %q, want a time", msg.UserProperties["deadlineUnixMs"])
+	}
+	if deadline.Before(before.Add(waitForAnswer).Truncate(time.Millisecond)) || deadline.After(after.Add(waitForAnswer)) {
+		t.Errorf("invoke deadline = %v, want the publish time plus %v (between %v and %v)",
+			deadline, waitForAnswer, before.Add(waitForAnswer), after.Add(waitForAnswer))
+	}
+
+	cancel()
+	<-done
+}
+
+func TestExecutorSchemaRequestSendsItsDeadline(t *testing.T) {
+	exe, brk := newTestExecutor(t)
+	startExecutor(t, exe)
+
+	const toolName = "deadline_schema_tool"
+	captureQ, err := brk.CreateQueue("capture-init-deadline", broker.QueueOptions{Named: true})
+	if err != nil {
+		t.Fatalf("CreateQueue(capture-init-deadline): %v", err)
+	}
+	if err = brk.Subscribe(captureQ, remotetool.InitRequestTopic(testNamespace, toolName)); err != nil {
+		t.Fatalf("Subscribe(capture-init-deadline, init_request topic of %q): %v", toolName, err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	const waitForAnswer = 9 * time.Second
+	before := time.Now()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = exe.RequestToolSchema(ctx, toolName, nil, waitForAnswer)
+	}()
+
+	captureCtx, ccancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer ccancel()
+	msg, err := brk.Receive(captureCtx, captureQ)
+	if err != nil {
+		t.Fatalf("capture init_request message: %v", err)
+	}
+	msg.Ack()
+	after := time.Now()
+
+	deadline, ok := remotetool.Deadline(msg.UserProperties)
+	if !ok {
+		t.Fatalf("init_request deadlineUnixMs = %q, want a time", msg.UserProperties["deadlineUnixMs"])
+	}
+	if deadline.Before(before.Add(waitForAnswer).Truncate(time.Millisecond)) || deadline.After(after.Add(waitForAnswer)) {
+		t.Errorf("init_request deadline = %v, want the publish time plus %v (between %v and %v)",
+			deadline, waitForAnswer, before.Add(waitForAnswer), after.Add(waitForAnswer))
 	}
 
 	cancel()

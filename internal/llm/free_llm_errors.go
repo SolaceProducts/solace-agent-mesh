@@ -16,7 +16,7 @@ const (
 const (
 	FreeLLMTermsRequiredUserMessage = "Terms not accepted. Accept the free model's terms to continue."
 	FreeLLMPausedUserMessage        = "The free model is paused. Add a model to replace it."
-	FreeTierExhaustedUserMessage    = "The free model's allowance is used up. Add a model to replace it."
+	FreeTierExhaustedUserMessage    = "The free model credits for the trial are used up. Add a model to continue."
 )
 
 func (e *Error) IsTermsAcceptanceRequired() bool {

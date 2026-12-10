@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+	"os"
 
 	sdk "github.com/SolaceProducts/solace-agent-mesh/pkg/samtoolsdk"
 )
@@ -23,9 +24,11 @@ func echoConfig(_ context.Context, p EchoConfigParams, tc *sdk.ToolContext) (*sd
 			cfg[key] = v
 		}
 	}
+	_, statErr := os.Stat(os.Args[1])
 	return sdk.OK("echoed", sdk.WithData(map[string]any{
-		"text":        p.Text,
-		"config_seen": cfg,
+		"text":                p.Text,
+		"config_seen":         cfg,
+		"runner_args_present": statErr == nil,
 	})), nil
 }
 

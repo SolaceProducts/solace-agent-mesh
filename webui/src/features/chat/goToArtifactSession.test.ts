@@ -18,54 +18,47 @@ function artifact(over: Partial<ArtifactWithSession> = {}): ArtifactWithSession 
 describe("goToArtifactSession", () => {
     afterEach(() => vi.restoreAllMocks());
 
-    test("agent-owned session dispatches agent-session-navigate and does NOT switch/navigate", async () => {
-        const switchSession = vi.fn();
-        const navigate = vi.fn();
+    test("agent-owned session dispatches agent-session-navigate and does NOT open the chat", async () => {
+        const openChat = vi.fn();
         const eventSpy = vi.fn();
         window.addEventListener("agent-session-navigate", eventSpy as EventListener);
 
-        await goToArtifactSession(artifact({ sessionId: "s-builder", agentId: "Builder" }), ROUTES, { switchSession, navigate, chatRoute: "/chat" });
+        await goToArtifactSession(artifact({ sessionId: "s-builder", agentId: "Builder" }), ROUTES, { openChat, chatRoute: "/chat" });
 
         expect(eventSpy).toHaveBeenCalledTimes(1);
         const detail = (eventSpy.mock.calls[0][0] as CustomEvent).detail;
         expect(detail).toEqual({ sessionId: "s-builder", route: "/builder", agentId: "Builder" });
-        expect(switchSession).not.toHaveBeenCalled();
-        expect(navigate).not.toHaveBeenCalled();
+        expect(openChat).not.toHaveBeenCalled();
 
         window.removeEventListener("agent-session-navigate", eventSpy as EventListener);
     });
 
-    test("non-agent artifact switches the session in place and navigates to chat", async () => {
-        const switchSession = vi.fn();
-        const navigate = vi.fn();
+    test("non-agent artifact opens its chat", async () => {
+        const openChat = vi.fn();
         const eventSpy = vi.fn();
         window.addEventListener("agent-session-navigate", eventSpy as EventListener);
 
-        await goToArtifactSession(artifact({ sessionId: "s-plain", agentId: undefined }), ROUTES, { switchSession, navigate, chatRoute: "/chat" });
+        await goToArtifactSession(artifact({ sessionId: "s-plain", agentId: undefined }), ROUTES, { openChat, chatRoute: "/chat" });
 
-        expect(switchSession).toHaveBeenCalledWith("s-plain");
-        expect(navigate).toHaveBeenCalledWith("/chat");
+        expect(openChat).toHaveBeenCalledWith("s-plain");
         expect(eventSpy).not.toHaveBeenCalled();
 
         window.removeEventListener("agent-session-navigate", eventSpy as EventListener);
     });
 
-    test("an agent with no route mapping falls back to the chat route", async () => {
-        const switchSession = vi.fn();
-        const navigate = vi.fn();
+    test("an agent with no route mapping opens the chat", async () => {
+        const openChat = vi.fn();
 
-        await goToArtifactSession(artifact({ sessionId: "s-x", agentId: "agent_1234" }), ROUTES, { switchSession, navigate, chatRoute: "/chat" });
+        await goToArtifactSession(artifact({ sessionId: "s-x", agentId: "agent_1234" }), ROUTES, { openChat, chatRoute: "/chat" });
 
-        expect(switchSession).toHaveBeenCalledWith("s-x");
-        expect(navigate).toHaveBeenCalledWith("/chat");
+        expect(openChat).toHaveBeenCalledWith("s-x");
     });
 
-    test("honors a non-default chat route (project-scoped chat)", async () => {
-        const switchSession = vi.fn();
-        const navigate = vi.fn();
+    test("opens the chat when the chat route is not the default one", async () => {
+        const openChat = vi.fn();
 
-        await goToArtifactSession(artifact({ sessionId: "s-2" }), ROUTES, { switchSession, navigate, chatRoute: "/projects/p1/chat" });
+        await goToArtifactSession(artifact({ sessionId: "s-2" }), ROUTES, { openChat, chatRoute: "/agent-mode/chat" });
 
-        expect(navigate).toHaveBeenCalledWith("/projects/p1/chat");
+        expect(openChat).toHaveBeenCalledWith("s-2");
     });
 });

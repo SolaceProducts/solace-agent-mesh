@@ -9,6 +9,9 @@ import { db, findRole, findUser, type RoleRecord } from "@/api/rbac/store";
 
 import { uuid } from "@/utils/uuid";
 
+import { BUILT_IN_SYSTEM_USER_NAMES } from "@/features/userManagement/utils";
+
+import { SCOPE_CATALOG } from "@/testing/data/scopeCatalog";
 import { pageFromRequest, paginatedResponse } from "@/testing/helpers/handlers";
 import type { ClaimMapping, User } from "@/types";
 
@@ -16,11 +19,18 @@ const ROLES = "*/api/v2/platform/rbac/roles";
 const DEFAULT_ROLES = "*/api/v2/platform/rbac/defaultRoles";
 const CLAIM_MAPPINGS = "*/api/v2/platform/rbac/claimMappings";
 const SYSTEM_USERS = "*/api/v2/platform/rbac/serviceAccounts";
+const SCOPES = "*/api/v2/platform/rbac/scopes";
+const BUILT_IN_SYSTEM_USER_CONFLICT = "Built-in service account shipped and maintained by Solace; it cannot be modified, deleted, or granted roles through the API";
+const isBuiltInSub = (sub?: string) => sub?.startsWith("system:") === true && BUILT_IN_SYSTEM_USER_NAMES.has(sub.slice("system:".length));
+const systemUserOrigin = (user: User) => (isBuiltInSub(user.sub) ? "builtin" : "custom");
 const USERS = "*/api/v2/platform/users";
 
 const CLAIM_MAPPING_LIST_PARAMS = new Set(["pageNumber", "pageSize", "sort", "oidcProvider", "origin", "roleId", "search"]);
 
-const USER_LIST_PARAMS = new Set(["pageNumber", "pageSize", "sort", "search", "roleId", "group", "oidcProvider", "budgetId", "expand"]);
+const USER_LIST_PARAMS = new Set(["pageNumber", "pageSize", "sort", "search", "roleId", "group", "oidcProvider", "budgetId", "provisionedVia", "expand"]);
+const USER_PROVISIONED_VIAS = new Set(["jit", "scim", "system"]);
+const provisionedVia = (user: User) => user.provisionedVia || "jit";
+const systemUserName = (user: User) => (provisionedVia(user) === "system" ? user.sub?.replace(/^system:/, "") : undefined);
 
 function addAmounts(a: string, b: string): string {
     const cents = (amount: string) => {
@@ -142,7 +152,8 @@ function toUserWire(user: User, expand: boolean) {
         issuer: orNull(user.issuer),
         sub: orNull(user.sub),
         oidcProvider: orNull(user.oidcProvider),
-        provisionedVia: user.provisionedVia ?? "",
+        provisionedVia: provisionedVia(user),
+        origin: provisionedVia(user) === "system" ? systemUserOrigin(user) : null,
         active: user.active ?? true,
         groups: user.groups ?? [],
         roles: user.roles.map(({ roleId, source }) => ({ roleId, source, manageable: source === "direct" })),
@@ -158,6 +169,26 @@ function toUserWire(user: User, expand: boolean) {
 }
 
 const resource = (data: unknown, init?: ResponseInit) => HttpResponse.json({ data }, init);
+
+const findSystemUser = (id: string) => db.users.find(u => u.id === id && u.provisionedVia === "system");
+
+const systemUserResource = (user: User) => {
+    const name = (user.sub ?? "").replace(/^system:/, "");
+    return {
+        id: user.id,
+        type: "serviceAccount",
+        name,
+        sub: user.sub,
+        displayName: user.displayName ?? null,
+        roleIds: user.roles.map(r => r.roleId),
+        origin: systemUserOrigin(user),
+        createdBy: "mock-actor",
+        updatedBy: "mock-actor",
+        createdTime: nowIso(),
+        updatedTime: nowIso(),
+        dependents: null,
+    };
+};
 
 function errorEnvelope(message: string) {
     return { message, errorId: uuid() };
@@ -260,6 +291,15 @@ export const rbacHandlers = [
         return defaultRolesResponse();
     }),
 
+    http.get(SCOPES, ({ request }) =>
+        HttpResponse.json(
+            pageFromRequest(
+                request,
+                SCOPE_CATALOG.map(e => ({ ...e, resourceName: null }))
+            )
+        )
+    ),
+
     http.get(SYSTEM_USERS, () =>
         HttpResponse.json(
             paginatedResponse([
@@ -268,6 +308,51 @@ export const rbacHandlers = [
             ])
         )
     ),
+
+    http.post(SYSTEM_USERS, async ({ request }) => {
+        const body = (await request.json()) as { name?: string; displayName?: string; roleIds?: string[] };
+        const name = (body.name ?? "").trim();
+        const roleIds = body.roleIds ?? [];
+        if (!name || roleIds.length === 0) return HttpResponse.json(errorEnvelope("name and at least one roleId are required"), { status: 422 });
+        const sub = `system:${name}`;
+        if (db.users.some(u => u.sub === sub)) return HttpResponse.json(errorEnvelope("A service account with this name already exists"), { status: 409 });
+        const unknown = roleIds.find(id => !db.roles.some(r => r.id === id && r.origin !== "yaml"));
+        if (unknown) return HttpResponse.json(errorEnvelope("Invalid roleId"), { status: 422 });
+        const user: User = { id: uuid(), displayName: body.displayName, sub, provisionedVia: "system", roles: roleIds.map(roleId => ({ roleId, source: "direct" })) };
+        db.users.push(user);
+        return resource(
+            { id: user.id, type: "serviceAccount", name, sub, displayName: body.displayName ?? null, roleIds, origin: "custom", createdBy: "mock-actor", updatedBy: "mock-actor", createdTime: nowIso(), updatedTime: nowIso() },
+            { status: 201 }
+        );
+    }),
+
+    http.get(`${SYSTEM_USERS}/:id`, ({ params, request }) => {
+        const user = findSystemUser(params.id as string);
+        if (!user) return HttpResponse.json(errorEnvelope("Service account not found"), { status: 404 });
+        const expandDependents = new URL(request.url).searchParams.get("expand") === "dependents";
+        return resource({ ...systemUserResource(user), dependents: expandDependents ? { entrypoints: [], evaluationExperiments: [] } : null });
+    }),
+
+    http.put(`${SYSTEM_USERS}/:id`, async ({ params, request }) => {
+        const user = findSystemUser(params.id as string);
+        if (!user) return HttpResponse.json(errorEnvelope("Service account not found"), { status: 404 });
+        if (isBuiltInSub(user.sub)) return HttpResponse.json(errorEnvelope(BUILT_IN_SYSTEM_USER_CONFLICT), { status: 409 });
+        const body = (await request.json()) as { displayName?: string; roleIds?: string[] };
+        const roleIds = body.roleIds ?? [];
+        if (roleIds.length === 0) return HttpResponse.json(errorEnvelope("at least one roleId is required"), { status: 422 });
+        if (roleIds.some(id => !db.roles.some(r => r.id === id && r.origin !== "yaml"))) return HttpResponse.json(errorEnvelope("Invalid roleId"), { status: 422 });
+        user.displayName = body.displayName || undefined;
+        user.roles = roleIds.map(roleId => ({ roleId, source: "direct" }));
+        return resource(systemUserResource(user));
+    }),
+
+    http.delete(`${SYSTEM_USERS}/:id`, ({ params }) => {
+        const user = findSystemUser(params.id as string);
+        if (!user) return HttpResponse.json(errorEnvelope("Service account not found"), { status: 404 });
+        if (isBuiltInSub(user.sub)) return HttpResponse.json(errorEnvelope(BUILT_IN_SYSTEM_USER_CONFLICT), { status: 409 });
+        db.users = db.users.filter(u => u !== user);
+        return new HttpResponse(null, { status: 204 });
+    }),
 
     http.get(CLAIM_MAPPINGS, ({ request }) => {
         const url = new URL(request.url);
@@ -355,11 +440,20 @@ export const rbacHandlers = [
         const search = (url.searchParams.get("search") ?? "").trim().toLowerCase();
         const roleId = url.searchParams.get("roleId");
         const budgetId = url.searchParams.get("budgetId");
+        const rawVias = url.searchParams.get("provisionedVia") ?? "";
+        const vias = rawVias
+            .split(",")
+            .map(via => via.trim())
+            .filter(Boolean);
+        const badVia = vias.find(via => !USER_PROVISIONED_VIAS.has(via));
+        if (badVia) return HttpResponse.json(errorEnvelope(`provisionedVia "${badVia}" is not one of: jit, scim, system`), { status: 422 });
+        if (rawVias && vias.length === 0) return HttpResponse.json(errorEnvelope("provisionedVia must not be empty"), { status: 422 });
 
         let matched = db.users;
+        if (vias.length) matched = matched.filter(u => vias.includes(provisionedVia(u)));
         if (roleId) matched = matched.filter(u => u.roles.some(r => r.roleId === roleId));
         if (budgetId) matched = matched.filter(u => (db.budgetByUser[u.id] ?? db.defaultBudgetId) === budgetId);
-        if (search) matched = matched.filter(u => (u.displayName ?? "").toLowerCase().includes(search) || (u.email ?? "").toLowerCase().includes(search));
+        if (search) matched = matched.filter(u => [u.displayName, u.email, systemUserName(u)].some(field => (field ?? "").toLowerCase().includes(search)));
 
         const [sortField, sortDir = "asc"] = (url.searchParams.get("sort") ?? "").split(":");
         if (sortField) {

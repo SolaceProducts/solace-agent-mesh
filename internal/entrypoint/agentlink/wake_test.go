@@ -47,6 +47,7 @@ func queueBehind(t *testing.T, r *rig, c *client) {
 }
 
 func TestARequestTakenBeforeTheWakeWatcherSeesItDoesNotWakeTheAgentAgain(t *testing.T) {
+	t.Parallel()
 	for name, take := range map[string]func(t *testing.T, r *rig, c *client){
 		"task": func(t *testing.T, r *rig, c *client) {
 			r.taskOn(c, "T1", nil)
@@ -75,6 +76,7 @@ func TestARequestTakenBeforeTheWakeWatcherSeesItDoesNotWakeTheAgentAgain(t *test
 }
 
 func TestARequestTheWakeWatcherSawBeforeItWasTakenDoesNotWakeTheAgentAgain(t *testing.T) {
+	t.Parallel()
 	r, wakes := wakeRig(t)
 	c := r.connect()
 	r.consume(c)
@@ -99,6 +101,7 @@ func TestARequestTheWakeWatcherSawBeforeItWasTakenDoesNotWakeTheAgentAgain(t *te
 }
 
 func TestARequestLeftInTheQueueWhenTheAgentLeavesWakesItAgain(t *testing.T) {
+	t.Parallel()
 	r, wakes := wakeRig(t)
 	c := r.connect()
 	r.consume(c)
@@ -110,6 +113,7 @@ func TestARequestLeftInTheQueueWhenTheAgentLeavesWakesItAgain(t *testing.T) {
 }
 
 func TestATaskGivenBackWhoseWakeWatcherCopyComesLateWakesTheAgentOnce(t *testing.T) {
+	t.Parallel()
 	r, wakes := wakeRig(t)
 	c := r.connect()
 	r.consume(c)
@@ -127,6 +131,7 @@ func TestATaskGivenBackWhoseWakeWatcherCopyComesLateWakesTheAgentOnce(t *testing
 }
 
 func TestAnAgentThatGivesATaskBackAndLeavesIsWokenAgain(t *testing.T) {
+	t.Parallel()
 	r, wakes := wakeRig(t)
 	c := r.connect()
 	r.consume(c)
@@ -139,6 +144,7 @@ func TestAnAgentThatGivesATaskBackAndLeavesIsWokenAgain(t *testing.T) {
 }
 
 func TestAConnectionLeavingWhileAnotherConsumesWakesNothingAndItsWorkIsKeptForTheLast(t *testing.T) {
+	t.Parallel()
 	r, wakes := wakeRig(t)
 	c1, c2 := r.connect(), r.connect()
 	r.consume(c1)
@@ -158,6 +164,7 @@ func TestAConnectionLeavingWhileAnotherConsumesWakesNothingAndItsWorkIsKeptForTh
 }
 
 func TestAWokenAgentThatFindsNothingIsNotWokenAgainForTheSameRequest(t *testing.T) {
+	t.Parallel()
 	r, wakes := wakeRig(t)
 	c := r.connect()
 	r.consume(c)
@@ -173,6 +180,7 @@ func TestAWokenAgentThatFindsNothingIsNotWokenAgainForTheSameRequest(t *testing.
 }
 
 func TestAFailedWakeIsTriedAgain(t *testing.T) {
+	t.Parallel()
 	refuseFirst := func(wake int32) int {
 		if wake == 1 {
 			return http.StatusServiceUnavailable
@@ -233,6 +241,7 @@ func TestAFailedWakeIsTriedAgain(t *testing.T) {
 }
 
 func TestAWakeWatcherCopyArrivingAfterTheAgentTookItsRequestAndLeftWakesNothing(t *testing.T) {
+	t.Parallel()
 	r, wakes := wakeRig(t)
 	c := r.connect()
 	r.consume(c)
@@ -246,6 +255,7 @@ func TestAWakeWatcherCopyArrivingAfterTheAgentTookItsRequestAndLeftWakesNothing(
 }
 
 func TestACancelTheLinkAlreadyAppliedDoesNotWakeTheAgentAgain(t *testing.T) {
+	t.Parallel()
 	r, wakes := wakeRig(t)
 	c := r.connect()
 	r.consume(c)
@@ -260,6 +270,7 @@ func TestACancelTheLinkAlreadyAppliedDoesNotWakeTheAgentAgain(t *testing.T) {
 }
 
 func TestACancelLeftInTheQueueThatTheLinkHasNotAppliedWakesTheAgentAgain(t *testing.T) {
+	t.Parallel()
 	for name, cancel := range map[string]func(r *rig){
 		"its direct copy was lost": func(r *rig) {
 			r.brk.loseRequestCopies.Store(true)
@@ -298,6 +309,7 @@ func leftWithTheQueueBound(t *testing.T, r *rig, whileConnected func(c *client) 
 }
 
 func TestACancelForATaskThisReplicaDoesNotHoldTakenAfterTheAgentLeftWakesIt(t *testing.T) {
+	t.Parallel()
 	r, wakes := wakeRig(t)
 	leftWithTheQueueBound(t, r, func(*client) int32 { return 0 })
 	r.cancel("T9")
@@ -306,6 +318,7 @@ func TestACancelForATaskThisReplicaDoesNotHoldTakenAfterTheAgentLeftWakesIt(t *t
 }
 
 func TestACancelledTaskWhoseAnswerCouldNotBePublishedAfterTheAgentLeftWakesIt(t *testing.T) {
+	t.Parallel()
 	r, wakes := wakeRig(t)
 	leftWithTheQueueBound(t, r, func(c *client) int32 {
 		r.cancel("T1")
@@ -352,6 +365,7 @@ func servedT1(r *rig) *client {
 }
 
 func TestAWakeCallThatFailsAfterTheAgentConnectedWakesNothing(t *testing.T) {
+	t.Parallel()
 	t.Run("while it serves", func(t *testing.T) {
 		status, answer, answered := heldFirstWake(t)
 		r, wakes := wakeRigAnswering(t, status)
@@ -385,6 +399,7 @@ func TestAWakeCallThatFailsAfterTheAgentConnectedWakesNothing(t *testing.T) {
 }
 
 func TestARequestBetweenTheWokenAgentsConnectAndConsumeWhoseWakeIsRefusedWakesNothingMore(t *testing.T) {
+	t.Parallel()
 	r, wakes := wakeRigAnswering(t, func(wake int32) int {
 		if wake == 2 {
 			return http.StatusTooManyRequests
@@ -413,6 +428,7 @@ func TestARequestBetweenTheWokenAgentsConnectAndConsumeWhoseWakeIsRefusedWakesNo
 }
 
 func TestAnOlderWakeCallFailingLateLeavesANewerWakeAwaitingItsConnection(t *testing.T) {
+	t.Parallel()
 	status, answer, answered := heldFirstWake(t)
 	r, wakes := wakeRigAnswering(t, status)
 	r.submit("T1", "tok:alice:T1", nil)

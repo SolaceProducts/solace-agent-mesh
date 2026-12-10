@@ -1,0 +1,55 @@
+test_case_id: "spend_tool_create_image_direct_001"
+description: "TestAgent calls create_image_from_description with a provider model and its own API key; the image call goes straight to the provider and is not booked."
+tags: ["spend", "image_tools"]
+skip_intermediate_events: true
+
+gateway_input:
+  target_agent_name: "TestAgent"
+  user_identity: "spend_user@example.com"
+  prompt:
+    parts:
+      - text: "Draw a red fox"
+
+primed_image_generation_responses:
+  - response: '{"created": 1, "data": [{"b64_json": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/wcAAwAB/epv2AAAAABJRU5ErkJggg=="}], "usage": {"input_tokens": 200, "output_tokens": 22, "total_tokens": 222}}'
+
+llm_interactions:
+  - static_response:
+      choices:
+        - message:
+            role: "assistant"
+            tool_calls:
+              - id: "call_create_image"
+                type: "function"
+                function:
+                  name: "create_image_from_description"
+                  arguments: '{"image_description": "a red fox", "output_filename": "fox.png"}'
+      usage: {prompt_tokens: 100, completion_tokens: 11, total_tokens: 111}
+
+  - static_response:
+      choices:
+        - message:
+            role: "assistant"
+            content: "Here is your fox."
+      usage: {prompt_tokens: 300, completion_tokens: 33, total_tokens: 333}
+
+expected_gateway_output:
+  - type: "final_response"
+    kind: task
+    id: '*'
+    contextId: session_spend_tool_create_image_direct_001
+    status:
+      state: "completed"
+      message:
+        kind: message
+        messageId: '*'
+        role: agent
+        parts:
+          - type: "text"
+            text_contains:
+              - "fox"
+
+expected_artifacts:
+  - filename: "fox.png"
+    mime_type: "image/png"
+    content_base64_exact: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/wcAAwAB/epv2AAAAABJRU5ErkJggg=="

@@ -210,12 +210,23 @@ Authoring rules:
   toolset.
 - Every `spec.config` key must be declared in a tool's config schema
   (`samtoolsdk.ConfigSchemaField`, or `@with_config_schema` in Python)
-  or be a reserved key (`auth`, `hil`, `required_scopes`), or name a
-  tool that declares a config schema (a per-tool map such as
+  or be a reserved key (`auth`, `hil`, `required_scopes`, `_model_alias`),
+  or name a discovered tool (a per-tool map such as
   `post_entry: {api_base: ...}`, which wins over a flat key for that
-  tool). `sam config apply` rejects any other
-  key after discovery, before writing config; `sam config plan` also
-  rejects it when the bundle is unchanged and already discovered.
+  tool). `sam config apply` rejects any other key after discovery, before
+  writing config; `sam config plan` also rejects it when the bundle is
+  unchanged and already discovered.
+- `_model_alias` picks the model for the tools' `CallLLM` / `call_llm`
+  calls. Every tool accepts it, declared in its schema or not: a flat
+  `_model_alias: <alias>` applies to every tool in the toolset, and
+  `<tool>: {_model_alias: <alias>}` to one. An agent's `toolsetConfigs` or
+  `skillConfigs` entry can override it per tool. The value is the alias of
+  a configured chat model; the platform refuses an unknown alias, a model
+  that is not configured, or a decision model. Unset, tools use the Secure
+  Tool Runtime's `tool_model_alias` (default `general`). While a toolset or
+  agent names a model this way, the platform refuses to rename it, and
+  when the manifest's toolsets or agents name a model a prune would delete,
+  `sam config plan` warns and `sam config apply --prune` fails.
 
 ### Reserved key: `auth` (deployer OAuth credentials)
 

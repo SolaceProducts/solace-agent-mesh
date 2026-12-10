@@ -36,6 +36,17 @@ func TestWorkerInit_RunsTheFirstPackageScanThroughItsRunner(t *testing.T) {
 	if _, err = fw.Write([]byte("#!/bin/bash\necho \"$TMPDIR\" > tmpdir.txt\n")); err != nil {
 		t.Fatal(err)
 	}
+	for name, body := range map[string]string{
+		"manifest.yaml": "version: 1\ntools:\n  a_tool:\n    runtime: binary\n",
+		"a_tool":        "#!/bin/sh\nexit 0\n",
+	} {
+		if fw, err = zw.Create(name); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = fw.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err = zw.Close(); err != nil {
 		t.Fatal(err)
 	}

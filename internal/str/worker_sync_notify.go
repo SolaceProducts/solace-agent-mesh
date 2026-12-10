@@ -8,9 +8,9 @@ package str
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
+
+	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 )
 
 type syncNotifyPayload struct {
@@ -33,6 +33,11 @@ func (w *Worker) syncNotifyDispatchLoop(ctx context.Context) {
 		}
 
 		category := extractSyncCategory(msg.Topic)
+		if category == a2a.SyncCategoryState {
+			w.handlePlatformState(msg.Payload)
+			msg.Ack()
+			continue
+		}
 		var payload syncNotifyPayload
 		if err := json.Unmarshal(msg.Payload, &payload); err != nil {
 			w.logger.Warn("sync notify payload unmarshal failed", "topic", msg.Topic, "error", err)
@@ -56,70 +61,44 @@ func (w *Worker) syncNotifyDispatchLoop(ctx context.Context) {
 }
 
 func (w *Worker) handleToolSyncEvent(ctx context.Context, topic string, payload syncNotifyPayload) {
-	rescan := false
-
-	if payload.Reason == "tool.deleted" && payload.Name != "" {
-		w.clearPackageFetchPending(payload.Name)
-		if err := w.packageStore.Remove(ctx, payload.Name); err != nil {
-			w.logger.Warn("mirror remove failed", "pkg", payload.Name, "error", err)
-		}
-		if w.packageProcessor != nil {
-			if rmErr := w.packageProcessor.RemovePackageDir(payload.Name); rmErr != nil {
-				w.logger.Warn("failed to remove deleted package dir", "pkg", payload.Name, "error", rmErr)
-			}
-		}
-		rescan = true
-	} else if payload.Name != "" {
-		if err := w.packageStore.Fetch(ctx, payload.Name); err != nil {
-			w.logger.Warn("mirror fetch failed; queuing for retry", "pkg", payload.Name, "error", err)
-			w.markPackageFetchPending(payload.Name)
-		} else {
-			w.clearPackageFetchPending(payload.Name)
-			rescan = true
-		}
-	}
-
-	if !rescan {
+	if payload.Name == "" {
 		return
 	}
+	if payload.Reason == "tool.deleted" {
+		w.platform.forget(payload.Name, false)
+		w.clearPackageFetchPending(payload.Name)
+		w.queuePackageRemoval(payload.Name)
+	} else if w.platform.isKnown() {
+		w.askPlatformState(ctx)
+		return
+	} else {
+		w.requestFetch(payload.Name, false)
+	}
+	w.askPlatformState(ctx)
 	if w.packageProcessor == nil {
 		w.logger.Warn("sync rescan requested but packageProcessor is nil; toolsets_dir likely unset",
 			"topic", topic, "pkg", payload.Name, "reason", payload.Reason)
-		return
 	}
 	w.signalReconcile(reconcileReasonPush)
 	w.logger.Debug("package sync triggered by broker notification", "topic", topic)
 }
 
 func (w *Worker) handleSkillSyncEvent(ctx context.Context, topic string, payload syncNotifyPayload) {
-	disk := false
-	if payload.Reason == "skill.deleted" && payload.Name != "" {
+	if payload.Name == "" {
+		return
+	}
+	if payload.Reason == "skill.deleted" {
+		w.platform.forget(payload.Name, true)
 		w.clearSkillFetchPending(payload.Name)
-		if err := w.skillStore.Remove(ctx, payload.Name); err != nil {
-			w.logger.Warn("skill mirror remove failed", "skill", payload.Name, "error", err)
-		} else {
-			disk = true
-		}
-		if w.cfg.SkillsDir != "" {
-			extracted := filepath.Join(w.cfg.SkillsDir, payload.Name)
-			if err := os.RemoveAll(extracted); err != nil && !os.IsNotExist(err) {
-				w.logger.Warn("skill extracted-tree remove failed", "skill", payload.Name, "path", extracted, "error", err)
-			} else {
-				disk = true
-			}
-		}
-	} else if payload.Name != "" {
-		if err := w.skillStore.Fetch(ctx, payload.Name); err != nil {
-			w.logger.Warn("skill mirror fetch failed; queuing for retry", "skill", payload.Name, "error", err)
-			w.markSkillFetchPending(payload.Name)
-		} else {
-			w.clearSkillFetchPending(payload.Name)
-			disk = true
-		}
+		w.queueSkillRemoval(payload.Name)
+	} else if w.platform.isKnown() {
+		w.askPlatformState(ctx)
+		return
+	} else {
+		w.requestFetch(payload.Name, true)
 	}
-	if disk {
-		w.signalReconcile(reconcileReasonPush)
-	}
+	w.askPlatformState(ctx)
+	w.signalReconcile(reconcileReasonPush)
 	w.logger.Debug("skill sync triggered by broker notification", "topic", topic)
 }
 

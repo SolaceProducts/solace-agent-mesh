@@ -82,6 +82,8 @@ func (r *removalRecordingInstance) StopForReplace(ctx context.Context) error {
 	return r.mockInstance.Stop(ctx)
 }
 
+func (r *removalRecordingInstance) PublishRemovalCard(context.Context) {}
+
 func (r *removalRecordingInstance) Stop(ctx context.Context) error {
 	r.removals.add("stop " + r.name)
 	return r.mockInstance.Stop(ctx)

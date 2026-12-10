@@ -430,7 +430,9 @@ func TestApplySystemUsers_DeleteIsPruneGated(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	withoutPrune := applySystemUsers(context.Background(), newClientAgainstServer(srv), plan, ApplyOptions{}, nil)
+	withoutPruneResult := &ApplyResult{}
+	(&pendingSystemUserDeletes{plan: plan}).run(context.Background(), newClientAgainstServer(srv), ApplyOptions{}, withoutPruneResult)
+	withoutPrune := withoutPruneResult.SystemUsers
 	if len(withoutPrune.Skipped) != 1 || len(withoutPrune.Deleted) != 0 {
 		t.Fatalf("without --prune: outcome = %+v, want 1 skipped and 0 deleted", withoutPrune)
 	}
@@ -438,7 +440,9 @@ func TestApplySystemUsers_DeleteIsPruneGated(t *testing.T) {
 		t.Fatalf("without --prune the client still called %v", deleted)
 	}
 
-	withPrune := applySystemUsers(context.Background(), newClientAgainstServer(srv), plan, ApplyOptions{Prune: true}, nil)
+	withPruneResult := &ApplyResult{}
+	(&pendingSystemUserDeletes{plan: plan}).run(context.Background(), newClientAgainstServer(srv), ApplyOptions{Prune: true}, withPruneResult)
+	withPrune := withPruneResult.SystemUsers
 	if len(withPrune.Deleted) != 1 || len(withPrune.Failures) != 0 {
 		t.Fatalf("with --prune: outcome = %+v, want 1 deleted", withPrune)
 	}
@@ -596,7 +600,9 @@ func TestApplySystemUsers_MiniIDPReportsSkippedDeletes(t *testing.T) {
 		Updates: []systemUserOp{{Header: "b", Name: "b", ID: helpdeskID}},
 		Deletes: []systemUserOp{{Header: "c", Name: "c", ID: helpdeskID}},
 	}
-	out := applySystemUsers(context.Background(), nil, plan, ApplyOptions{SkipRBACWrites: true}, nil)
+	opts := ApplyOptions{SkipRBACWrites: true}
+	out := applySystemUsers(context.Background(), nil, plan, opts, nil)
+	(&pendingSystemUserDeletes{plan: plan}).run(context.Background(), nil, opts, &ApplyResult{SystemUsers: out})
 
 	if len(out.Skipped) != 3 {
 		t.Fatalf("skipped = %d, want 3 (create, update, delete)", len(out.Skipped))
@@ -610,6 +616,43 @@ func TestApplySystemUsers_MiniIDPReportsSkippedDeletes(t *testing.T) {
 	}
 	if !slices.Contains(names, "c") {
 		t.Errorf("skipped = %v, missing the delete", names)
+	}
+}
+
+func TestReadSystemUserSpec_RejectsTheLiveAgentNamespace(t *testing.T) {
+	for _, name := range []string{"live-agent-0190f5ec-6f7a-7b8c-ad0e-8a9b0c1d2e3f", "system:live-agent-x", "Live-Agent-x"} {
+		t.Run(name, func(t *testing.T) {
+			_, _, _, err := readSystemUserSpec(resolve.ResolvedResource{
+				Name: name, SourceFile: "rbac/system-users/p.yaml",
+				Spec: map[string]any{"name": name, "roleNames": []any{"r"}},
+			})
+			if err == nil || !strings.Contains(err.Error(), "system:live-agent-") {
+				t.Errorf("readSystemUserSpec(%q) = %v, want a refusal naming the system:live-agent- namespace", name, err)
+			}
+		})
+	}
+	if _, _, _, err := readSystemUserSpec(resolve.ResolvedResource{
+		Name: "live-agents", Spec: map[string]any{"roleNames": []any{"r"}},
+	}); err != nil {
+		t.Errorf("live-agents rejected: %v", err)
+	}
+}
+
+func TestPlanSystemUsers_ALiveAgentPrincipalIsNeverPruned(t *testing.T) {
+	sub := rbac.LiveAgentPrincipal("0190f5ec-6f7a-7b8c-ad0e-8a9b0c1d2e3f")
+	actual := []wire.SystemUserResponse{
+		{ID: "p1", Name: rbac.SystemUserName(sub), Sub: sub, Origin: entplatform.RBACOriginLiveAgent},
+		{ID: "p2", Name: rbac.SystemUserName(sub) + "b", Sub: sub + "b", Origin: entplatform.RBACOriginCustom},
+	}
+	plan, err := planSystemUsers(nil, actual, helpdeskXRef())
+	if err != nil {
+		t.Fatalf("planSystemUsers: %v", err)
+	}
+	if len(plan.Deletes) != 0 {
+		t.Errorf("deletes = %+v, want none", plan.Deletes)
+	}
+	if managed := ConfigManagedSystemUsers(actual); len(managed) != 0 {
+		t.Errorf("ConfigManagedSystemUsers = %+v, want none, so a pull writes no Live Agent principal", managed)
 	}
 }
 

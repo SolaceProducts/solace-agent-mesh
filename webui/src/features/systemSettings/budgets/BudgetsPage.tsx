@@ -5,6 +5,9 @@
 
 import { useState } from "react";
 
+import { useLocalStorage } from "@/hooks/useLocalStorage";
+
+import { MessageBanner } from "@/common/banners/MessageBanner";
 import { OnboardingBanner } from "@/common/banners/OnboardingBanner";
 import { EmptySection } from "@/common/layout";
 import { PaginationControls } from "@/common/layout/PaginationControls";
@@ -24,6 +27,8 @@ const BANNER_HEADER = "Control model spending with budgets.";
 const BANNER_DESCRIPTION = "Budgets limit how much each user, or all of Agent Mesh, can spend on model usage each calendar month. Set a default budget for users without one, and add an alert before spending reaches a limit.";
 const MESH_ONLY_BANNER_DESCRIPTION = "Budgets limit how much Agent Mesh can spend on model usage each calendar month. Add an alert before spending reaches the limit.";
 const EMPTY_DESCRIPTION = "Budgets limit how much each user, or all of Agent Mesh, can spend on model usage each calendar month. Create a budget to get started.";
+const FREE_MODELS_EXCLUDED_MESSAGE = "Budgets do not include usage of the free models.";
+const FREE_MODELS_EXCLUDED_DISMISSED_KEY = "budgets.freeModelsExcludedInfoDismissed";
 const USER_BUDGETS_UNSUPPORTED_MESSAGE = "User budgets are available in production deployments of Agent Mesh. In the desktop app, use the Agent Mesh budget to limit spending.";
 
 export interface BudgetsPageProps {
@@ -54,6 +59,7 @@ export interface BudgetsPageProps {
     onManageAssignments: (budget: BudgetRow) => void;
     onViewUsage?: (budget: BudgetRow) => void;
     userBudgetsSupported?: boolean;
+    freeModelsInUse?: boolean;
 }
 
 export function BudgetsPage({
@@ -80,7 +86,9 @@ export function BudgetsPage({
     onManageAssignments,
     onViewUsage,
     userBudgetsSupported = true,
+    freeModelsInUse = false,
 }: Readonly<BudgetsPageProps>) {
+    const [freeModelsInfoDismissed, setFreeModelsInfoDismissed] = useLocalStorage(FREE_MODELS_EXCLUDED_DISMISSED_KEY, false);
     const [editOpen, setEditOpen] = useState(false);
     const [editBudget, setEditBudget] = useState<BudgetRow | null>(null);
     const openEdit = (budget: BudgetRow) => {
@@ -106,6 +114,8 @@ export function BudgetsPage({
                 learnMoreText="Learn more about budgets"
                 learnMoreUrl={DOC_LINKS.budgets}
             />
+
+            {freeModelsInUse && !freeModelsInfoDismissed && <MessageBanner variant="info" message={FREE_MODELS_EXCLUDED_MESSAGE} dismissible onDismiss={() => setFreeModelsInfoDismissed(true)} />}
 
             <MeshBudgetSummary budget={meshBudget} isLoading={meshLoading} error={meshError} canEdit={permissions.canEdit} onEdit={openMeshDialog} />
 

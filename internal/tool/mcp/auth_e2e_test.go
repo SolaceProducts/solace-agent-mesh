@@ -19,6 +19,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent/session"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/agentmemory"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/auth"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/awe"
@@ -309,6 +310,7 @@ func (s *e2eServices) Tracer() runtime.Tracer                    { return runtim
 func (s *e2eServices) LLM(_ string) llm.Client                   { return s.llmMap[""] }
 func (s *e2eServices) Artifacts() *artifact.ScopedService        { return nil }
 func (s *e2eServices) Sessions() session.Store                   { return s.sessions }
+func (s *e2eServices) AgentMemory() *agentmemory.Service         { return nil }
 func (s *e2eServices) Authenticator() auth.Authenticator         { return auth.NoopAuthenticator{} }
 func (s *e2eServices) ToolAuthorizer() auth.ToolAuthorizer       { return auth.NoopToolAuthorizer{} }
 func (s *e2eServices) AgentAuthorizer() auth.AgentAuthorizer     { return auth.NoopAgentAuthorizer{} }

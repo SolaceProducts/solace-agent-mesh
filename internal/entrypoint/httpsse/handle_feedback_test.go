@@ -189,8 +189,7 @@ func TestHandleFeedback_SubmitUpWithComment(t *testing.T) {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	feedbacks, err := env.handler.feedbackRepo.Search(context.Background(),
-		"sam_dev_user", 0, 0, taskID, sessID, "", 10, 0)
+	feedbacks, err := env.handler.feedbackRepo.Search(context.Background(), store.FeedbackFilter{UserID: "sam_dev_user", TaskID: taskID, SessionID: sessID}, 10, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,8 +219,7 @@ func TestHandleFeedback_SubmitDownWithComment(t *testing.T) {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	feedbacks, err := env.handler.feedbackRepo.Search(context.Background(),
-		"sam_dev_user", 0, 0, taskID, sessID, "", 10, 0)
+	feedbacks, err := env.handler.feedbackRepo.Search(context.Background(), store.FeedbackFilter{UserID: "sam_dev_user", TaskID: taskID, SessionID: sessID}, 10, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -647,7 +645,7 @@ func TestHandleFeedback_IgnoresShareConsent(t *testing.T) {
 	if rec := env.submitShareFeedback(t, own, sessID, true); rec.Code != http.StatusOK {
 		t.Fatalf("owner submit: status %d, body %s", rec.Code, rec.Body.String())
 	}
-	rows, err := repo.Search(context.Background(), "*", 0, 0, own, "", "", 10, 0)
+	rows, err := repo.Search(context.Background(), store.FeedbackFilter{UserID: "*", TaskID: own}, 10, 0)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("search: %v rows=%d", err, len(rows))
 	}
@@ -660,7 +658,7 @@ func TestHandleFeedback_IgnoresShareConsent(t *testing.T) {
 	if rec := env.submitShareFeedback(t, other, sessID, true); rec.Code != http.StatusNotFound {
 		t.Errorf("non-owner submit: status %d, want 404", rec.Code)
 	}
-	if otherRows, searchErr := repo.Search(context.Background(), "*", 0, 0, other, "", "", 10, 0); searchErr != nil || len(otherRows) != 0 {
+	if otherRows, searchErr := repo.Search(context.Background(), store.FeedbackFilter{UserID: "*", TaskID: other}, 10, 0); searchErr != nil || len(otherRows) != 0 {
 		t.Fatalf("search other: %v rows=%d, want none", searchErr, len(otherRows))
 	}
 
@@ -679,7 +677,7 @@ func TestHandleFeedback_SubjectAttribution(t *testing.T) {
 	if rec := env.submitFeedbackRaw(t, agentTask, sessID, "up", nil); rec.Code != http.StatusOK {
 		t.Fatalf("agent submit: %d %s", rec.Code, rec.Body.String())
 	}
-	rows, err := repo.Search(context.Background(), "*", 0, 0, agentTask, "", "", 10, 0)
+	rows, err := repo.Search(context.Background(), store.FeedbackFilter{UserID: "*", TaskID: agentTask}, 10, 0)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("agent rows: %v n=%d", err, len(rows))
 	}
@@ -692,7 +690,7 @@ func TestHandleFeedback_SubjectAttribution(t *testing.T) {
 	if rec := env.submitFeedbackRaw(t, wfTask, sessID, "down", nil); rec.Code != http.StatusOK {
 		t.Fatalf("workflow submit: %d %s", rec.Code, rec.Body.String())
 	}
-	rows, err = repo.Search(context.Background(), "*", 0, 0, wfTask, "", "", 10, 0)
+	rows, err = repo.Search(context.Background(), store.FeedbackFilter{UserID: "*", TaskID: wfTask}, 10, 0)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("workflow rows: %v n=%d", err, len(rows))
 	}
@@ -711,7 +709,7 @@ func TestHandleFeedback_SubjectAttribution(t *testing.T) {
 		t.Errorf("null agent_name: %d, want 404", rec.Code)
 	}
 	for _, id := range []string{missing, bare} {
-		if rows, _ := repo.Search(context.Background(), "*", 0, 0, id, "", "", 10, 0); len(rows) != 0 {
+		if rows, _ := repo.Search(context.Background(), store.FeedbackFilter{UserID: "*", TaskID: id}, 10, 0); len(rows) != 0 {
 			t.Errorf("task %s: %d rows persisted, want 0", id, len(rows))
 		}
 	}

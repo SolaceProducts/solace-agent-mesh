@@ -230,6 +230,7 @@ func TestAStandDownWaitsForAPeerResultBeingQueuedBeforeItFlushesAndClosesTheConn
 }
 
 func TestAPromptAndAPeerCallThatReachAStandDownAreAnsweredCanceledOnTheirConnectionBeforeItCloses(t *testing.T) {
+	t.Parallel()
 	_, term, c := standDownHeldOpenByAnAgentThatCannotDrain(t)
 
 	c.send(map[string]any{"type": typePrompt, "taskId": "T1", "requestId": "q-1", "questions": []any{map[string]any{"question": "Which policy?"}}})
@@ -240,6 +241,7 @@ func TestAPromptAndAPeerCallThatReachAStandDownAreAnsweredCanceledOnTheirConnect
 }
 
 func TestAnApprovalPromptThatReachesAStandDownIsAnsweredNotApproved(t *testing.T) {
+	t.Parallel()
 	_, term, c := standDownHeldOpenByAnAgentThatCannotDrain(t)
 
 	c.send(map[string]any{"type": typePrompt, "taskId": "T1", "requestId": "q-1", "approval": map[string]any{"tool": "delete_policy"}})
@@ -261,6 +263,7 @@ func TestAnApprovalPromptThatReachesAStandDownIsAnsweredNotApproved(t *testing.T
 }
 
 func TestAResultAndARetireThatReachAStandDownAreDroppedWithoutAnAnswer(t *testing.T) {
+	t.Parallel()
 	_, term, c := standDownHeldOpenByAnAgentThatCannotDrain(t)
 
 	c.send(completed("T1"))
@@ -275,6 +278,7 @@ func TestAResultAndARetireThatReachAStandDownAreDroppedWithoutAnAnswer(t *testin
 }
 
 func TestAStandDownPublishesEveryPeerCancelEvenWhenItsDeadlinePassesWhileTheyWaitForAFreePublisher(t *testing.T) {
+	t.Parallel()
 	const settle = 300 * time.Millisecond
 	a, _ := newReplicas(t, replicasPlan{tune: tunedWaits(settle, 0)})
 	term := a.lead(1)

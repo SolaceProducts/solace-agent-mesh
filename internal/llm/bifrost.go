@@ -57,6 +57,8 @@ type BifrostConfig struct {
 
 	ExtraHeaders map[string]string
 
+	PropagateTraceContext *bool
+
 	ProviderConfig map[string]any
 
 	OAuth2 *oauth2cc.Config
@@ -78,6 +80,8 @@ type BifrostConfig struct {
 	RequestDefaults RequestDefaults
 
 	StrictRequestDefaults bool
+
+	PlatformManaged bool
 }
 
 type BifrostClient struct {
@@ -116,6 +120,9 @@ func NewBifrostClient(ctx context.Context, cfg BifrostConfig) (*BifrostClient, e
 	logger := cfg.Logger
 	if logger == nil {
 		logger = slog.Default()
+	}
+	if err := refusePlatformModelServerReads(cfg); err != nil {
+		return nil, err
 	}
 	cfgAsConfigured := cfg
 	cfg = routeOpenAICompatibleHostToNativeProvider(cfg, logger)
@@ -157,13 +164,15 @@ func NewBifrostClient(ctx context.Context, cfg BifrostConfig) (*BifrostClient, e
 			"host", baseURLHost(cfg.BaseURL))
 	}
 	account := newConfigAccount(cfg, oauthEnvVar)
+	serverKeyEnv := cfg.serverKeyEnv(cfg.Provider)
 	if cfg.OAuth2 == nil && cfg.GrantID == "" && cfg.APIKeyEnvVar == "" &&
-		os.Getenv(defaultAPIKeyEnv(cfg.Provider)) == "" &&
+		os.Getenv(serverKeyEnv) == "" &&
 		account.isKeylessOpenAICompatible(schemas.ModelProvider(cfg.Provider)) {
-		logger.Warn("no API key configured; sending placeholder credential to OpenAI-compatible endpoint",
-			"provider", cfg.Provider,
-			"host", baseURLHost(cfg.BaseURL),
-			"expectedEnvVar", defaultAPIKeyEnv(cfg.Provider))
+		fields := []any{"provider", cfg.Provider, "host", baseURLHost(cfg.BaseURL)}
+		if serverKeyEnv != "" {
+			fields = append(fields, "expectedEnvVar", serverKeyEnv)
+		}
+		logger.Warn("no API key configured; sending placeholder credential to OpenAI-compatible endpoint", fields...)
 	}
 	if schemas.ModelProvider(cfg.Provider) == schemas.Azure {
 		if normalized, ok := normalizeForJSON(cfg.ProviderConfig)["api_version"]; ok {
@@ -301,6 +310,9 @@ func mergeOverrideConfig(parent, ov *BifrostConfig) BifrostConfig {
 		maps.Copy(merged, ov.ExtraHeaders)
 		sub.ExtraHeaders = merged
 	}
+	if ov.PropagateTraceContext != nil {
+		sub.PropagateTraceContext = ov.PropagateTraceContext
+	}
 	if len(ov.ProviderConfig) > 0 {
 		sub.ProviderConfig = ov.ProviderConfig
 	}
@@ -311,7 +323,19 @@ func mergeOverrideConfig(parent, ov *BifrostConfig) BifrostConfig {
 		sub.InsecureSkipVerify = true
 	}
 	sub.RequestDefaults = ov.RequestDefaults
+	sub.PlatformManaged = parent.PlatformManaged || ov.PlatformManaged
+	if ov.PlatformManaged {
+		connectOnlyAsTheOverride(&sub, ov)
+	}
 	return sub
+}
+
+func connectOnlyAsTheOverride(sub, ov *BifrostConfig) {
+	sub.BaseURL = ov.BaseURL
+	sub.APIKeyEnvVar = ov.APIKeyEnvVar
+	sub.ExtraHeaders = ov.ExtraHeaders
+	sub.CACertPEM = ov.CACertPEM
+	sub.InsecureSkipVerify = ov.InsecureSkipVerify
 }
 
 func subReqForOverride(req *ChatRequest) *ChatRequest {
@@ -334,6 +358,7 @@ func overrideCacheKey(ov *BifrostConfig) (string, error) {
 		MaxRetries               *int                   `json:"r,omitempty"`
 		RetryBudgetSeconds       *int                   `json:"rb,omitempty"`
 		ExtraHeaders             map[string]string      `json:"h,omitempty"`
+		PropagateTraceContext    *bool                  `json:"pt,omitempty"`
 		ProviderConfig           map[string]any         `json:"c,omitempty"`
 		AzureWorkloadIdentity    *AzureWorkloadIdentity `json:"az,omitempty"`
 		GrantID                  string                 `json:"gr,omitempty"`
@@ -342,6 +367,7 @@ func overrideCacheKey(ov *BifrostConfig) (string, error) {
 		Concurrency              int                    `json:"cc,omitempty"`
 		BufferSize               int                    `json:"bs,omitempty"`
 		RequestDefaults          RequestDefaults        `json:"rd"`
+		PlatformManaged          bool                   `json:"pm,omitempty"`
 	}
 	b, err := json.Marshal(keyable{
 		Provider:                 ov.Provider,
@@ -353,6 +379,7 @@ func overrideCacheKey(ov *BifrostConfig) (string, error) {
 		MaxRetries:               ov.MaxRetries,
 		RetryBudgetSeconds:       ov.RetryBudgetSeconds,
 		ExtraHeaders:             ov.ExtraHeaders,
+		PropagateTraceContext:    ov.PropagateTraceContext,
 		ProviderConfig:           ov.ProviderConfig,
 		AzureWorkloadIdentity:    ov.AzureWorkloadIdentity,
 		GrantID:                  ov.GrantID,
@@ -361,6 +388,7 @@ func overrideCacheKey(ov *BifrostConfig) (string, error) {
 		Concurrency:              ov.Concurrency,
 		BufferSize:               ov.BufferSize,
 		RequestDefaults:          ov.RequestDefaults,
+		PlatformManaged:          ov.PlatformManaged,
 	})
 	if err != nil {
 		return "", fmt.Errorf("key model override: %w", err)
@@ -386,7 +414,7 @@ func (c *BifrostClient) injectOAuth2Token(ctx context.Context) error {
 			return grantTokenError(c.cfg.Provider, err)
 		}
 		if apiKey := os.Getenv(c.cfg.APIKeyEnvVar); c.cfg.APIKeyEnvVar != "" && apiKey != "" {
-			c.logger.Warn("OAuth2 token fetch failed, falling back to API key",
+			c.logger.WarnContext(ctx, "OAuth2 token fetch failed, falling back to API key",
 				"error", err)
 			if setErr := os.Setenv(c.oauthEnvVar, apiKey); setErr != nil {
 				return fmt.Errorf("set fallback api key: %w", setErr)
@@ -506,14 +534,11 @@ func (c *BifrostClient) sendCompletion(ctx context.Context, req *ChatRequest, bf
 		return c.responsesCompletion(ctx, bfReq, priorAttempts)
 	}
 
-	attempt := func() (*schemas.BifrostChatResponse, *schemas.BifrostError) {
+	attempt := func(ctx context.Context, auth attemptAuth) (*schemas.BifrostChatResponse, *schemas.BifrostError) {
 		reqCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
 
-		bfCtx, authErr := c.bifrostContext(reqCtx)
-		if authErr != nil {
-			return nil, authErr
-		}
+		bfCtx := c.bifrostContext(reqCtx, auth)
 		if path, ok := c.chatURLPath(bfReq.Model); ok {
 			bfCtx.SetValue(schemas.BifrostContextKeyURLPath, path)
 		}
@@ -522,7 +547,7 @@ func (c *BifrostClient) sendCompletion(ctx context.Context, req *ChatRequest, bf
 		}
 		return c.bf.ChatCompletionRequest(bfCtx, attemptRequest(bfReq))
 	}
-	resp, attempts, err := callWithRetries(ctx, c, "chatCompletion", c.expectsResponsesRedirect(bfReq.Model), attempt)
+	resp, attempts, err := callWithRetries(ctx, c, "chatCompletion", c.expectsResponsesRedirect(bfReq.Model), c.chatTarget(bfReq.Model), attempt)
 	if err != nil {
 		return c.completionAfterChatFailure(ctx, bfReq, withPriorAttempts(err, priorAttempts))
 	}
@@ -570,13 +595,9 @@ func (c *BifrostClient) sendCompletionStream(ctx context.Context, req *ChatReque
 	var reqCtx context.Context
 	var cancel context.CancelFunc
 	var streamBfCtx *schemas.BifrostContext
-	attempt := func() (chan *schemas.BifrostStreamChunk, *schemas.BifrostError) {
+	attempt := func(ctx context.Context, auth attemptAuth) (chan *schemas.BifrostStreamChunk, *schemas.BifrostError) {
 		attemptCtx, attemptCancel := context.WithCancel(ctx)
-		bfCtx, authErr := c.bifrostContext(attemptCtx)
-		if authErr != nil {
-			attemptCancel()
-			return nil, authErr
-		}
+		bfCtx := c.bifrostContext(attemptCtx, auth)
 		if path, ok := c.chatURLPath(bfReq.Model); ok {
 			bfCtx.SetValue(schemas.BifrostContextKeyURLPath, path)
 		}
@@ -591,7 +612,7 @@ func (c *BifrostClient) sendCompletionStream(ctx context.Context, req *ChatReque
 		reqCtx, cancel, streamBfCtx = attemptCtx, attemptCancel, bfCtx
 		return s, nil
 	}
-	stream, attempts, err := callWithRetries(ctx, c, "chatCompletionStream", c.expectsResponsesRedirect(bfReq.Model), attempt)
+	stream, attempts, err := callWithRetries(ctx, c, "chatCompletionStream", c.expectsResponsesRedirect(bfReq.Model), c.chatTarget(bfReq.Model), attempt)
 	if err != nil {
 		return c.streamAfterChatFailure(ctx, bfReq, withPriorAttempts(err, priorAttempts))
 	}
@@ -993,10 +1014,25 @@ func toUsage(u *schemas.BifrostLLMUsage) *Usage {
 		CachedTokens:     extractCachedTokens(u),
 		CacheWriteTokens: extractCacheWriteTokens(u),
 	}
-	if u.CompletionTokensDetails != nil {
-		usage.ReasoningTokens = u.CompletionTokensDetails.ReasoningTokens
+	if d := u.PromptTokensDetails; d != nil {
+		usage.PromptImageTokens = reportedCount(d.ImageTokens)
+		usage.PromptAudioTokens = reportedCount(d.AudioTokens)
+	}
+	if d := u.CompletionTokensDetails; d != nil {
+		usage.ReasoningTokens = d.ReasoningTokens
+		if d.ImageTokens != nil {
+			usage.CompletionImageTokens = reportedCount(*d.ImageTokens)
+		}
+		usage.CompletionAudioTokens = reportedCount(d.AudioTokens)
 	}
 	return usage
+}
+
+func reportedCount(n int) *int {
+	if n > 0 {
+		return &n
+	}
+	return nil
 }
 
 func providerUsage(u *schemas.BifrostLLMUsage, provider string) *Usage {
@@ -1887,21 +1923,44 @@ func (a *configAccount) GetKeysForProvider(ctx context.Context, _ schemas.ModelP
 	} else if a.cfg.APIKeyEnvVar != "" && os.Getenv(a.cfg.APIKeyEnvVar) != "" {
 		key.Value = *schemas.NewSecretVar("env." + a.cfg.APIKeyEnvVar)
 	} else {
-		envVar := defaultAPIKeyEnv(string(provider))
+		envVar := a.cfg.serverKeyEnv(string(provider))
 		switch {
-		case os.Getenv(envVar) != "":
+		case envVar != "" && os.Getenv(envVar) != "":
 			key.Value = *schemas.NewSecretVar("env." + envVar)
 		case a.isKeylessOpenAICompatible(provider):
 			key.Value = *schemas.NewSecretVar(keylessAPIKeyPlaceholder)
 		case len(a.cfg.ProviderConfig) == 0 && !bifrost.CanProviderKeyValueBeEmpty(provider):
-			if provider == schemas.OpenAI && strings.TrimSpace(a.cfg.BaseURL) != "" && baseURLHost(a.cfg.BaseURL) == "" {
-				return nil, fmt.Errorf("environment variable %s not set for provider %s (api_base has no determinable host — a keyless endpoint needs a scheme, e.g. http://host:port/v1)", envVar, provider)
-			}
-			return nil, fmt.Errorf("environment variable %s not set for provider %s", envVar, provider)
+			return nil, missingAPIKeyError(provider, envVar, a.cfg.BaseURL)
 		}
+	}
+	if a.cfg.PlatformManaged && provider == schemas.Azure && key.Value.GetValue() == "" && !a.namesItsOwnAzureIdentity(key) {
+		return nil, missingAPIKeyError(provider, "", a.cfg.BaseURL)
 	}
 
 	return []schemas.Key{key}, nil
+}
+
+func (a *configAccount) namesItsOwnAzureIdentity(key schemas.Key) bool {
+	if a.cfg.AzureWorkloadIdentity != nil {
+		return true
+	}
+	azure := key.AzureKeyConfig
+	return azure != nil && secretSet(azure.ClientID) && secretSet(azure.ClientSecret) && secretSet(azure.TenantID)
+}
+
+func secretSet(secret *schemas.SecretVar) bool {
+	return secret != nil && secret.GetValue() != ""
+}
+
+func missingAPIKeyError(provider schemas.ModelProvider, envVar, baseURL string) error {
+	missing := fmt.Sprintf("environment variable %s not set for provider %s", envVar, provider)
+	if envVar == "" {
+		missing = fmt.Sprintf("no API key is configured for provider %s", provider)
+	}
+	if provider == schemas.OpenAI && strings.TrimSpace(baseURL) != "" && baseURLHost(baseURL) == "" {
+		return fmt.Errorf("%s (api_base has no determinable host — a keyless endpoint needs a scheme, e.g. http://host:port/v1)", missing)
+	}
+	return errors.New(missing)
 }
 
 func (a *configAccount) applyProviderConfig(provider schemas.ModelProvider, key *schemas.Key) error {
@@ -1921,6 +1980,9 @@ func (a *configAccount) applyProviderConfig(provider schemas.ModelProvider, key 
 	case schemas.Vertex:
 		key.VertexKeyConfig = &schemas.VertexKeyConfig{}
 		if err := decodeProviderConfig(renameKeys(normalized, vertexKeyRename), key.VertexKeyConfig, "vertex"); err != nil {
+			return err
+		}
+		if err := checkVertexLocation(key.VertexKeyConfig.Region.GetValue()); err != nil {
 			return err
 		}
 	case schemas.Bedrock:
@@ -1957,7 +2019,7 @@ func decodeProviderConfig(m map[string]any, out any, label string) error {
 var vertexKeyRename = map[string]string{
 	"vertex_project":     "project_id",
 	"vertex_location":    "region",
-	"vertex_credentials": "auth_credentials",
+	vertexCredentialsKey: "auth_credentials",
 }
 
 var bedrockKeyRename = map[string]string{
@@ -2122,7 +2184,8 @@ func callWithRetries[T any](
 	c *BifrostClient,
 	operation string,
 	expected func(*Error) bool,
-	attempt func() (T, *schemas.BifrostError),
+	target httpTarget,
+	attempt attemptFunc[T],
 ) (T, int, error) {
 	var zero T
 	budget := c.retryBudget()
@@ -2133,7 +2196,7 @@ func callWithRetries[T any](
 
 	retriedRejectedGrant := false
 	for n := 1; ; n++ {
-		result, bfErr := attempt()
+		result, bfErr := runAttempt(ctx, c, target, n, attempt)
 		if bfErr == nil {
 			return result, n, nil
 		}
@@ -2198,7 +2261,7 @@ func callWithRetries[T any](
 			if c.cfg.GrantID != "" {
 				return zero, n, err
 			}
-			c.logger.Warn("OAuth2 token refresh before retry failed",
+			c.logger.WarnContext(ctx, "OAuth2 token refresh before retry failed",
 				"operation", operation, "attempt", n+1, "error", err)
 		}
 	}

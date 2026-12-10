@@ -7,9 +7,7 @@ import { type RbacSeed, resetStore, type RoleRecord, seedStore } from "@/api/rba
 
 import { queryClient } from "@/providers/query/QueryClient";
 
-import { anyInstanceScope, instanceScope, SCOPES, SUPERADMIN_SCOPE } from "@/utils/scopes";
-
-import { COMPONENT_SCOPES, ENTRYPOINT_SCOPES, EVALUATION_SCOPES } from "@/features/userManagement/scopeBundles/bundles";
+import { anyInstanceScope, collectionScope, composeScope, instanceScope, SCOPES, SUPERADMIN_SCOPE } from "@/utils/scopes";
 
 import type { ClaimMapping, RoleOrigin, User, UserRoleAssignment, UserRoleSource } from "@/types";
 
@@ -20,13 +18,23 @@ const T1 = "2026-03-02T14:30:00.000+00:00";
 
 const HR_AGENT_ID = "agent_019eb6a2-b940-781a-8def-91234b461f80";
 
+const builderScopes = [
+    anyInstanceScope("agent_builder", "*"),
+    anyInstanceScope("workflow_builder", "*"),
+    composeScope("tool", "*", "*"),
+    anyInstanceScope("agent", "invoke"),
+    anyInstanceScope("workflow", "invoke"),
+    ...["connector", "skill", "toolset", "model_config"].map(category => anyInstanceScope(category, "read")),
+    ...["connector", "skill", "toolset", "model_config"].flatMap(category => [collectionScope(category, "create"), anyInstanceScope(category, "update"), anyInstanceScope(category, "delete")]),
+];
+const evaluationCreateRun = collectionScope("evaluation", "*");
 const consumerScopes = [instanceScope("agent", HR_AGENT_ID, "invoke")];
 
-const viewerScopes = [...EVALUATION_SCOPES.view, SCOPES.analytics.read, SCOPES.analytics.read_content, SCOPES.deployment.read, SCOPES.rbac.read];
+const viewerScopes = [SCOPES.evaluation.read, SCOPES.analytics.read, SCOPES.analytics.read_content, SCOPES.deployment.read, SCOPES.rbac.read];
 
-const editorScopes = [...COMPONENT_SCOPES, ...EVALUATION_SCOPES.createRun, SCOPES.builder.use, SCOPES.profile_provider.update];
+const editorScopes = [...builderScopes, evaluationCreateRun, SCOPES.builder.use, SCOPES.profile_provider.update];
 
-const deployerScopes = [...editorScopes, ...ENTRYPOINT_SCOPES];
+const deployerScopes = [...editorScopes, anyInstanceScope("entrypoint", "*")];
 
 const administratorScopes = [...deployerScopes, SCOPES.rbac.read];
 
@@ -81,7 +89,7 @@ export const SEED_ROLES: RoleRecord[] = [
         name: "Evaluations Analyst",
         description: "View and modify evaluations.",
         origin: "custom",
-        scopes: [...EVALUATION_SCOPES.createRun, SCOPES.analytics.read],
+        scopes: [evaluationCreateRun, SCOPES.analytics.read],
         createdBy: "bob@example.com",
         updatedBy: "bob@example.com",
         createdAt: T1,
@@ -165,6 +173,13 @@ export const SEED_CLAIM_MAPPINGS: ClaimMapping[] = [
 export const SEED_DEFAULT_ROLE_IDS = ["role-evaluations-analyst"];
 
 export const FULL_RBAC_SEED: RbacSeed = { roles: SEED_ROLES, users: SEED_USERS, claimMappings: SEED_CLAIM_MAPPINGS, defaultRoleIds: SEED_DEFAULT_ROLE_IDS };
+
+export const SEED_SYSTEM_USERS: User[] = [
+    { id: "5e000000-0000-4000-8000-000000000001", displayName: "Default", sub: "system:default", provisionedVia: "system", roles: [inherited("role-consumer", "yaml")] },
+    { id: "5e000000-0000-4000-8000-000000000002", displayName: "Support Webhook", sub: "system:support-webhook", provisionedVia: "system", roles: [direct("role-hr-agent-user")] },
+];
+
+export const WITH_SYSTEM_USERS_RBAC_SEED: RbacSeed = { ...FULL_RBAC_SEED, users: [...SEED_USERS, ...SEED_SYSTEM_USERS] };
 
 export function makeManyUsers(count = 25): User[] {
     const directRoleCycle = ["role-hr-agent-user", "role-evaluations-analyst"];

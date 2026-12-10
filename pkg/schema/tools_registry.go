@@ -9,11 +9,32 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/SolaceProducts/solace-agent-mesh/internal/features"
 )
 
 type BuiltinGroupInfo struct {
-	Tools string
-	Usage string
+	Tools  string
+	Usage  string
+	Hidden func() bool
+}
+
+func (g BuiltinGroupInfo) hidden() bool { return g.Hidden != nil && g.Hidden() }
+
+var agentMemoryToolNames = map[string]bool{"memory_search": true, "memory_save": true}
+
+func builtinToolNameHidden(name string) bool {
+	return agentMemoryToolNames[name] && agentMemoryHidden()
+}
+
+func agentMemoryHidden() bool { return !featureEnabled(features.KeyAgentMemory) }
+
+func featureEnabled(key string) bool {
+	reg := features.NewRegistry()
+	if err := features.LoadFlags(reg); err != nil {
+		return false
+	}
+	return reg.IsEnabled(key)
 }
 
 var ValidBuiltinGroups = map[string]BuiltinGroupInfo{
@@ -50,8 +71,8 @@ var ValidBuiltinGroups = map[string]BuiltinGroupInfo{
 		Usage: "Admin observability (Sentinel). The gateway enforces analytics:_:read server-side.",
 	},
 	"activity_reporting": {
-		Tools: "**report_activity** (HTML report artifact — per-agent, per-workflow breakdowns for a window — plus the full underlying data as a queryable JSON artifact), **list_failed_tasks** (markdown report shown in the reply — paginated failed / error / timeout tasks for a window — plus the page as a queryable JSON artifact), **explain_task** (markdown report shown in the reply for one task ID — execution tree, timeline, root cause, related failures — plus the trace JSON the LLM uses for recommendations), **summarize_feedback** (markdown report shown in the reply — per-agent and per-workflow thumbs-up/down totals, plus recent negative comments — and the data as a queryable JSON artifact), **list_feedback** (markdown report shown in the reply — newest individual feedback entries for an agent, workflow or user — and the rows as a queryable JSON artifact), **explain_feedback** (markdown report shown in the reply for one feedback id — the chat session up to the rated turn, each turn's tree and timeline — plus the session JSON the LLM uses to explain the rating), **transform_data_with_jmespath** (queries the JSON artifact report_activity, list_failed_tasks, summarize_feedback or list_feedback saved, for anything beyond what's already shown). Handler-first attribution (topic-derived).",
-		Usage: "The Activity Monitor's toolset. Invocation is gated by the standard agent-invoke machinery (same as Orchestrator — no custom scope required). Cross-user activity drill-down + content read requires the activity:*:read scope; feedback reads follow the caller's read_feedback reach, and a feedback session opens for its owner (unless another user owns one of its sub-tasks), an activity:*:read holder, or a caller whose read_trace covers every agent in it. All of it is enforced server-side. explain_task returns 404 rather than 403 when a non-admin queries a task they don't own — probing task IDs cannot leak existence.",
+		Tools: "**report_activity** (HTML report artifact — per-agent, per-workflow breakdowns for a window — plus the full underlying data as a queryable JSON artifact), **list_failed_tasks** (markdown report shown in the reply — paginated failed / error / timeout tasks for a window — plus the page as a queryable JSON artifact), **explain_task** (markdown report shown in the reply for one task ID — execution tree, timeline, root cause, related failures — plus the trace JSON the LLM uses for recommendations), **summarize_feedback** (markdown report shown in the reply — per-agent and per-workflow thumbs-up/down totals, plus recent negative comments — and the data as a queryable JSON artifact), **list_feedback** (markdown report shown in the reply — newest individual feedback entries for an agent, workflow or user — and the rows as a queryable JSON artifact), **explain_feedback** (markdown report shown in the reply for one feedback id — the chat session up to the rated turn, each turn's tree and timeline — plus the session JSON the LLM uses to explain the rating), **report_usage** (markdown shown in the reply — cost and tokens for a usage-dashboard period or custom dates, overall, broken down by agent, workflow, user or model, or for one subject — plus the platform's replies as a queryable JSON artifact), **transform_data_with_jmespath** (queries the JSON artifact report_activity, list_failed_tasks, summarize_feedback, list_feedback or report_usage saved, for anything beyond what's already shown). Handler-first attribution (topic-derived).",
+		Usage: "The Activity Monitor's toolset. Invocation is gated by the standard agent-invoke machinery (same as Orchestrator — no custom scope required). Cross-user activity drill-down + content read requires the activity:*:read scope; feedback reads follow the caller's read_feedback reach, and a feedback session opens for its owner (unless another user owns one of its sub-tasks), an activity:*:read holder, or a caller whose read_trace covers every agent in it. Cost follows the usage dashboard's reach, enforced by the platform: *:*:read_usage reads everyone's usage and any breakdown, anyone else only their own totals, and another user's usage answers as not found. All of it is enforced server-side. explain_task returns 404 rather than 403 when a non-admin queries a task they don't own — probing task IDs cannot leak existence.",
 	},
 	"observability_datadog": {
 		Tools: "**datadog_query_logs** (arbitrary Datadog log query), **datadog_get_errors** (error logs by service), **correlate_task_with_logs** (logs for a task by traceID).",
@@ -92,6 +113,11 @@ var ValidBuiltinGroups = map[string]BuiltinGroupInfo{
 	"scheduling_tools": {
 		Tools: "**schedule_task** (schedule a future or recurring invocation of a workflow or agent — one-shot at a timestamp, or repeating on cron/interval; the invocation runs as a fresh task under the caller's identity), **list_scheduled_tasks**, **update_scheduled_task**, **delete_scheduled_task**, **set_scheduled_task_enabled** (view and manage the caller's scheduled tasks in-chat on any gateway; ownership is enforced server-side)",
 		Usage: "Agent or workflow needs to set a timer/reminder, run a follow-up after a delay, escalate if something hasn't happened, kick off recurring work, or let the user review/change/pause/delete their scheduled tasks conversationally.",
+	},
+	"memory_tools": {
+		Tools:  "**memory_search** (search what the agent remembers about the current user from earlier conversations), **memory_save** (add a note about the user, patch part of one, or forget one; scoped to the verified user, never another person)",
+		Usage:  "Agent should remember the user across conversations: preferences, role, corrections. Needs the agent_memory feature flag and an `agent_memory: {enabled: true}` block on the agent; without them the tools are not offered to the model or advertised on the agent card. System users (shared channels, webhooks) never have memory.",
+		Hidden: agentMemoryHidden,
 	},
 	"code_execution": {
 		Tools: "**execute_python_code** (run LLM-generated Python in a sandboxed runtime over artifacts — pandas, numpy, scipy, scikit-learn, matplotlib, Pillow, openpyxl, and more; reads input artifacts, writes output artifacts; no network access)",
@@ -180,6 +206,9 @@ var ValidBuiltinToolNames = map[string]bool{
 	"delete_scheduled_task":      true,
 	"set_scheduled_task_enabled": true,
 
+	"memory_search": true,
+	"memory_save":   true,
+
 	"query_task_health":           true,
 	"query_failed_tasks":          true,
 	"query_slow_tasks":            true,
@@ -199,6 +228,7 @@ var ValidBuiltinToolNames = map[string]bool{
 	"summarize_feedback": true,
 	"list_feedback":      true,
 	"explain_feedback":   true,
+	"report_usage":       true,
 
 	"index_search": true,
 
@@ -275,7 +305,7 @@ func GenerateToolGroupsTable() string {
 
 	for _, name := range primaryGroups {
 		info, ok := ValidBuiltinGroups[name]
-		if !ok {
+		if !ok || info.hidden() {
 			continue
 		}
 		fmt.Fprintf(&b, "| `%s` | %s | %s |\n", name, info.Tools, info.Usage)
@@ -283,8 +313,8 @@ func GenerateToolGroupsTable() string {
 	}
 
 	remaining := make([]string, 0)
-	for name := range ValidBuiltinGroups {
-		if !written[name] {
+	for name, info := range ValidBuiltinGroups {
+		if !written[name] && !info.hidden() {
 			remaining = append(remaining, name)
 		}
 	}

@@ -594,7 +594,7 @@ func TestDeploymentService_LinkAgentDeployPublishesTheEntrypointsEffectiveConfig
 			read.DeploymentStatus, read.SyncStatus, read.RuntimeStatus.Status())
 	}
 	wantDeployed := &DeployedLinkAgentInfo{
-		Name: "Claims Desk", EntrypointID: linkFixtureEntrypointID, TokenPrefix: token[5:13], Enabled: true, Peers: []string{},
+		Name: "Claims Desk", EntrypointID: linkFixtureEntrypointID, TokenPrefix: token[5:13], Enabled: true, Peers: []string{}, AllowedToolScopes: []string{},
 		Wake: &DeployedLinkAgentWake{URL: "https://runtime.example.com/invocations", TokenURL: linkFixtureTokenURL, ClientID: "claims-client",
 			HeaderNames: []string{}, TimeoutSeconds: 900, OnStart: true},
 		DeployedAt: read.Deployed.DeployedAt, DeployedBy: "alice@example.com",

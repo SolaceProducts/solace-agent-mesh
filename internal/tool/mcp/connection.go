@@ -38,6 +38,7 @@ type connectionIdentity struct {
 	SSLClientKey     string            `conn:"ssl_config.client_key"`
 	SSLServerName    string            `conn:"ssl_config.server_name"`
 	Headers          map[string]string `conn:"headers"`
+	SigV4            *AWSSigV4Config   `conn:"connection_params.auth" canon:"omitnil"`
 	Auth             *authIdentity     `conn:"auth"`
 	Manifest         bool              `conn:"manifest"`
 }
@@ -71,6 +72,7 @@ func (cfg *ToolsetConfig) connectionIdentity() connectionIdentity {
 		SSLClientKey:     cfg.SSLClientKey,
 		SSLServerName:    cfg.SSLServerName,
 		Headers:          lowerCaseKeys(cfg.Headers),
+		SigV4:            cfg.SigV4,
 		Auth:             cfg.authIdentity(),
 		Manifest:         cfg.Manifest != nil,
 	}
@@ -157,6 +159,17 @@ func clientIDLabel(cfg *ToolsetConfig) string {
 	return u.Hostname()
 }
 
+func canonicalFields(v reflect.Value) []int {
+	fields := make([]int, 0, v.NumField())
+	for i := range v.NumField() {
+		if v.Type().Field(i).Tag.Get("canon") == "omitnil" && v.Field(i).IsNil() {
+			continue
+		}
+		fields = append(fields, i)
+	}
+	return fields
+}
+
 func (id connectionIdentity) digest() (string, error) {
 	h := sha256.New()
 	if err := writeCanonical(h, reflect.ValueOf(id)); err != nil {
@@ -202,8 +215,9 @@ func writeCanonical(w io.Writer, v reflect.Value) error {
 		}
 		_, _ = io.WriteString(w, "};")
 	case reflect.Struct:
-		_, _ = fmt.Fprintf(w, "struct%d{", v.NumField())
-		for i := range v.NumField() {
+		fields := canonicalFields(v)
+		_, _ = fmt.Fprintf(w, "struct%d{", len(fields))
+		for _, i := range fields {
 			if err := writeCanonical(w, reflect.ValueOf(v.Type().Field(i).Name)); err != nil {
 				return err
 			}

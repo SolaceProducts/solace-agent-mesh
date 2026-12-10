@@ -46,6 +46,8 @@ const (
 	skipReasonGrantCreateConflicted = "create_conflicted"
 
 	skipReasonGrantHeldByCreate = "held_by_create"
+
+	skipReasonNotReached = "not_reached"
 )
 
 func init() {
@@ -1325,13 +1327,24 @@ func applyRBACRoles(ctx context.Context, c *Client, plan *rbacRolePlan, opts App
 	return outcome
 }
 
-func applyRBACPhase(ctx context.Context, c *Client, plan *PlanResult, opts ApplyOptions, out *ApplyResult) {
+func rbacApplyOptions(plan *PlanResult, opts ApplyOptions) ApplyOptions {
 	if plan.RBACWritesBlocked {
 		opts.SkipRBACWrites = true
 	}
-	if plan.RBACRoles != nil {
+	return opts
+}
+
+func applyServiceAccountUpserts(ctx context.Context, c *Client, plan *PlanResult, opts ApplyOptions, out *ApplyResult) {
+	opts = rbacApplyOptions(plan, opts)
+	if plan.RBACRoles != nil && out.RBACRoles == nil {
 		out.RBACRoles = applyRBACRoles(ctx, c, plan.RBACRoles, opts)
 	}
+	if plan.SystemUsers != nil && out.SystemUsers == nil {
+		out.SystemUsers = applySystemUsers(ctx, c, plan.SystemUsers, opts, appliedRoleIDs(out))
+	}
+}
+
+func appliedRoleIDs(out *ApplyResult) map[string]string {
 	roleNameToID := map[string]string{}
 	if out.RBACRoles != nil {
 		for _, r := range out.RBACRoles.Created {
@@ -1341,14 +1354,18 @@ func applyRBACPhase(ctx context.Context, c *Client, plan *PlanResult, opts Apply
 			roleNameToID[r.Op.Name] = r.Op.ID
 		}
 	}
+	return roleNameToID
+}
+
+func applyRBACPhase(ctx context.Context, c *Client, plan *PlanResult, opts ApplyOptions, out *ApplyResult) {
+	applyServiceAccountUpserts(ctx, c, plan, opts, out)
+	opts = rbacApplyOptions(plan, opts)
+	roleNameToID := appliedRoleIDs(out)
 	if plan.RBACClaimMappings != nil {
 		out.RBACClaimMappings = applyRBACClaimMappings(ctx, c, plan.RBACClaimMappings, opts, roleNameToID)
 	}
 	if plan.RBACGrants != nil {
 		out.RBACGrants = applyRBACGrants(ctx, c, plan.RBACGrants, opts, roleNameToID)
-	}
-	if plan.SystemUsers != nil {
-		out.SystemUsers = applySystemUsers(ctx, c, plan.SystemUsers, opts, roleNameToID)
 	}
 	if plan.DefaultRoles != nil {
 		out.DefaultRoles = applyDefaultRoles(ctx, c, plan.DefaultRoles, opts, roleNameToID)
@@ -1706,6 +1723,8 @@ func rbacSkipLabel(reason string) string {
 		return keptCreateConflictedLabel
 	case skipReasonGrantHeldByCreate:
 		return keptHeldByCreateLabel
+	case skipReasonNotReached:
+		return skipNotReachedLabel
 	}
 	return skipPruneLabel
 }

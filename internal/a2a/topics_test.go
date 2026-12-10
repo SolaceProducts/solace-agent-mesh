@@ -340,6 +340,21 @@ func TestWhatsAppIngressQueueNames(t *testing.T) {
 	}
 }
 
+func TestWorkflowStepReplyQueueNameDoesNotShareTheA2AQueuePrefix(t *testing.T) {
+	if got := WorkflowStepReplyQueueName("acme/", "wf1"); got != "acme/q/workflow/step_replies/wf1" {
+		t.Fatalf("WorkflowStepReplyQueueName = %q", got)
+	}
+}
+
+func TestGoogleChatIngressQueueNames(t *testing.T) {
+	if got := GoogleChatIngressQueueName("acme/", "gw1"); got != "acme/q/gdk/googlechat_ingress/gw1" {
+		t.Fatalf("GoogleChatIngressQueueName = %q", got)
+	}
+	if got := GoogleChatIngressQueueNameV2("acme/", "gw1"); got != "acme/q/gdk/googlechat_ingress/gw1/v2" {
+		t.Fatalf("GoogleChatIngressQueueNameV2 = %q", got)
+	}
+}
+
 func TestWhatsAppDoorbellTopics(t *testing.T) {
 	topic := WhatsAppDoorbellTopic("acme/", "gw1")
 	if topic != "acme/sam/v1/gdk/whatsapp/doorbell/gw1" {

@@ -30,10 +30,11 @@ type PendingRequest struct {
 	AnsweredVia     *string `db:"answered_via"`
 	Decision        *string `db:"decision"`
 	AnsweredByName  *string `db:"answered_by_name"`
+	AnswerReason    *string `db:"answer_reason"`
 }
 
 const pendingRequestColumns = `request_id, requester_addr, recipient_user_id, dedup, status, expires_at, created_at, resolved_at,
-		        approvers, answered_by, answered_via, decision, answered_by_name`
+		        approvers, answered_by, answered_via, decision, answered_by_name, answer_reason`
 
 type PendingRequestRepo struct {
 	db *DB
@@ -88,16 +89,17 @@ type Resolution struct {
 	AnsweredBy     string
 	AnsweredByName string
 	AnsweredVia    string
+	AnswerReason   string
 }
 
 func (r *PendingRequestRepo) ClaimResolution(ctx context.Context, requestID string, guard ClaimGuard, res Resolution) (addr string, claimed bool, err error) {
 	args := []any{
 		res.Status, nowMillis(), nullIfEmpty(res.AnsweredBy), nullIfEmpty(res.AnsweredVia),
-		nullIfEmpty(res.Decision), nullIfEmpty(res.AnsweredByName), requestID,
+		nullIfEmpty(res.Decision), nullIfEmpty(res.AnsweredByName), nullIfEmpty(res.AnswerReason), requestID,
 	}
 	result, err := r.db.ExecContext(ctx,
 		`UPDATE notify_pending_requests
-		 SET status = ?, resolved_at = ?, answered_by = ?, answered_via = ?, decision = ?, answered_by_name = ?
+		 SET status = ?, resolved_at = ?, answered_by = ?, answered_via = ?, decision = ?, answered_by_name = ?, answer_reason = ?
 		 WHERE request_id = ? AND status = 'pending'`+guard.where,
 		append(args, guard.args...)...,
 	)
@@ -135,7 +137,7 @@ func (r *PendingRequestRepo) Get(ctx context.Context, requestID string) (*Pendin
 func (r *PendingRequestRepo) Reopen(ctx context.Context, requestID, fromStatus string) error {
 	_, err := r.db.ExecContext(ctx,
 		`UPDATE notify_pending_requests SET status = 'pending', resolved_at = NULL, answered_by = NULL, answered_via = NULL,
-		     decision = NULL, answered_by_name = NULL
+		     decision = NULL, answered_by_name = NULL, answer_reason = NULL
 		 WHERE request_id = ? AND status = ?`,
 		requestID, fromStatus,
 	)

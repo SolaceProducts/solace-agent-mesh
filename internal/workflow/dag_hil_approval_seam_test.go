@@ -150,6 +150,7 @@ func pauseAndGetRequestID(t *testing.T, e *DAGExecutor, args map[string]any) str
 }
 
 func TestApprovalSeam_PauseThenResumeDispatchesWithArgTypesIntact(t *testing.T) {
+	t.Parallel()
 	e, rec := newLivePauseExecutor(t)
 	requestID := pauseAndGetRequestID(t, e, map[string]any{"url": "https://example.test", "retries": 30})
 
@@ -176,6 +177,7 @@ func TestApprovalSeam_PauseThenResumeDispatchesWithArgTypesIntact(t *testing.T) 
 }
 
 func TestApprovalSeam_PredicateGatesAndDispatchesOnApproval(t *testing.T) {
+	t.Parallel()
 	e, rec := newLivePauseExecutor(t)
 	e.instance.hilToolConfigs = map[string]tool.HILToolConfig{
 		"gated_call": {ApprovalWhen: []tool.ApprovalRule{{Arg: "retries", Op: tool.OpGt, Value: 3}}},
@@ -212,6 +214,7 @@ func TestApprovalSeam_PredicateGatesAndDispatchesOnApproval(t *testing.T) {
 }
 
 func TestApprovalSeam_DenialNeverDispatches(t *testing.T) {
+	t.Parallel()
 	e, rec := newLivePauseExecutor(t)
 	requestID := pauseAndGetRequestID(t, e, map[string]any{"url": "https://example.test"})
 
@@ -227,6 +230,7 @@ func TestApprovalSeam_DenialNeverDispatches(t *testing.T) {
 }
 
 func TestApprovalSeam_LateApprovalOnEndedRunDoesNotDispatch(t *testing.T) {
+	t.Parallel()
 	e, rec := newLivePauseExecutor(t)
 	audit := &approvalAudit{}
 	installAudit(t, e, audit, true)
@@ -248,6 +252,7 @@ func TestApprovalSeam_LateApprovalOnEndedRunDoesNotDispatch(t *testing.T) {
 }
 
 func TestApprovalGate_UnaskablePromptFailsClosed(t *testing.T) {
+	t.Parallel()
 	e, rec := newLivePauseExecutor(t)
 	audit := &approvalAudit{}
 	installAudit(t, e, audit, true)
@@ -265,6 +270,7 @@ func TestApprovalGate_UnaskablePromptFailsClosed(t *testing.T) {
 }
 
 func TestFinalization_RetiresPausedRows(t *testing.T) {
+	t.Parallel()
 	e, _ := newLivePauseExecutor(t)
 	requestID := pauseAndGetRequestID(t, e, map[string]any{"url": "https://example.test"})
 
@@ -286,6 +292,7 @@ func TestFinalization_RetiresPausedRows(t *testing.T) {
 }
 
 func TestDrainRetirements_JoinsAnAdmittedRetirement(t *testing.T) {
+	t.Parallel()
 	e, _ := newLivePauseExecutor(t)
 	requestID := pauseAndGetRequestID(t, e, map[string]any{"url": "https://example.test"})
 
@@ -302,6 +309,7 @@ func TestDrainRetirements_JoinsAnAdmittedRetirement(t *testing.T) {
 }
 
 func TestRetirement_RunsInlineAfterAdmissionCloses(t *testing.T) {
+	t.Parallel()
 	e, _ := newLivePauseExecutor(t)
 	requestID := pauseAndGetRequestID(t, e, map[string]any{"url": "https://example.test"})
 
@@ -318,6 +326,7 @@ func TestRetirement_RunsInlineAfterAdmissionCloses(t *testing.T) {
 }
 
 func TestStop_ClosesRetirementAdmission(t *testing.T) {
+	t.Parallel()
 	e, _ := newLivePauseExecutor(t)
 	pauseAndGetRequestID(t, e, map[string]any{"url": "https://example.test"})
 	w := e.instance
@@ -335,6 +344,7 @@ func TestStop_ClosesRetirementAdmission(t *testing.T) {
 }
 
 func TestRestart_ReopensTheStoreAndReadmitsRetirements(t *testing.T) {
+	t.Parallel()
 	e, _ := newLivePauseExecutor(t)
 	w := e.instance
 	w.cfg.HILDatabaseURL = "sqlite:///" + filepath.Join(t.TempDir(), "restart.db")
@@ -367,6 +377,7 @@ func TestRestart_ReopensTheStoreAndReadmitsRetirements(t *testing.T) {
 }
 
 func TestReopenRetirements_DoesNotReuseAGroupWithABlockedWaiter(t *testing.T) {
+	t.Parallel()
 	e, _ := newLivePauseExecutor(t)
 	w := e.instance
 
@@ -402,6 +413,7 @@ func TestReopenRetirements_DoesNotReuseAGroupWithABlockedWaiter(t *testing.T) {
 }
 
 func TestRetirement_PanicDoesNotEscapeEitherPath(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		drive func(*WorkflowInstance)
@@ -434,6 +446,7 @@ func TestRetirement_PanicDoesNotEscapeEitherPath(t *testing.T) {
 }
 
 func TestRetirement_ReportsAFailedWrite(t *testing.T) {
+	t.Parallel()
 	e, _ := newLivePauseExecutor(t)
 	pauseAndGetRequestID(t, e, map[string]any{"url": "https://example.test"})
 	w := e.instance
@@ -456,6 +469,7 @@ func TestRetirement_ReportsAFailedWrite(t *testing.T) {
 }
 
 func TestPauseBookkeeping_MarksOnlyRunsThatStoredARow(t *testing.T) {
+	t.Parallel()
 	e, rec := newLivePauseExecutor(t)
 
 	e.instance.hilToolConfigs = nil
@@ -488,6 +502,7 @@ func TestPauseBookkeeping_MarksOnlyRunsThatStoredARow(t *testing.T) {
 }
 
 func TestDispatchBackstop_RefusesUnapprovedGatedCall(t *testing.T) {
+	t.Parallel()
 	rec := newApprovalArgTool()
 	ts := tool.NewSet()
 	if err := ts.Register(rec); err != nil {
@@ -516,6 +531,7 @@ func TestDispatchBackstop_RefusesUnapprovedGatedCall(t *testing.T) {
 }
 
 func TestApprovalGate_ExitHandlerFailsClosed(t *testing.T) {
+	t.Parallel()
 	e, rec := newLivePauseExecutor(t)
 	audit := &approvalAudit{}
 	installAudit(t, e, audit, true)
@@ -591,6 +607,7 @@ func TestDrainRetirements_GiveUpNamesWhatItAbandoned(t *testing.T) {
 }
 
 func TestDrainRetirements_TimeoutWithNothingStrandedIsSilent(t *testing.T) {
+	t.Parallel()
 	e, _ := newLivePauseExecutor(t)
 	w := e.instance
 
@@ -618,6 +635,7 @@ func (failingStartable) Start(context.Context) error {
 func (failingStartable) Stop() {}
 
 func TestStart_CleansUpWhenItGivesUp(t *testing.T) {
+	t.Parallel()
 	t.Run("the context is cancelled when the store cannot be armed", func(t *testing.T) {
 		e, _ := newLivePauseExecutor(t)
 		w := e.instance
@@ -705,6 +723,7 @@ func TestDecodeRouting(t *testing.T) {
 }
 
 func TestRetirement_FailedWriteNamesToolsWhenItCanListThem(t *testing.T) {
+	t.Parallel()
 	e, _ := newLivePauseExecutor(t)
 	w := e.instance
 	pauseAndGetRequestID(t, e, map[string]any{"url": "https://example.test"})
@@ -748,6 +767,7 @@ func waitedFromLog(logged string) (time.Duration, bool) {
 }
 
 func TestRetirement_SuccessLineSaysWhetherAnythingWasRecorded(t *testing.T) {
+	t.Parallel()
 	e, _ := newLivePauseExecutor(t)
 	w := e.instance
 	pauseAndGetRequestID(t, e, map[string]any{"url": "https://example.test"})
@@ -770,6 +790,7 @@ func TestRetirement_SuccessLineSaysWhetherAnythingWasRecorded(t *testing.T) {
 }
 
 func TestRetirement_ReportsACountMismatchBetweenListedAndRetired(t *testing.T) {
+	t.Parallel()
 	e, _ := newLivePauseExecutor(t)
 	w := e.instance
 	store := w.pausedStore()

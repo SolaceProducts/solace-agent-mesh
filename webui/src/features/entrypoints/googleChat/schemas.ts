@@ -15,9 +15,9 @@ const SLUG_RESERVED: ReadonlySet<string> = new Set(["oauth", "api", "well-known"
 const SLUG_PATTERN = /^[a-z][a-z0-9-]*[a-z0-9]$/;
 const SLUG_MIN = 3;
 const SLUG_MAX = 63;
-const SLUG_TAKEN = "Another entrypoint already uses this URL endpoint. Choose a different one.";
+const SLUG_TAKEN = "Another entrypoint already uses this webhook path. Choose a different one.";
 const NAME_TAKEN = "Another entrypoint already uses this name. Choose a different one.";
-const SLUG_MESSAGE = "URL endpoint must be 3-63 characters: lowercase letters, digits, and dashes; start with a letter and end with a letter or digit; and not be a reserved word (oauth, api, well-known, gw, health, evals).";
+const SLUG_MESSAGE = "Webhook path must be 3-63 characters: lowercase letters, digits, and dashes; start with a letter and end with a letter or digit; and not be a reserved word (oauth, api, well-known, gw, health, evals).";
 
 const THREAD_HISTORY_MAX = 100;
 
@@ -40,6 +40,7 @@ export interface GoogleChatSchemaContext {
     hasStoredKey: boolean;
     takenSlugs?: ReadonlySet<string>;
     takenNames?: ReadonlySet<string>;
+    runAsChoiceMessage?: string | null;
 }
 
 function addonProblem(email: string): string | null {
@@ -62,6 +63,7 @@ const valuesSchema = z.object({
     service_account_key: z.string(),
     allowed_email_domains: allowedDomainsSchema,
     use_user_identity_in_channels: z.boolean(),
+    run_as: z.string(),
     default_agent_name: z.string().min(1, MESSAGES.agentRequired),
     thread_history_limit: z.number({ message: MESSAGES.threadHistory }).int(MESSAGES.threadHistory).min(0, MESSAGES.threadHistory).max(THREAD_HISTORY_MAX, MESSAGES.threadHistory),
     artifact_drive_folder_id: z
@@ -109,6 +111,9 @@ export function googleChatFormSchema(ctx: GoogleChatSchemaContext): BaseSchema {
             const { values } = form;
             const keyMessage = keyProblem(text(values.service_account_key), ctx);
             if (keyMessage) issue.addIssue({ code: "custom", message: keyMessage, path: ["values", "service_account_key"] });
+            if (ctx.runAsChoiceMessage && !values.use_user_identity_in_channels && text(values.run_as).trim() === "") {
+                issue.addIssue({ code: "custom", message: ctx.runAsChoiceMessage, path: ["values", "run_as"] });
+            }
         },
         { when: payload => isRecord(payload.value) && isRecord(payload.value.values) }
     );
@@ -128,9 +133,10 @@ export type GoogleChatPayloadValues = Partial<GoogleChatValues> & { delivery?: "
 
 export function toGoogleChatValues(output: GoogleChatFormOutput, dirty: GoogleChatDirty | null): GoogleChatPayloadValues {
     const { values } = output;
-    if (dirty === null) return { ...withoutRedactedKey(values), delivery: "https" };
+    const unusedRunAs = values.use_user_identity_in_channels && text(values.run_as).trim() !== "";
+    if (dirty === null) return { ...withoutRedactedKey(values), ...(unusedRunAs && { run_as: "" }), delivery: "https" };
     const entries = (Object.keys(values) as (keyof GoogleChatValues)[]).filter(key => isDirtyMark(dirty.values?.[key])).map(key => [key, values[key]] as const);
-    return withoutKeptKey(Object.fromEntries(entries) as Partial<GoogleChatValues>);
+    return withoutKeptKey({ ...(Object.fromEntries(entries) as Partial<GoogleChatValues>), ...(unusedRunAs && { run_as: "" }) });
 }
 
 function withoutRedactedKey<T extends Partial<GoogleChatValues>>(values: T): T {

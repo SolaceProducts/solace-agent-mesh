@@ -29,6 +29,7 @@ interface RenderWithProvidersOptions extends Omit<RenderOptions, "wrapper"> {
     textSelectionContextValues?: Partial<SelectionContextValue>;
     audioSettingsContextValues?: Partial<AudioSettingsContextValue>;
     initialPath?: string;
+    isolateQueryClient?: boolean;
 }
 
 export function renderWithProviders(
@@ -45,6 +46,7 @@ export function renderWithProviders(
         textSelectionContextValues,
         audioSettingsContextValues,
         initialPath = "/",
+        isolateQueryClient = false,
         ...rtlOptions
     }: RenderWithProvidersOptions = {}
 ): RenderResult {
@@ -61,6 +63,7 @@ export function renderWithProviders(
                 textSelectionContextValues={textSelectionContextValues}
                 audioSettingsContextValues={audioSettingsContextValues}
                 flagValues={featureFlags}
+                shouldIsolateQueryClient={isolateQueryClient}
             >
                 {ui}
             </StoryProvider>

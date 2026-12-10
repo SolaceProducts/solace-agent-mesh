@@ -465,3 +465,42 @@ func TestPullBudgets_LeavesOutAHiddenUsersAssignment(t *testing.T) {
 		t.Errorf("warnings = %v, want none", warnings)
 	}
 }
+
+func TestPullBudgets_LeavesOutABudgetManagedElsewhereAndItsUsers(t *testing.T) {
+	budgets := entplatform.PaginatedResponse[wire.BudgetResponse]{Data: []wire.BudgetResponse{
+		{ID: "d", Name: "Default User", SubjectType: "user", IsDefault: true},
+		{ID: "e", Name: "Engineering", SubjectType: "user", AssignedCount: 1},
+		{ID: "w", Name: "Order Watch limit", SubjectType: "user", AssignedCount: 1, ManagedBy: new("Order Watch")},
+	}}
+	assignments := entplatform.PaginatedResponse[wire.BudgetAssignmentResponse]{Data: []wire.BudgetAssignmentResponse{
+		concreteUser("a1", "e", "alice@example.com", false, apiv2.BudgetAssignmentIdentity{Type: "email", Value: "alice@example.com"}),
+		{ID: "a2", State: "concrete", Subject: apiv2.BudgetAssignmentSubject{Type: "user"}, Budget: apiv2.BudgetRef{ID: "w"}},
+	}}
+	srv := newBudgetServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/platform/budgets":
+			_ = json.NewEncoder(w).Encode(budgets)
+		case "/api/v2/platform/budgetAssignments":
+			_ = json.NewEncoder(w).Encode(assignments)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	res := &Result{Counts: map[string]int{}, Skipped: map[string]int{}}
+
+	entries, names, err := pullBudgets(t.Context(), reconcile.NewClient(target.Resolved{URL: srv.URL}), Options{}, res)
+
+	if err != nil {
+		t.Fatalf("pullBudgets: %v", err)
+	}
+	if !slices.Equal(names, []string{"Default User", "Engineering"}) || len(entries) != 2 {
+		t.Errorf("pulled %v, want Default User and Engineering", names)
+	}
+	if got, want := pulledBudgetSpecs(t, entries)["Engineering"]["users"], []any{"alice@example.com"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Engineering users = %#v, want %#v", got, want)
+	}
+	if len(res.Warnings) != 0 {
+		t.Errorf("warnings = %v, want none about the managed budget's users", res.Warnings)
+	}
+}

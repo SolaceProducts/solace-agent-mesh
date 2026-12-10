@@ -138,13 +138,13 @@ describe("ActivationGate", () => {
         renderGate();
 
         expect(await screen.findByRole("heading", { name: /Sign in with your Solace ID/ })).toBeInTheDocument();
-        expect(screen.getByText("Free model access comes with your Solace ID.")).toBeInTheDocument();
+        expect(screen.getByText("Free model access for your trial comes with your Solace ID.")).toBeInTheDocument();
         await userEvent.click(screen.getByRole("button", { name: "Sign In" }));
 
         expect(service.signIn).toHaveBeenCalledTimes(1);
         expect(await screen.findByRole("status")).toHaveTextContent("Finish signing in with Solace ID in your browser.");
         expect(screen.getByRole("heading", { name: /Sign in with your Solace ID/ })).toHaveClass("sr-only");
-        expect(screen.getByText("Free model access comes with your Solace ID.")).not.toBeVisible();
+        expect(screen.getByText("Free model access for your trial comes with your Solace ID.")).not.toBeVisible();
         expect(await screen.findByRole("heading", { name: "Welcome to Solace Agent Mesh" }, { timeout: 5_000 })).toBeInTheDocument();
         await toTheWelcome();
         expect(screen.queryByText("The app")).not.toBeInTheDocument();
@@ -158,7 +158,7 @@ describe("ActivationGate", () => {
             renderGate();
 
             expect(await screen.findByRole("heading", { name: "Welcome to Solace Agent Mesh" })).toBeInTheDocument();
-            expect(screen.getByText(/You're set up with free model credits/)).toBeInTheDocument();
+            expect(screen.getByText(/You're set up with free model credits for your trial/)).toBeInTheDocument();
             expect(screen.getByRole("checkbox")).toBeDisabled();
             expect(screen.getByLabelText("Loading the agreement")).toBeInTheDocument();
             expect(ownModelButton()).toBeDisabled();
@@ -185,6 +185,14 @@ describe("ActivationGate", () => {
 
             expect(screen.getByRole("checkbox", { name: "I agree to the Solace Agent Mesh End User License Agreement" })).toBeInTheDocument();
             expect(screen.getByRole("link", { name: "Solace Agent Mesh End User License Agreement" })).toHaveAttribute("href", EULA_DOCUMENT.url);
+        });
+
+        test("says the free credits for the Agent Mesh trial are ready, powered by Claude", async () => {
+            renderGate();
+            await toTheWelcome();
+
+            expect(screen.getByText("Your free credits for the Agent Mesh trial are ready.")).toBeInTheDocument();
+            expect(screen.getByText("Powered by Claude")).toBeInTheDocument();
         });
 
         test("one tick enables both Add My Own Model and Get Started, and unticking disables both", async () => {
@@ -382,7 +390,8 @@ describe("ActivationGate", () => {
 
         expect(screen.getAllByRole("checkbox")).toHaveLength(1);
         expect(screen.queryByRole("button", { name: "Get Started" })).not.toBeInTheDocument();
-        expect(screen.queryByText(/free model credits/)).not.toBeInTheDocument();
+        expect(screen.queryByText(/free model credits/i)).not.toBeInTheDocument();
+        expect(screen.queryByText("Your free credits for the Agent Mesh trial are ready.")).not.toBeInTheDocument();
         await userEvent.click(await agreementBox());
         await userEvent.click(ownModelButton());
 

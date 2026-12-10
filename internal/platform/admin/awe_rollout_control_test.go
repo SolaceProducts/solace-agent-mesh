@@ -7,6 +7,7 @@ package platform
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -158,5 +159,19 @@ func TestAWEStatusTracker_ADeployTimeoutNamesAnAnswerOverTheSizeLimit(t *testing
 
 	if err == nil || !strings.Contains(err.Error(), "message limit") {
 		t.Fatalf("rollOut = %v, want the timeout to name the agent list over the broker's message limit", err)
+	}
+}
+
+func TestAWEStatusTracker_RemovesEveryQueueOfAnUndeployedInstance(t *testing.T) {
+	brk := &deprovisionRecorder{Broker: broker.NewDevBroker()}
+	tr := newAWEStatusTracker(brk, "ns")
+
+	if err := tr.removeQueues("wf_x"); err != nil {
+		t.Fatalf("removeQueues: %v", err)
+	}
+
+	want := []string{"ns/q/a2a/wf_x", "ns/q/proxy/wf_x", "ns/q/workflow/step_replies/wf_x"}
+	if got := brk.deprovisioned(); !slices.Equal(got, want) {
+		t.Errorf("queues removed = %v, want %v", got, want)
 	}
 }

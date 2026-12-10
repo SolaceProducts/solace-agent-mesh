@@ -48,6 +48,9 @@ func (h *agentHandler) deploy(ctx context.Context, req CreateAgentDeploymentRequ
 	if details := actionProblems(req.Action, req.DeploymentID, "skipIfCurrent", req.SkipIfCurrent); len(details) > 0 {
 		return AgentDeployment{}, &CallerError{Status: http.StatusUnprocessableEntity, Message: msgValidationFailed, Details: details}
 	}
+	if err := h.svc.RequireChangeable(ctx, req.AgentID); err != nil {
+		return AgentDeployment{}, err
+	}
 	svcReq := entplatform.CreateAgentDeploymentRequest{AgentID: req.AgentID, Action: req.Action, SkipIfCurrent: req.SkipIfCurrent}
 	var resp *entplatform.AgentDeploymentResponse
 	var err error

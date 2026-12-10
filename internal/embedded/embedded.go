@@ -13,6 +13,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	neturl "net/url"
@@ -24,6 +25,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/SolaceProducts/solace-agent-mesh/internal/httputil"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/leader"
 	samlog "github.com/SolaceProducts/solace-agent-mesh/internal/logging"
 	platformadmin "github.com/SolaceProducts/solace-agent-mesh/internal/platform/admin"
@@ -63,6 +65,8 @@ const (
 
 const strRuntimeSubdir = "str-runtime"
 
+const embeddedServiceName = "sam-embedded"
+
 type Config struct {
 	ConfigPaths []string
 
@@ -81,6 +85,8 @@ type Config struct {
 	StaticFS fs.FS
 
 	SystemEnv bool
+
+	SingleUserVolumes bool
 
 	NetworkBrokerPort int
 
@@ -348,7 +354,7 @@ func (inst *Instance) appendDiscoveredSTRTools(classified *EmbeddedApps, namespa
 	appConfig := map[string]any{
 		"namespace": namespace,
 		"worker_id": "tools-worker",
-		"sandbox":   map[string]any{"mode": "direct"},
+		"sandbox":   map[string]any{"mode": "direct", "tool_env_passthrough": os.Getenv("STR_TOOL_ENV_PASSTHROUGH")},
 	}
 	if len(discoveredPaths) > 0 {
 		appConfig["manifest_paths"] = stringSliceToAny(discoveredPaths)
@@ -541,7 +547,7 @@ func (inst *Instance) startSharedBroker(ctx context.Context, classified Embedded
 		inst.usingDevBroker = true
 		inst.logger.Info("using in-memory dev broker")
 	} else {
-		extBroker, err := samapp.CreateBrokerFromConfig(brokerCfg, inst.logger, "sam-embedded")
+		extBroker, err := samapp.CreateBrokerFromConfig(brokerCfg, inst.logger, embeddedServiceName)
 		if err != nil {
 			return fmt.Errorf("create external broker: %w", err)
 		}
@@ -593,7 +599,14 @@ func (inst *Instance) registerSTRWorkers(ctx context.Context, strEntries []samap
 }
 
 func (inst *Instance) newSTRWorker(entry samapp.AppEntry) (*str.Worker, error) {
-	worker, err := bootstrap.NewSTRWorker(inst.rt.Services(), config.FromMap(entry.AppConfig))
+	appConfig := entry.AppConfig
+	if volumes, ok := appConfig["volume_service"].(map[string]any); inst.cfg.SingleUserVolumes && ok && volumes["type"] == samapp.VolumeServiceTypeObjectStore {
+		appConfig = maps.Clone(appConfig)
+		volumes = maps.Clone(volumes)
+		volumes["single_user"] = true
+		appConfig["volume_service"] = volumes
+	}
+	worker, err := bootstrap.NewEmbeddedSTRWorker(inst.rt.Services(), config.FromMap(appConfig))
 	if err != nil {
 		return nil, err
 	}
@@ -735,7 +748,8 @@ func (inst *Instance) buildRuntime(ctx context.Context, fullConfig map[string]an
 			if !samapp.VolumeServiceConfigEnabled(svcCfg) {
 				break
 			}
-			svc, err := samapp.CreateVolumeService(svcCfg)
+			artifactCfg, _ := app.AppConfig["artifact_service"].(map[string]any)
+			svc, err := samapp.CreateVolumeServiceWithArtifacts(svcCfg, artifactCfg)
 			if err != nil {
 				return fmt.Errorf("create volume service for gateway app %q: %w", app.Name, err)
 			}
@@ -761,6 +775,12 @@ func (inst *Instance) buildRuntime(ctx context.Context, fullConfig map[string]an
 	runtimeOpts = append(runtimeOpts, runtime.WithBindings(bindingsReg))
 
 	inst.rt = runtime.NewRuntime(inst.sharedBroker, nil, runtimeOpts...)
+
+	registerOTLPTraces, traceErr := bootstrap.InstallOTLPTraces(ctx, fullConfig, classified.allEntries(), embeddedServiceName, inst.logger)
+	if traceErr != nil {
+		return traceErr
+	}
+	registerOTLPTraces(inst.rt)
 
 	if extensionComp != nil {
 		inst.rt.Register("extensions", extensionComp)
@@ -821,6 +841,7 @@ func (inst *Instance) registerGatewayPlatformProxy(classified EmbeddedApps, name
 		proxyOpts := bootstrap.ProxyOpts{
 			ListenAddr: net.JoinHostPort(bindHost, strconv.Itoa(gatewayPort)),
 			StaticFS:   inst.cfg.StaticFS,
+			SinglePod:  true,
 		}
 		if certFile, keyFile, keyPassword, tlsAddr := samapp.ResolveProxyTLS(httpCfg); certFile != "" {
 			proxyOpts.TLS = &entrypoint.ProxyTLSConfig{CertFile: certFile, KeyFile: keyFile, Password: keyPassword}
@@ -938,6 +959,7 @@ func (inst *Instance) registerGatewayExecutor(classified EmbeddedApps) (*entrypo
 	}
 	for i := range classified.Gateway {
 		gweEntry := &classified.Gateway[i]
+		httputil.DefaultDesktopCORS(gweEntry.AppConfig)
 		if i == 0 && inst.cfg.GatewayPort != 0 {
 			gweEntry.AppConfig["fastapi_port"] = inst.cfg.GatewayPort
 		}
@@ -1029,6 +1051,8 @@ func (inst *Instance) buildPlatformCore(classified EmbeddedApps, namespace strin
 			platformExt.AuthMiddleware = pc.ConfigurePlatformAuth(platformAppConfig, inst.logger)
 		}
 	}
+	httputil.CopyCORSConfig(platformAppConfig, proxiedGatewayConfig(classified))
+	httputil.DefaultDesktopCORS(platformAppConfig)
 	core := bootstrap.NewPlatformCore(inst.rt.Services(), platformAppConfig, platformExt)
 	core.AllowLoopbackGrantEndpoints()
 	retireFreeModel(core)
@@ -1061,12 +1085,14 @@ func firstNotifyConfig(classified EmbeddedApps) map[string]any {
 	return nil
 }
 
-func (inst *Instance) buildNotifyCore(classified EmbeddedApps, namespace string) *notify.NotifyCore {
+func notifyAppConfig(classified EmbeddedApps, namespace string) map[string]any {
 	dataDir := cmp.Or(os.Getenv("SAM_DATA_DIR"), os.TempDir())
 	appConfig := map[string]any{
 		"namespace":    namespace,
 		"database_url": "sqlite:///" + filepath.Join(dataDir, "sam-notify.db"),
 	}
+	httputil.CopyCORSConfig(appConfig, proxiedGatewayConfig(classified))
+	httputil.DefaultDesktopCORS(appConfig)
 	if nc := firstNotifyConfig(classified); nc != nil {
 		appConfig["notify"] = nc
 		if dbURL, ok := nc["database_url"].(string); ok && dbURL != "" {
@@ -1076,6 +1102,11 @@ func (inst *Instance) buildNotifyCore(classified EmbeddedApps, namespace string)
 			appConfig["retention_days"] = rd
 		}
 	}
+	return appConfig
+}
+
+func (inst *Instance) buildNotifyCore(classified EmbeddedApps, namespace string) *notify.NotifyCore {
+	appConfig := notifyAppConfig(classified, namespace)
 	var ext notify.NotifyExtensions
 	if inst.cfg.Extensions != nil {
 		if pc, ok := inst.cfg.Extensions.(PlatformConfigurer); ok {
@@ -1136,7 +1167,7 @@ func (inst *Instance) Start(ctx context.Context) error {
 		extra := samlog.NewHandler(inst.cfg.LogWriter, &slog.HandlerOptions{Level: slog.LevelInfo}, "text")
 		logger = slog.New(samlog.NewMultiHandler(logger.Handler(), extra))
 	}
-	logger = logger.With("component", "sam-embedded")
+	logger = logger.With("component", embeddedServiceName)
 	inst.logger = logger.With("logger_name", "embedded")
 	slog.SetDefault(logger)
 
@@ -1185,6 +1216,7 @@ func (inst *Instance) Start(ctx context.Context) error {
 		if len(classified.Platform) > 0 {
 			inst.rt.OnStarted(func() { exe.FollowPlatformAgents(ctx, namespace) })
 		}
+		bootstrap.RegisterAgentMemoryJobs(inst.rt)
 	}
 
 	if err := inst.registerSTRWorkers(ctx, classified.STR); err != nil {
@@ -1616,4 +1648,16 @@ func uniqueNonEmpty(values ...string) []string {
 		out = append(out, v)
 	}
 	return out
+}
+
+func proxiedGatewayConfig(classified EmbeddedApps) map[string]any {
+	for _, gw := range classified.Gateway {
+		if _, ok := gw.AppConfig["fastapi_port"]; ok {
+			return gw.AppConfig
+		}
+	}
+	if len(classified.Gateway) > 0 {
+		return classified.Gateway[0].AppConfig
+	}
+	return nil
 }

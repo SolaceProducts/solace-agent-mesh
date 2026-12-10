@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { api } from "../client";
 
-import { useCreatePromptShares, usePromptShares, useReplacePromptShares } from "./hooks";
+import { useCreatePromptShares, useDeletePromptShare, usePromptShares, useUpdatePromptShare } from "./hooks";
 import { promptShareKeys } from "./keys";
 
 const fakeEnvelope = {
@@ -29,12 +29,14 @@ const fakeEnvelope = {
 
 let getSpy: ReturnType<typeof vi.spyOn>;
 let postSpy: ReturnType<typeof vi.spyOn>;
-let putSpy: ReturnType<typeof vi.spyOn>;
+let patchSpy: ReturnType<typeof vi.spyOn>;
+let deleteSpy: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
     getSpy = vi.spyOn(api.webui, "get");
     postSpy = vi.spyOn(api.webui, "post");
-    putSpy = vi.spyOn(api.webui, "put");
+    patchSpy = vi.spyOn(api.webui, "patch");
+    deleteSpy = vi.spyOn(api.webui, "delete");
 });
 
 afterEach(() => {
@@ -85,21 +87,36 @@ describe("useCreatePromptShares", () => {
     });
 });
 
-describe("useReplacePromptShares", () => {
-    test("calls PUT and invalidates the group's shares cache on success", async () => {
-        putSpy.mockResolvedValue(undefined);
+describe("useUpdatePromptShare", () => {
+    test("calls PATCH and invalidates the group's shares cache on success", async () => {
+        patchSpy.mockResolvedValue({});
         const client = buildClient();
         const invalidateSpy = vi.spyOn(client, "invalidateQueries");
 
-        const { result } = renderHook(() => useReplacePromptShares(), { wrapper: wrapper(client) });
+        const { result } = renderHook(() => useUpdatePromptShare(), { wrapper: wrapper(client) });
 
         await act(async () => {
-            await result.current.mutateAsync({
-                promptGroupId: "group-abc",
-                body: { shares: [{ userEmail: "editor@example.com", accessLevel: "resource_viewer" }] },
-            });
+            await result.current.mutateAsync({ promptGroupId: "group-abc", userEmail: "editor@example.com", accessLevel: "resource_viewer" });
         });
 
+        expect(patchSpy).toHaveBeenCalledWith("/api/v1/prompts/groups/group-abc/shares/editor%40example.com", { accessLevel: "resource_viewer" });
+        expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: promptShareKeys.forGroup("group-abc") });
+    });
+});
+
+describe("useDeletePromptShare", () => {
+    test("calls DELETE and invalidates the group's shares cache on success", async () => {
+        deleteSpy.mockResolvedValue(undefined);
+        const client = buildClient();
+        const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+
+        const { result } = renderHook(() => useDeletePromptShare(), { wrapper: wrapper(client) });
+
+        await act(async () => {
+            await result.current.mutateAsync({ promptGroupId: "group-abc", userEmail: "editor@example.com" });
+        });
+
+        expect(deleteSpy).toHaveBeenCalledWith("/api/v1/prompts/groups/group-abc/shares/editor%40example.com");
         expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: promptShareKeys.forGroup("group-abc") });
     });
 });

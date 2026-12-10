@@ -7,7 +7,12 @@ import { useState } from "react";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, userEvent, within } from "storybook/test";
 
-import { addComponent, COMPONENT_SCOPES, type ComponentKind, type ComponentOption, EVALUATION_SCOPES } from "./bundles";
+import { anyInstanceScope, SCOPES } from "@/utils/scopes";
+
+import { withDefaults } from "@/testing/helpers";
+import { rbacHandlers } from "@/testing/msw/rbacHandlers";
+
+import { addComponent, type ComponentKind, type ComponentOption } from "./bundles";
 import { DEMO_AGENTS, DEMO_WORKFLOWS, EXAMPLE_ROLE_SCOPES, LONG_AGENTS, LONG_WORKFLOWS, makeAgents } from "./fixtures";
 import { ScopeBundleEditor } from "./ScopeBundleEditor";
 
@@ -29,11 +34,11 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-function Controlled({ initialValue = [], agents = DEMO_AGENTS, workflows = DEMO_WORKFLOWS }: { initialValue?: string[]; agents?: readonly ComponentOption[]; workflows?: readonly ComponentOption[] }) {
+function Controlled({ initialValue = [], agents = DEMO_AGENTS, workflows = DEMO_WORKFLOWS, disabled }: { initialValue?: string[]; agents?: readonly ComponentOption[]; workflows?: readonly ComponentOption[]; disabled?: boolean }) {
     const [value, setValue] = useState<string[]>(initialValue);
     return (
-        <div className="max-w-2xl space-y-6">
-            <ScopeBundleEditor value={value} onChange={setValue} agents={agents} workflows={workflows} />
+        <div className="max-w-5xl space-y-6">
+            <ScopeBundleEditor value={value} onChange={setValue} savedScopes={initialValue} agents={agents} workflows={workflows} disabled={disabled} />
             <div className="rounded bg-(--secondary-w10) p-3 text-xs text-(--secondary-text-wMain)">{value.length ? value.map(scope => <div key={scope}>{scope}</div>) : <div>(no scopes)</div>}</div>
         </div>
     );
@@ -79,7 +84,7 @@ export const AccessAdding: Story = {
 };
 
 export const ScopesTab: Story = {
-    render: () => <Controlled initialValue={[...COMPONENT_SCOPES, ...EVALUATION_SCOPES.view]} />,
+    render: () => <Controlled initialValue={[anyInstanceScope("agent_builder", "*"), anyInstanceScope("agent", "invoke"), anyInstanceScope("workflow", "invoke"), SCOPES.connector.read, SCOPES.evaluation.read]} />,
     play: async ({ canvasElement }) => {
         const canvas = within(canvasElement);
         await userEvent.click(canvas.getByRole("tab", { name: "Scopes" }));
@@ -115,6 +120,22 @@ export const ManyAgents: Story = {
 };
 
 const flagOn = { featureContext: { feedback_management: true } };
+
+const scopesEditorOn = { featureContext: { service_accounts: true }, msw: { handlers: withDefaults(...rbacHandlers) } };
+
+const EDITOR_SCOPES = [anyInstanceScope("agent", "invoke"), SCOPES.connector.read, SCOPES.evaluation.read, "analytics:*:read", "activity:*:read", "budget:*:update", "custom:thing:do"];
+
+export const ScopesEditor: Story = {
+    parameters: scopesEditorOn,
+    render: () => <Controlled initialValue={EDITOR_SCOPES} />,
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement);
+        await userEvent.click(canvas.getByRole("tab", { name: "Scopes" }));
+        await expect(await canvas.findByText("View connector configuration.")).toBeInTheDocument();
+        await expect(canvas.getByText("Sensitive")).toBeInTheDocument();
+        await expect(canvas.getByText("Elevated")).toBeInTheDocument();
+    },
+};
 
 export const ExampleFeedbackReviewer: Story = {
     parameters: flagOn,

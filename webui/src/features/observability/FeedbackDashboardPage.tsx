@@ -6,7 +6,6 @@
 import { useEffect, useMemo } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 
-import { useAgentCards } from "@/api/agent-cards/hooks";
 import { type FeedbackSubjectRef, type FeedbackSummariesParams, type FeedbackSummaryRow, type FeedbackSummarySort, useFeedbackSummaries } from "@/api/feedback";
 
 import { useConfigContext } from "@/providers/contexts";
@@ -14,9 +13,8 @@ import { useConfigContext } from "@/providers/contexts";
 import { PaginationControls } from "@/common/layout/PaginationControls";
 import { TableStateBoundary } from "@/common/status";
 
-import { resolveActivityMonitor } from "@/utils/activityMonitor";
-
 import { usePageNumber } from "@/hooks";
+import { useActivityMonitorChat } from "@/hooks/useActivityMonitorChat";
 import { useSortState } from "@/ui";
 import { cn } from "@/utils";
 
@@ -155,14 +153,8 @@ export function FeedbackDashboardPage() {
 
     const filterToSubject = (subject: FeedbackSubjectRef) => setSubject(subjectKeyOf(subject), subject.name || subject.id);
 
-    const { data: agentCards } = useAgentCards();
-    const activityMonitor = resolveActivityMonitor(agentCards);
-    const askAi = activityMonitor
-        ? () => {
-              const prefill = buildAskAiPrefill({ range, presets: DASHBOARD_DATE_PRESETS, subjectLabel: resolvedSubjectLabel });
-              navigate("/chat", { state: { promptText: prefill, groupId: "ask-ai", groupName: "Ask AI", agentName: activityMonitor.name } });
-          }
-        : undefined;
+    const { startChat } = useActivityMonitorChat();
+    const askAi = startChat ? () => startChat(buildAskAiPrefill({ range, presets: DASHBOARD_DATE_PRESETS, subjectLabel: resolvedSubjectLabel })) : undefined;
 
     if (statusOf(kpiQuery.error) === 403) return <FeedbackAccessDenied />;
 

@@ -1,15 +1,15 @@
 # An Agent Mesh agent on Amazon Bedrock AgentCore (template)
 
 A model-driven agent, built with Strands and the `sam_link_sdk` SDK, deployed to Amazon Bedrock AgentCore Runtime. Nothing
-of it runs between requests. SAM wakes it for each request, and governs it like one of its own agents:
-- it's listed in SAM;
+of it runs between requests. Solace Agent Mesh wakes it for each request, and governs it like one of its own agents:
+- it's listed in Agent Mesh;
 - each user is verified;
-- its model and tool steps are recorded, and every model call's tokens go to SAM's Cost and Token Usage view;
+- its model and tool steps are recorded, and every model call's tokens go to Agent Mesh's Cost and Token Usage view;
 - it asks before `pay_claim` runs;
 - it can call other agents on the mesh, and they can call it;
 - it can be stopped from the console.
 
-It joins through SAM's `agent_link` gateway entrypoint ([docs/agent-link.md](../../../docs/agent-link.md)): it reaches
+It joins through Agent Mesh's `agent_link` gateway entrypoint ([docs/agent-link.md](../../../docs/agent-link.md)): it reaches
 only the gateway, over one WebSocket, with a token of its own. The entrypoint verifies each user and enforces the
 console's stop, holds the agent's tasks while it sleeps, and wakes it:
 
@@ -30,7 +30,7 @@ deploy script and the wake's sign-in differ.
 
 ## Before you start
 
-- **SAM's agent link entrypoint** reachable from the runtime (`wss://<gateway>/gw/<gateway_id>/v1/connect`), on a SAM
+- **Agent Mesh's agent link entrypoint** reachable from the runtime (`wss://<gateway>/gw/<gateway_id>/v1/connect`), on an Agent Mesh
   that speaks agent link protocol 2. AgentCore's VPC mode is the controlled way: the runtime's traffic leaves through
   your NAT gateway.
 - **An OAuth client the entrypoint signs in as** to wake the runtime, in an identity provider the runtime's JWT
@@ -53,7 +53,7 @@ deploy script and the wake's sign-in differ.
    ```
 
    Set `SAM_LINK_TRUST_STORE_PATH` only for a gateway with a private certificate, and `SAM_PAY_CLAIM_SCOPE` (for
-   example `tool:claims:pay`) for SAM to run `pay_claim` only for users who hold that scope.
+   example `tool:claims:pay`) for Agent Mesh to run `pay_claim` only for users who hold that scope.
 
 3. **Deploy the runtime** (with AWS credentials that can create AgentCore runtimes and pass the role):
 
@@ -68,7 +68,7 @@ deploy script and the wake's sign-in differ.
    as `appid`, so `--audience <client id> --claim appid=<client id>` admits only that app, and the discovery URL is
    `https://login.microsoftonline.com/<tenant>/.well-known/openid-configuration`.
 
-4. **Configure the agent on the entrypoint** (SAM's gateway configuration), with the digest and the wake call, using
+4. **Configure the agent on the entrypoint** (Agent Mesh's gateway configuration), with the digest and the wake call, using
    the runtime ARN `deploy.py` printed:
 
    ```yaml
@@ -86,10 +86,10 @@ deploy script and the wake's sign-in differ.
            X-Amzn-Bedrock-AgentCore-Runtime-Session-Id: <33+ character session id>
    ```
 
-5. **List it in SAM:** `python main.py announce`, with the same environment and the token, after deploying and again
-   after SAM's gateway restarts. The entrypoint wakes the agent, so it keeps listing it while it's asleep.
+5. **List it in Agent Mesh:** `python main.py announce`, with the same environment and the token, after deploying and again
+   after Agent Mesh's gateway restarts. The entrypoint wakes the agent, so it keeps listing it while it's asleep.
 
-Chat with **Claims Assistant** in SAM. A stop from the console cancels the agent's running tasks, and SAM refuses its
+Chat with **Claims Assistant** in Agent Mesh. A stop from the console cancels the agent's running tasks, and Agent Mesh refuses its
 new ones until released.
 
 ## Retire
@@ -110,4 +110,4 @@ Then remove the agent from the entrypoint's configuration and delete the runtime
 - **Secrets.** The wake's OAuth secret lives with the entrypoint; the agent's link token and any model key live in
   Secrets Manager, read with the execution role at start.
 - **Crashes.** A session that crashes mid-task leaves the task unacknowledged, so the entrypoint delivers it again on
-  the next wake, and SAM's task timeout expires it after that.
+  the next wake, and Agent Mesh's task timeout expires it after that.

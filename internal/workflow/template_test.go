@@ -10,6 +10,7 @@ import (
 )
 
 func TestResolveTemplate_WorkflowInput(t *testing.T) {
+	t.Parallel()
 	outputs := map[string]map[string]any{
 		"workflow_input": {"output": map[string]any{
 			"text":  "hello",
@@ -47,6 +48,7 @@ func TestResolveTemplate_WorkflowInput(t *testing.T) {
 }
 
 func TestResolveTemplate_NodeOutput(t *testing.T) {
+	t.Parallel()
 	outputs := map[string]map[string]any{
 		"extract": {"output": map[string]any{
 			"data":     "extracted",
@@ -109,6 +111,7 @@ func TestResolveTemplate_NodeOutput(t *testing.T) {
 }
 
 func TestResolveTemplate_SpecialVariables(t *testing.T) {
+	t.Parallel()
 	outputs := map[string]map[string]any{
 		"_map_item":       {"output": map[string]any{"id": 1, "name": "item1"}},
 		"_map_index":      {"output": 2},
@@ -152,6 +155,7 @@ func TestResolveTemplate_SpecialVariables(t *testing.T) {
 }
 
 func TestResolveTemplate_WorkflowRunID(t *testing.T) {
+	t.Parallel()
 	outputs := map[string]map[string]any{
 		"workflow": {"run_id": "exec-123", "task_id": "task-abc"},
 	}
@@ -179,6 +183,7 @@ func TestResolveTemplate_WorkflowRunID(t *testing.T) {
 }
 
 func TestNewExecutionState_SeedsRunID(t *testing.T) {
+	t.Parallel()
 	state := NewExecutionState("wf", "exec-xyz")
 	got, err := resolveTemplate("{{workflow.run_id}}", state.NodeOutputs, nil)
 	if err != nil {
@@ -190,6 +195,7 @@ func TestNewExecutionState_SeedsRunID(t *testing.T) {
 }
 
 func TestResolveTemplate_ArgoAliases(t *testing.T) {
+	t.Parallel()
 	outputs := map[string]map[string]any{
 		"_map_item":      {"output": map[string]any{"status": "ok"}},
 		"workflow_input": {"output": map[string]any{"x": "param_value"}},
@@ -231,6 +237,7 @@ func TestResolveTemplate_ArgoAliases(t *testing.T) {
 }
 
 func TestResolveTemplate_NotATemplate(t *testing.T) {
+	t.Parallel()
 	outputs := map[string]map[string]any{}
 
 	tests := []struct {
@@ -257,6 +264,7 @@ func TestResolveTemplate_NotATemplate(t *testing.T) {
 }
 
 func TestResolveValue_Recursive(t *testing.T) {
+	t.Parallel()
 	outputs := map[string]map[string]any{
 		"workflow_input": {"output": map[string]any{"name": "Alice"}},
 		"extract":        {"output": map[string]any{"data": "result"}},
@@ -324,6 +332,7 @@ func TestResolveValue_Recursive(t *testing.T) {
 }
 
 func TestResolveValue_Coalesce(t *testing.T) {
+	t.Parallel()
 	outputs := map[string]map[string]any{
 		"extract": {"output": map[string]any{"data": "found"}},
 	}
@@ -379,6 +388,7 @@ func TestResolveValue_Coalesce(t *testing.T) {
 }
 
 func TestResolveValue_Concat(t *testing.T) {
+	t.Parallel()
 	outputs := map[string]map[string]any{
 		"workflow_input": {"output": map[string]any{"name": "Alice"}},
 	}
@@ -411,6 +421,7 @@ func TestResolveValue_Concat(t *testing.T) {
 }
 
 func TestResolveStringWithTemplates(t *testing.T) {
+	t.Parallel()
 	outputs := map[string]map[string]any{
 		"classify": {"output": map[string]any{
 			"category": "urgent",
@@ -462,6 +473,7 @@ func TestResolveStringWithTemplates(t *testing.T) {
 }
 
 func TestResolveValue_TypePreservation(t *testing.T) {
+	t.Parallel()
 	outputs := map[string]map[string]any{
 		"node": {"output": map[string]any{
 			"list":   []any{1, 2, 3},
@@ -521,6 +533,7 @@ func TestResolveValue_TypePreservation(t *testing.T) {
 }
 
 func TestResolveValue_EmbeddedTemplateInString(t *testing.T) {
+	t.Parallel()
 	outputs := map[string]map[string]any{
 		"fetch":          {"output": map[string]any{"filename": "web_content_abc.bin"}},
 		"workflow_input": {"output": map[string]any{"greeting": "hello"}},
@@ -593,6 +606,7 @@ func TestResolveValue_EmbeddedTemplateInString(t *testing.T) {
 }
 
 func TestResolveTemplate_WorkflowStatusError(t *testing.T) {
+	t.Parallel()
 	outputs := map[string]map[string]any{
 		"workflow_input": {"output": map[string]any{"text": "hello"}},
 		"workflow": {
@@ -630,6 +644,7 @@ func TestResolveTemplate_WorkflowStatusError(t *testing.T) {
 }
 
 func TestResolveTemplate_WorkflowStatusMissing(t *testing.T) {
+	t.Parallel()
 	outputs := map[string]map[string]any{
 		"workflow_input": {"output": map[string]any{"text": "hello"}},
 	}

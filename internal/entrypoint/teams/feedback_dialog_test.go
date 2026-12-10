@@ -358,7 +358,7 @@ func TestFeedbackSubmit_CommentNeverLogged(t *testing.T) {
 	if out := logs.String(); strings.Contains(out, "SECRET-FEEDBACK-COMMENT") {
 		t.Errorf("comment text leaked into the logs:\n%s", out)
 	}
-	fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), "*", 0, 0, taskID, "", "", 10, 0)
+	fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), store.FeedbackFilter{UserID: "*", TaskID: taskID}, 10, 0)
 	if err != nil || len(fbs) != 1 {
 		t.Fatalf("submit did not reach the store (rows=%d, err=%v); the log assertion proves nothing", len(fbs), err)
 	}
@@ -505,7 +505,7 @@ func TestFeedback_RecordsOnAnInstanceThatDidNotSendTheAnswer(t *testing.T) {
 	act.From.AadObjectID = "aad-1"
 	a.handleFeedbackSubmit(act, false)
 
-	fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), "*", 0, 0, taskID, "", "", 10, 0)
+	fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), store.FeedbackFilter{UserID: "*", TaskID: taskID}, 10, 0)
 	if err != nil || len(fbs) != 1 {
 		t.Fatalf("feedback rows = %d (err %v), want the rating recorded anyway", len(fbs), err)
 	}
@@ -543,10 +543,10 @@ func TestFeedbackSubmit_IgnoresTaskIDInThePayload(t *testing.T) {
 	a.handleFeedbackSubmit(act, false)
 
 	repo := store.NewFeedbackRepo(a.core.Store())
-	if fbs, _ := repo.Search(t.Context(), "*", 0, 0, other, "", "", 10, 0); len(fbs) != 0 {
+	if fbs, _ := repo.Search(t.Context(), store.FeedbackFilter{UserID: "*", TaskID: other}, 10, 0); len(fbs) != 0 {
 		t.Errorf("the payload's task got %d rows; attribution followed the client", len(fbs))
 	}
-	if fbs, _ := repo.Search(t.Context(), "*", 0, 0, rated, "", "", 10, 0); len(fbs) != 1 {
+	if fbs, _ := repo.Search(t.Context(), store.FeedbackFilter{UserID: "*", TaskID: rated}, 10, 0); len(fbs) != 1 {
 		t.Errorf("the correlated task got %d rows, want 1", len(fbs))
 	}
 }
@@ -580,7 +580,7 @@ func TestFeedbackDialog_CommentIsBoundedOnBothSides(t *testing.T) {
 	act.From.AadObjectID = "aad-1"
 	a.handleFeedbackSubmit(act, false)
 
-	fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), "*", 0, 0, taskID, "", "", 10, 0)
+	fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), store.FeedbackFilter{UserID: "*", TaskID: taskID}, 10, 0)
 	if err != nil || len(fbs) != 1 || fbs[0].Comment == nil {
 		t.Fatalf("feedback rows = %d (err %v), want one with a comment", len(fbs), err)
 	}
@@ -651,7 +651,7 @@ func TestFeedbackSubmit_TruncatesTheCommentBetweenCharacters(t *testing.T) {
 	act.From.AadObjectID = "aad-1"
 	a.handleFeedbackSubmit(act, false)
 
-	fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), "*", 0, 0, taskID, "", "", 10, 0)
+	fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), store.FeedbackFilter{UserID: "*", TaskID: taskID}, 10, 0)
 	if err != nil || len(fbs) != 1 || fbs[0].Comment == nil {
 		t.Fatalf("feedback rows = %d (err %v), want one with a comment", len(fbs), err)
 	}

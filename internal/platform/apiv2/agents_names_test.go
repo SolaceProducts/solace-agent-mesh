@@ -454,6 +454,24 @@ func TestAgents_NameCollisionOnCreateIs409(t *testing.T) {
 	}
 }
 
+func TestAgents_ReservedArtifactPrefixNamesAre422OnCreateAndRename(t *testing.T) {
+	shared := agentNamesAPI(t)
+	for _, name := range []string{"_sam", "_sam/volumes"} {
+		t.Run(name, func(t *testing.T) {
+			api := shared.forRow(t)
+
+			expectDetail(t, api.call(http.MethodPost, "/agents", agentNamesAgentBody(name)), http.StatusUnprocessableEntity, "name")
+
+			subject := "Subject for " + name
+			id := agentNamesCreateAgent(api, subject)
+			expectDetail(t, api.call(http.MethodPut, "/agents/"+id, agentNamesAgentBody(name)), http.StatusUnprocessableEntity, "name")
+			if stored := agentNamesStoredAgent(t, api, id); stored == nil || stored.Name != subject {
+				t.Errorf("a refused rename left the agent as %+v", stored)
+			}
+		})
+	}
+}
+
 func TestAgents_RenameCollisionIs409AndChangesNothing(t *testing.T) {
 	shared := agentNamesAPI(t)
 	for _, tc := range agentNamesCollisions {

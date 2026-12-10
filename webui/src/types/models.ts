@@ -310,7 +310,28 @@ export const CONNECTOR_TYPE_MAP = {
     [ConnectorType.EventMesh]: "eventMesh",
 } as const;
 
-export const CONNECTOR_SUBTYPE = ["bedrock", "postgres", "mysql", "mariadb", "mssql", "oracle", "openapi", "remote", "mongodb", "dynamodb", "neo4j", "neptune", "elasticsearch", "opensearch", "tavily", "exa", "bot", "smtp", "solace"] as const;
+export const CONNECTOR_SUBTYPE = [
+    "bedrock",
+    "postgres",
+    "mysql",
+    "mariadb",
+    "mssql",
+    "oracle",
+    "openapi",
+    "remote",
+    "aws_context",
+    "mongodb",
+    "dynamodb",
+    "neo4j",
+    "neptune",
+    "elasticsearch",
+    "opensearch",
+    "tavily",
+    "exa",
+    "bot",
+    "smtp",
+    "solace",
+] as const;
 
 export type ConnectorSubType = (typeof CONNECTOR_SUBTYPE)[number];
 
@@ -521,7 +542,7 @@ export interface AcknowledgmentPolicy {
 export interface EventRule {
     name: string;
     subscriptions: EventRuleSubscription[];
-    messageFormat: "json" | "text";
+    messageFormat: string;
     targetAgent: string;
     promptTemplate: string;
     targetWorkflowName?: string;

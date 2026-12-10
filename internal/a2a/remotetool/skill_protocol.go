@@ -31,6 +31,7 @@ type SkillInitParams struct {
 	ReferenceCount   int                `json:"reference_count"`
 	AssetCount       int                `json:"asset_count"`
 	DiscoveryFailed  bool               `json:"discovery_failed,omitempty"`
+	ContentHash      string             `json:"content_hash,omitempty"`
 }
 
 type SkillTemplate struct {

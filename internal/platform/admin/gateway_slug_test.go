@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/runas"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 
 	_ "github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/eventmesh"
@@ -50,7 +51,7 @@ func TestGatewayService_Create_ExplicitSlug(t *testing.T) {
 		Description: "Test gateway with an explicit slug",
 		Type:        "slack",
 		Values:      slackValues(),
-	}, "test-user")
+	}, runas.PlatformCaller("test-user"))
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -76,7 +77,7 @@ func TestGatewayService_Create_OmittedSlugStaysUnset(t *testing.T) {
 		Description: "Test gateway without an explicit slug",
 		Type:        "slack",
 		Values:      slackValues(),
-	}, "test-user")
+	}, runas.PlatformCaller("test-user"))
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -103,7 +104,7 @@ func TestGatewayService_Create_SlugCollisionReturns409(t *testing.T) {
 		Description: "First gateway, holds the slug",
 		Type:        "slack",
 		Values:      slackValues(),
-	}, "test-user"); err != nil {
+	}, runas.PlatformCaller("test-user")); err != nil {
 		t.Fatalf("first Create: %v", err)
 	}
 
@@ -113,7 +114,7 @@ func TestGatewayService_Create_SlugCollisionReturns409(t *testing.T) {
 		Description: "Second gateway collides on slug",
 		Type:        "slack",
 		Values:      slackValues(),
-	}, "test-user")
+	}, runas.PlatformCaller("test-user"))
 	if err == nil {
 		t.Fatal("expected slug-conflict error, got nil")
 	}
@@ -139,7 +140,7 @@ func TestGatewayService_Create_NameCollisionStillReturns409_WithDifferentSlug(t 
 		Description: "Holds the name",
 		Type:        "slack",
 		Values:      slackValues(),
-	}, "test-user"); err != nil {
+	}, runas.PlatformCaller("test-user")); err != nil {
 		t.Fatalf("first Create: %v", err)
 	}
 
@@ -149,7 +150,7 @@ func TestGatewayService_Create_NameCollisionStillReturns409_WithDifferentSlug(t 
 		Description: "Collides on name only",
 		Type:        "slack",
 		Values:      slackValues(),
-	}, "test-user")
+	}, runas.PlatformCaller("test-user"))
 	if err == nil {
 		t.Fatal("expected name-conflict error, got nil")
 	}

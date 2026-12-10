@@ -52,7 +52,7 @@ func TestAWakeTokenCallThatIsRedirectedIsNotFollowedAndTheClientSecretAndHeaders
 	runtimeSrv, wakeCalls := redirectTarget(t)
 	r := newRig(t, map[string]any{"wake": map[string]any{
 		"url": runtimeSrv.URL + "/wake", "token_url": idp.URL + "/token", "client_id": "app", "client_secret": wakeClientSecret,
-		"headers": map[string]any{"X-Session": "session-value"},
+		"headers": map[string]any{"X-Session": "session-value"}, "on_start": false,
 	}}, nil)
 	r.awaitWakeWatch()
 
@@ -78,7 +78,7 @@ func TestAWakeCallThatIsRedirectedIsNotFollowedAndItsHeadersAreNotReplayed(t *te
 	elsewhere, replayed := redirectTarget(t)
 	runtimeSrv, wakeCalls := redirecting(t, elsewhere.URL+"/steal")
 	r := newRig(t, map[string]any{"wake": map[string]any{
-		"url": runtimeSrv.URL + "/wake", "headers": map[string]any{"X-Session": "session-value"},
+		"url": runtimeSrv.URL + "/wake", "headers": map[string]any{"X-Session": "session-value"}, "on_start": false,
 	}}, nil)
 	r.awaitWakeWatch()
 

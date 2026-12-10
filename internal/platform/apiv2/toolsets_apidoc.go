@@ -26,7 +26,8 @@ and removed when the tool runtime dropped them. Null for a built-in toolset.`},
 			"DiscoveryErrors": {Doc: "DiscoveryErrors says why discovery failed. Empty unless discoveryStatus is failed."},
 			"Bundle":          {Doc: "Bundle is the uploaded ZIP. Null until one is uploaded, and for a built-in toolset."},
 			"Tools":           {Doc: "Tools are the tools the toolset provides. A built-in toolset's tools carry only their names."},
-			"Agents":          {Doc: "Agents are the agents that use the toolset."},
+			"Agents":          {Doc: "Agents are the agents that use the toolset, not counting agents that belong to another resource the platform manages. No agent list shows those; they are counted separately."},
+			"LiveAgentCount":  {Doc: "LiveAgentCount is how many agents that belong to another resource the platform manages use the toolset. They are not named in agents, and deleting or reimporting the toolset still changes them. It is 0 for the platform itself, which sees them in agents."},
 			"ConfigSummary": {Doc: `ConfigSummary says which required settings are still unset. Null until discoveryStatus is
 ready, and for a built-in toolset.`},
 			"Capabilities": {Doc: `Capabilities are the features the toolset's manifest declares, such as profileProvider. The

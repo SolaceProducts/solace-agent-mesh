@@ -751,7 +751,7 @@ func TestDataRetentionService_Cleanup_DisabledRetentionKeepsTheDataItGoverns(t *
 	} else if task == nil {
 		t.Error("a year-old task was deleted with retention disabled; the switch is what says not to")
 	}
-	if items, err := feedbackRepo.Search(ctx, "u1", 0, 0, taskID, "", "", 10, 0); err != nil {
+	if items, err := feedbackRepo.Search(ctx, store.FeedbackFilter{UserID: "u1", TaskID: taskID}, 10, 0); err != nil {
 		t.Fatalf("Search: %v", err)
 	} else if len(items) == 0 {
 		t.Error("year-old feedback was deleted with retention disabled")

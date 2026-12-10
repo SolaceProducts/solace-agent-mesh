@@ -29,6 +29,10 @@ type pageSource struct {
 	defaultSort string
 }
 
+func notPrefixedBy(column, prefix string) (string, []any) {
+	return "SUBSTR(" + column + ", 1, ?) <> ?", []any{len(prefix), prefix}
+}
+
 func pageRows[T any](ctx context.Context, q dbutil.Querier, src pageSource, p PageQuery) ([]*T, int, error) {
 	from, where, args := src.from, src.where, src.args
 	if where != "" {
@@ -62,8 +66,9 @@ func pageRows[T any](ctx context.Context, q dbutil.Querier, src pageSource, p Pa
 }
 
 type RoleListOptions struct {
-	Search  string
-	Builtin *bool
+	Search            string
+	Builtin           *bool
+	ExcludeNamePrefix string
 	PageQuery
 }
 
@@ -85,6 +90,11 @@ func (r *RBACRepo) ListRolesPage(ctx context.Context, opts RoleListOptions) ([]*
 	if opts.Builtin != nil {
 		conds = append(conds, "builtin = ?")
 		args = append(args, dbutil.BoolToInt(*opts.Builtin))
+	}
+	if opts.ExcludeNamePrefix != "" {
+		pred, prefixArgs := notPrefixedBy("name", opts.ExcludeNamePrefix)
+		conds = append(conds, pred)
+		args = append(args, prefixArgs...)
 	}
 	roles, total, err := pageRows[RBACRole](ctx, r.db, pageSource{
 		columns:     `id, name, description, created_by, updated_by, created_time, updated_time, builtin`,

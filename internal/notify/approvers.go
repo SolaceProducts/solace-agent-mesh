@@ -241,7 +241,7 @@ func (n *NotifyCore) handleApproverSetRequest(ctx context.Context, req a2a.Notif
 	}
 	n.auditApproval(ctx, auth.HILApprovalEvent{RequestID: req.RequestID, Outcome: auth.HILApprovalUndeliverable, Reason: refusalDeliveryFailed}, rec)
 	n.failUndeliverable(ctx, req.RequestID)
-	n.announceResolution(ctx, req.RequestID, rec, nil, a2a.NotifyOutcomeFailed, "")
+	n.announceResolution(ctx, req.RequestID, rec, nil, a2a.NotifyOutcomeFailed, "", "")
 	return false
 }
 
@@ -356,6 +356,7 @@ func (n *NotifyCore) failUndeliverable(ctx context.Context, requestID string) {
 }
 
 func (n *NotifyCore) handleApproverReply(ctx context.Context, msg *broker.Message, resp a2a.UserInputResponseData, pr *store.PendingRequest) {
+	resp = withAnswerReason(resp)
 	a := answererOf(msg)
 	event := auth.HILApprovalEvent{RequestID: resp.RequestID, Answerer: a.name(), Via: a.via, Decision: decisionOf(resp)}
 	var rec approverRecord
@@ -389,7 +390,7 @@ func (n *NotifyCore) handleApproverReply(ctx context.Context, msg *broker.Messag
 	}
 	res := store.Resolution{
 		Status: resp.Status, Decision: answerOutcome(resp), AnsweredBy: a.name(),
-		AnsweredByName: approverName(approver, a), AnsweredVia: a.via,
+		AnsweredByName: approverName(approver, a), AnsweredVia: a.via, AnswerReason: resp.Reason,
 	}
 	addr, claimed, err := n.claimResolutionWithRetry(ctx, resp.RequestID, store.ApproverSet(*pr.Approvers), res)
 	switch {
@@ -411,7 +412,7 @@ func (n *NotifyCore) handleApproverReply(ctx context.Context, msg *broker.Messag
 		return
 	}
 	n.auditAcceptedOnce(ctx, event, rec)
-	n.announceResolution(ctx, resp.RequestID, rec, &approver, outcomeOf(res.Status, res.Decision), res.AnsweredByName)
+	n.announceResolution(ctx, resp.RequestID, rec, &approver, outcomeOf(res.Status, res.Decision), res.AnsweredByName, res.AnswerReason)
 	msg.Ack()
 }
 
@@ -446,7 +447,7 @@ func (n *NotifyCore) finishCountedAnswer(ctx context.Context, msg *broker.Messag
 		return
 	}
 	n.auditAcceptedOnce(ctx, event, rec)
-	n.announceResolution(ctx, event.RequestID, rec, &approver, outcomeOf(counted.Status, deref(counted.Decision)), deref(counted.AnsweredByName))
+	n.announceResolution(ctx, event.RequestID, rec, &approver, outcomeOf(counted.Status, deref(counted.Decision)), deref(counted.AnsweredByName), deref(counted.AnswerReason))
 	msg.Ack()
 }
 
@@ -465,7 +466,7 @@ func (n *NotifyCore) refuseLateAnswer(ctx context.Context, msg *broker.Message, 
 	if current != nil {
 		settled = resolvedOutcome(current)
 		if current.Status == "pending" {
-			settled = a2a.NotifyPromptOutcome{Outcome: a2a.NotifyOutcomeExpired, Text: outcomeText(a2a.NotifyOutcomeExpired, "")}
+			settled = a2a.NotifyPromptOutcome{Outcome: a2a.NotifyOutcomeExpired, Text: outcomeText(a2a.NotifyOutcomeExpired, "", "")}
 		}
 		settled.Refusal = msgAnswerTooLate + settled.Text + "."
 	}
@@ -477,6 +478,15 @@ func (n *NotifyCore) claimResolutionWithRetry(ctx context.Context, requestID str
 	return retryClaim(ctx, func() (string, bool, error) {
 		return n.pending.ClaimResolution(ctx, requestID, guard, res)
 	})
+}
+
+func withAnswerReason(resp a2a.UserInputResponseData) a2a.UserInputResponseData {
+	if resp.Status != "answered" {
+		resp.Reason = ""
+		return resp
+	}
+	resp.Reason = a2a.CleanAnswerReason(resp.Reason)
+	return resp
 }
 
 func decisionOf(resp a2a.UserInputResponseData) string {
@@ -491,8 +501,8 @@ func decisionOf(resp a2a.UserInputResponseData) string {
 	return resp.Status
 }
 
-func (n *NotifyCore) announceResolution(ctx context.Context, requestID string, rec approverRecord, by *approverUser, outcome, name string) {
-	settled := a2a.NotifyPromptOutcome{Outcome: outcome, Text: outcomeText(outcome, name)}
+func (n *NotifyCore) announceResolution(ctx context.Context, requestID string, rec approverRecord, by *approverUser, outcome, name, reason string) {
+	settled := a2a.NotifyPromptOutcome{Outcome: outcome, Text: outcomeText(outcome, name, reason)}
 	posted := n.resolveCards(ctx, requestID, settled)
 	if by != nil {
 		for _, u := range rec.Users {

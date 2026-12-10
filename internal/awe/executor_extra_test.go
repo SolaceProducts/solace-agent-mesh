@@ -253,10 +253,9 @@ func TestRemoveInstance_ColdCache_DeprovisionsByName(t *testing.T) {
 		t.Fatalf("RemoveInstance on cold cache should succeed (idempotent deprovision), got: %v", err)
 	}
 
-	want := "solace-agent-mesh/q/a2a/ghost-agent"
-	names := brk.deprovisionedNames()
-	if !slices.Contains(names, want) {
-		t.Errorf("DeprovisionQueue calls = %v, want to include %q", names, want)
+	want := []string{"solace-agent-mesh/q/a2a/ghost-agent", "solace-agent-mesh/q/workflow/step_replies/ghost-agent"}
+	if names := brk.deprovisionedNames(); !slices.Equal(names, want) {
+		t.Errorf("DeprovisionQueue calls = %v, want %v", names, want)
 	}
 }
 

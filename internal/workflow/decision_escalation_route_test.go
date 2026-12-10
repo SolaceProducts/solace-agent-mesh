@@ -70,6 +70,7 @@ func (r *decisionRun) assertRanAndSkipped(t *testing.T, ran []string, skipped ma
 }
 
 func TestDecisionNodeRoutesOnTheEscalationsAnswer(t *testing.T) {
+	t.Parallel()
 	t.Run("a confident answer routes directly and skips the escalation", func(t *testing.T) {
 		run := newEscalationRoutedRun(t, escalationRoutedWorkflow, &fakeJev{respond: departmentAnswer("billing", 0.9)}, "tech")
 		run.execute(t)
@@ -122,6 +123,7 @@ func TestDecisionNodeRoutesOnTheEscalationsAnswer(t *testing.T) {
 }
 
 func TestAFailedEscalationRunsNoRoute(t *testing.T) {
+	t.Parallel()
 	for name, failFast := range map[string]bool{"with fail_fast": true, "without fail_fast": false} {
 		t.Run(name, func(t *testing.T) {
 			doc := escalationRoutedWorkflow
@@ -147,6 +149,7 @@ func TestAFailedEscalationRunsNoRoute(t *testing.T) {
 }
 
 func TestParseEscalationRerouteRejects(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		edit    func(string) string
 		wantErr string
@@ -264,6 +267,7 @@ func TestParseEscalationRerouteRejects(t *testing.T) {
 }
 
 func TestEscalationModeDecidesTheRouteDependencies(t *testing.T) {
+	t.Parallel()
 	graphNode := func(t *testing.T, doc, nodeID string) *NodeConfig {
 		t.Helper()
 		cfg, err := parseYAMLWorkflow(t, doc)
@@ -303,6 +307,7 @@ func TestEscalationModeDecidesTheRouteDependencies(t *testing.T) {
 }
 
 func TestARouteWithoutInputReceivesTheDecisionsOutputInEitherMode(t *testing.T) {
+	t.Parallel()
 	handoff := strings.Replace(escalationRoutedWorkflow, "    escalate: reclassify\n", "    escalate: reclassify\n    escalation_mode: handoff\n", 1)
 	for name, doc := range map[string]string{"reroute": escalationRoutedWorkflow, "handoff": handoff} {
 		t.Run(name, func(t *testing.T) {
@@ -316,6 +321,7 @@ func TestARouteWithoutInputReceivesTheDecisionsOutputInEitherMode(t *testing.T) 
 }
 
 func TestEscalationRerouteGraphRejects(t *testing.T) {
+	t.Parallel()
 	triage := func() *NodeConfig {
 		return &NodeConfig{ID: "triage", Type: "decision", RouteOn: "department", Escalate: "reclassify",
 			Routes:    map[string]string{"billing": "billing"},
@@ -406,6 +412,7 @@ func TestEscalationRerouteGraphRejects(t *testing.T) {
 }
 
 func TestADecisionEscalateTargetReroutesOnItsOwnAnswer(t *testing.T) {
+	t.Parallel()
 	doc := strings.Replace(escalationRoutedWorkflow,
 		"  - {id: reclassify, type: tool, tool_name: reclassify_tool, depends_on: [triage]}\n",
 		`  - id: reclassify
@@ -435,6 +442,7 @@ func TestADecisionEscalateTargetReroutesOnItsOwnAnswer(t *testing.T) {
 }
 
 func TestDecisionNodeEscalationRoutingSafety(t *testing.T) {
+	t.Parallel()
 	t.Run("a skipped escalation runs no route", func(t *testing.T) {
 		doc := strings.Replace(escalationRoutedWorkflow,
 			"{id: reclassify, type: tool, tool_name: reclassify_tool, depends_on: [triage]}",
@@ -474,6 +482,7 @@ func newPublishingDecisionRun(t *testing.T, doc string, jev *fakeJev) (*decision
 }
 
 func TestDecisionResultEventCarriesTheRouting(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		doc        string
 		confidence float64
@@ -519,6 +528,7 @@ func TestDecisionResultEventCarriesTheRouting(t *testing.T) {
 }
 
 func TestAnUnroutableEscalationAnswerIsRetried(t *testing.T) {
+	t.Parallel()
 	doc := strings.Replace(escalationRoutedWorkflow,
 		"{id: reclassify, type: tool, tool_name: reclassify_tool, depends_on: [triage]}",
 		"{id: reclassify, type: agent, agent_name: Reclassifier, depends_on: [triage], retry_strategy: {limit: 1, backoff: {duration: 1ms}}}", 1)
@@ -553,6 +563,7 @@ func TestAnUnroutableEscalationAnswerIsRetried(t *testing.T) {
 }
 
 func TestDecisionNodeCannotRouteToAnExitHandler(t *testing.T) {
+	t.Parallel()
 	initWorkflow := func(t *testing.T, doc string) error {
 		t.Helper()
 		cfg, err := parseYAMLWorkflow(t, doc)

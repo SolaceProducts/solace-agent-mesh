@@ -96,11 +96,20 @@ func EntrypointQueueNames(namespace, wireID string) []string {
 		WhatsAppIngressQueueName(namespace, wireID),
 		WhatsAppIngressQueueNameV2(namespace, wireID),
 		GoogleChatIngressQueueName(namespace, wireID),
+		GoogleChatIngressQueueNameV2(namespace, wireID),
 	}
 }
 
+const LinkAgentInstanceSuffix = "@agent-link"
+
+func LinkAgentInstanceID(agentName string) string { return agentName + LinkAgentInstanceSuffix }
+
 func LinkAgentRequestQueueName(namespace, agentName string) string {
 	return QueueName(namespace, "a2a", agentName)
+}
+
+func WorkflowStepReplyQueueName(namespace, workflowName string) string {
+	return QueueName(namespace, "workflow", "step_replies", workflowName)
 }
 
 func LinkAgentWakeQueueName(namespace, agentName string) string {
@@ -560,4 +569,8 @@ const whatsAppDoorbellMarker = "/sam/v1/gdk/whatsapp/doorbell/"
 
 func GoogleChatIngressQueueName(namespace, gatewayID string) string {
 	return QueueName(namespace, "gdk", "googlechat_ingress", gatewayID)
+}
+
+func GoogleChatIngressQueueNameV2(namespace, gatewayID string) string {
+	return QueueName(namespace, "gdk", "googlechat_ingress", gatewayID, "v2")
 }

@@ -22,7 +22,6 @@ const shared = (id: string, sharedAtMs: number): SharedWithMeItem => ({
     accessLevel: "resource_viewer",
     sharedAt: iso(sharedAtMs),
     shareUrl: `https://example.com/${id}`,
-    sessionId: null,
 });
 
 const ids = (entries: ReturnType<typeof mergeRecentEntries>) => entries.map(e => (e.kind === "session" ? e.session.id : e.shared.id));

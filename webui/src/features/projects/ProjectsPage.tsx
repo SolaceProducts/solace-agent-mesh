@@ -13,6 +13,7 @@ import { useAuthContext, useChatContext, useConfigContext, useProjectContext } f
 
 import { Header } from "@/common/layout/Header";
 import { PageLayout } from "@/common/layout/PageLayout";
+import { SharedItemUnavailable } from "@/common/share/SharedItemUnavailable";
 
 import { Button } from "@/ui/button";
 import type { Project } from "@/types/projects";
@@ -30,13 +31,16 @@ import { ProjectDetailView } from "./ProjectDetailView";
 import { ProjectImportDialog } from "./ProjectImportDialog";
 import { ShareProjectDialog } from "./ShareProjectDialog";
 
+const PROJECT_UNAVAILABLE_TITLE = "Project not found";
+const PROJECT_UNAVAILABLE_MESSAGE = "The project either doesn’t exist or you don’t have permission to access it.";
+
 export const ProjectsPage: React.FC = () => {
-    useFetchProjectsOnMount();
+    const { isFetching: isFetchingProjectList } = useFetchProjectsOnMount();
     const navigate = useNavigate();
     const loaderData = useLoaderData<{ projectId?: string }>();
 
-    const { projects, isLoading, createProject, activeProject, setActiveProject, refetch, searchQuery, setSearchQuery, filteredProjects, deleteProject } = useProjectContext();
-    const { handleNewSession, handleSwitchSession, addNotification, displayError, agentSessionRoutes } = useChatContext();
+    const { projects, isLoading, error: projectsError, createProject, activeProject, setActiveProject, refetch, searchQuery, setSearchQuery, filteredProjects, deleteProject } = useProjectContext();
+    const { handleNewSession, addNotification, displayError, agentSessionRoutes } = useChatContext();
     const isSharingEnabled = useIsProjectSharingEnabled();
     const { userInfo } = useAuthContext();
     const { configUseAuthorization } = useConfigContext();
@@ -98,21 +102,17 @@ export const ProjectsPage: React.FC = () => {
         navigate("/projects");
     };
 
-    const handleChatClick = async (sessionId: string, agentId: string | null | undefined) => {
+    const handleChatClick = (sessionId: string, agentId: string | null | undefined) => {
         if (selectedProject) {
             setActiveProject(selectedProject);
         }
-        const route = resolveAgentSessionRoute(agentId, agentSessionRoutes) || "/chat";
-        if (route !== "/chat") {
-            window.dispatchEvent(
-                new CustomEvent("agent-session-navigate", {
-                    detail: { sessionId, route, agentId },
-                })
-            );
-            return;
-        }
-        await handleSwitchSession(sessionId);
-        navigate("chat");
+        const route = resolveAgentSessionRoute(agentId, agentSessionRoutes);
+        if (!route) return;
+        window.dispatchEvent(
+            new CustomEvent("agent-session-navigate", {
+                detail: { sessionId, route, agentId },
+            })
+        );
     };
 
     const handleCreateNew = () => {
@@ -133,7 +133,7 @@ export const ProjectsPage: React.FC = () => {
             setIsDeleteDialogOpen(false);
             setProjectToDelete(null);
         } catch (error) {
-            console.error("Failed to delete project:", error);
+            addNotification(getErrorMessage(error, "The project could not be deleted. Try again."), "warning");
         } finally {
             setIsDeleting(false);
         }
@@ -202,6 +202,16 @@ export const ProjectsPage: React.FC = () => {
     };
 
     const showDetailView = selectedProject !== null;
+    const isProjectListSettled = !isLoading && !isFetchingProjectList && !projectsError;
+    const isLinkedProjectUnavailable = !!loaderData?.projectId && isProjectListSettled && !projects.some(p => p.id === loaderData.projectId);
+
+    if (isLinkedProjectUnavailable) {
+        return (
+            <PageLayout className="items-center justify-center gap-4 p-8">
+                <SharedItemUnavailable title={PROJECT_UNAVAILABLE_TITLE} message={PROJECT_UNAVAILABLE_MESSAGE} goBackLabel="Go to Projects" onGoBack={() => navigate("/projects")} />
+            </PageLayout>
+        );
+    }
 
     return (
         <PageLayout>

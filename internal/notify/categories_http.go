@@ -13,9 +13,10 @@ import (
 )
 
 type CategoryPreferenceDTO struct {
-	Category string `json:"category"`
-	Label    string `json:"label"`
-	Enabled  bool   `json:"enabled"`
+	Category      string `json:"category"`
+	Label         string `json:"label"`
+	Enabled       bool   `json:"enabled"`
+	AlwaysInInbox bool   `json:"alwaysInInbox"`
 }
 
 type setCategoryPreferenceRequest struct {
@@ -38,11 +39,11 @@ func (n *NotifyCore) handleCategoryPreferencesList(w http.ResponseWriter, r *htt
 		return
 	}
 	caller, _ := auth.SubjectFromContext(r.Context())
-	cats := Categories()
+	cats := n.catalog()
 	data := make([]CategoryPreferenceDTO, 0, len(cats))
 	for _, c := range cats {
 		if c.offeredTo(caller) {
-			data = append(data, CategoryPreferenceDTO{Category: c.Key, Label: c.Label, Enabled: !disabled[c.Key]})
+			data = append(data, CategoryPreferenceDTO{Category: c.Key, Label: c.Label, Enabled: !disabled[c.Key], AlwaysInInbox: !c.GatesInbox})
 		}
 	}
 	pageNumber, pageSize := parsePagination(r)
@@ -79,7 +80,7 @@ func (n *NotifyCore) handleCategoryPreferencesSet(w http.ResponseWriter, r *http
 		writeServerError(w, "failed to set category preference", err, n.logger)
 		return
 	}
-	writeJSON(w, http.StatusOK, CategoryPreferenceDTO{Category: cat.Key, Label: cat.Label, Enabled: *req.Enabled})
+	writeJSON(w, http.StatusOK, CategoryPreferenceDTO{Category: cat.Key, Label: cat.Label, Enabled: *req.Enabled, AlwaysInInbox: !cat.GatesInbox})
 }
 
 func (n *NotifyCore) lookupOfferedCategory(r *http.Request, key string) (Category, error) {
@@ -87,7 +88,7 @@ func (n *NotifyCore) lookupOfferedCategory(r *http.Request, key string) (Categor
 	if err != nil {
 		return Category{}, err
 	}
-	if caller, _ := auth.SubjectFromContext(r.Context()); !cat.offeredTo(caller) {
+	if caller, _ := auth.SubjectFromContext(r.Context()); !n.offers(cat, caller) {
 		return Category{}, unknownCategoryError(key)
 	}
 	return cat, nil

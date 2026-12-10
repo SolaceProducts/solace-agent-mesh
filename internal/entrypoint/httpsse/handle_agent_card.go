@@ -29,6 +29,7 @@ func (h *agentCardHandler) visibleCards(ctx context.Context, caller *auth.Subjec
 	activityGated := reg == nil || !reg.IsEnabled(features.KeyActivityMonitor)
 
 	all := h.core.AgentRegistry().List()
+	h.core.PrepareAgentAccessChecks(ctx, caller, entrypoint.CardNames(all))
 	cards := make([]a2a.AgentCard, 0, len(all))
 	for _, c := range all {
 		if a2a.IsEphemeralCard(c) {

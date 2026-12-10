@@ -40,12 +40,12 @@ Community = "https://community.solace.com/c/solace-agent-mesh"
 # Keeping it out of the hard dependency set lets the bundled tool run under any
 # CPython 3.10+ the STR ships without needing an ABI-matched pydantic_core wheel.
 pydantic = [
-    "pydantic==2.14.3",
+    "pydantic==2.14.4",
 ]
 dev = [
     "pytest==9.2.0",
     "pytest-asyncio==1.5.0",
-    "pydantic==2.14.3",
+    "pydantic==2.14.4",
 ]
 
 [tool.hatch.build.targets.wheel]

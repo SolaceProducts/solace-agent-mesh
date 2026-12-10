@@ -1,0 +1,37 @@
+test_case_id: "tracing_str_tool_001"
+description: "GoToolEchoAgent calls the echo tool, which runs in the Secure Tool Runtime. tracing_e2e_test.go checks that the runtime's spans join the agent's trace."
+tags: ["tracing", "go_tools"]
+skip_intermediate_events: true
+
+gateway_input:
+  target_agent_name: "GoToolEchoAgent"
+  user_identity: "trace_user@example.com"
+  a2a_parts:
+    - type: "text"
+      text: "Echo the message 'hello world'"
+  external_context:
+    a2a_session_id: "session_tracing_str_tool_001"
+
+llm_interactions:
+  - step_id: "call_echo_tool"
+    static_response:
+      choices:
+        - message:
+            role: "assistant"
+            tool_calls:
+              - id: "call_echo_1"
+                type: "function"
+                function:
+                  name: "echo"
+                  arguments: '{"message": "hello world"}'
+          finish_reason: "tool_calls"
+      usage: {prompt_tokens: 50, completion_tokens: 20, total_tokens: 70}
+
+  - step_id: "final_response"
+    static_response:
+      choices:
+        - message:
+            role: "assistant"
+            content: "The echo tool returned: TestPrefix: hello world"
+          finish_reason: "stop"
+      usage: {prompt_tokens: 80, completion_tokens: 15, total_tokens: 95}

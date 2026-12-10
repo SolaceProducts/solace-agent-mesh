@@ -1,0 +1,835 @@
+[
+  {
+    "name": "context___AgenticRetrieve",
+    "description": "Retrieves ranked context from an agent context for a natural-language question, in a single response. Send the question as a user message in `messages` and read the ranked `retrievedContext`. AWS Context searches and traverses the agent context for you until it has gathered enough context or reaches `maxIterations`. Prefer this over SearchAgentContext when finding the context needs more than one search or hop. To stream progress and receive a generated answer, use AgenticRetrieveStream.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "agentContextId": {
+          "type": "string",
+          "description": "The agent context to retrieve from, by its ID or ARN."
+        },
+        "messages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "role": {
+                "type": "string",
+                "enum": [
+                  "USER",
+                  "ASSISTANT"
+                ],
+                "description": "The role of the participant that produced this turn. Valid values:\n- `USER` - The user asked or said this turn.\n- `ASSISTANT` - The assistant answered in this turn."
+              },
+              "content": {
+                "type": "string",
+                "description": "The turn's text content."
+              }
+            },
+            "required": [
+              "role",
+              "content"
+            ]
+          },
+          "description": "The conversation, as an ordered list of turns. A single-question caller sends one user message. The list carries multi-turn history so a follow-up resolves against earlier turns."
+        },
+        "sessionId": {
+          "type": "string",
+          "description": "Optional. A key that you supply to group related calls, for example the turns of one conversation, for trace storage and analysis. Grouping is per account, across agent contexts, so use a value that is unique to each conversation."
+        },
+        "analysisConfiguration": {
+          "type": "object",
+          "properties": {
+            "emitTrace": {
+              "type": "string",
+              "enum": [
+                "ENABLED",
+                "DISABLED"
+              ],
+              "description": "Specifies whether AWS Context stores this call's agent trace for asynchronous analysis. Absent means ENABLED. A trace is stored only when the agent context's traceAnalysisConfig also has status and includeContextAgentTraces ENABLED."
+            }
+          },
+          "description": "Optional controls for post-call analysis of the retrieval: whether its trace is stored for analysis."
+        },
+        "retrievalConfiguration": {
+          "type": "object",
+          "properties": {
+            "maxIterations": {
+              "type": "integer",
+              "description": "The maximum number of agent turns, from 2 to 50. One turn is roughly one round of tool calls and their results. If you omit it, AWS Context uses 30. The minimum is 2, because the agent needs at least one planning turn and one acting turn."
+            }
+          },
+          "description": "Optional bounds and configuration for the agent loop."
+        },
+        "Region": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agentContextId",
+        "messages"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "context___GetAgentContext",
+    "description": "Returns an agent context's configuration and status.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "agentContextId": {
+          "type": "string",
+          "description": "The agent context to return, by its ID or ARN."
+        },
+        "Region": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agentContextId"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "context___SearchAgentContext",
+    "description": "Searches an agent context for entities matching a query. Returns ranked entities with relevance scores and metadata. To see the edges around a result node, pass its node ID to TraverseAgentContext.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "maxResults": {
+          "type": "integer",
+          "description": "Maximum number of results to return per page."
+        },
+        "nextToken": {
+          "type": "string",
+          "description": "Opaque continuation token from a prior response. Omit on the first page."
+        },
+        "agentContextId": {
+          "type": "string",
+          "description": "The agent context to search, by ID or full Amazon Resource Name (ARN)."
+        },
+        "query": {
+          "type": "string",
+          "description": "The natural-language query or keywords to search for in the agent context. AWS Context interprets it based on `searchType`: as literal text for `KEYWORD`, as a semantic concept for `SEMANTIC`, or as both for `AUTO`."
+        },
+        "filters": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string",
+                "description": "The attribute to filter on"
+              },
+              "operator": {
+                "type": "string",
+                "enum": [
+                  "equals",
+                  "not_equals",
+                  "in",
+                  "greater_than_or_equal",
+                  "less_than_or_equal",
+                  "greater_than",
+                  "less_than",
+                  "between"
+                ],
+                "description": "The comparison to make between the attribute and `values`, such as `equals`, `in`, or `greater_than`."
+              },
+              "values": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Values to compare against. EQUALS with a single value matches exactly; with multiple values it\nmatches any of them (equivalent to IN). IN matches any value in the list. NOT_EQUALS excludes\nthe value(s): a single value is excluded, and multiple values are all excluded (a \"not in\")."
+              }
+            },
+            "required": [
+              "key",
+              "operator",
+              "values"
+            ]
+          },
+          "description": "Optional attribute-level filters applied to node results. Narrows results to entities\nwhose attributes match the specified conditions. Each filter specifies a key,\nan operator (equals, not_equals, in, greater_than, greater_than_or_equal, less_than,\nless_than_or_equal, between), and values.\nequals with multiple values behaves like in (matches any); prefer in for clarity when passing\na value set. Example: {\"key\": \"createdAt\", \"operator\": \"greater_than_or_equal\", \"values\": [\"1704067200\"]}"
+        },
+        "filter": {
+          "type": "object",
+          "properties": {
+            "equalTo": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "description": "The name of the attribute to compare. 1 to 128 characters, with no whitespace or backtick characters."
+                },
+                "value": {
+                  "type": "object",
+                  "properties": {
+                    "stringValue": {
+                      "type": "string",
+                      "description": "A string, 1 to 2,048 characters."
+                    },
+                    "numberValue": {
+                      "type": "number",
+                      "description": "A number. It must be finite."
+                    },
+                    "booleanValue": {
+                      "type": "boolean",
+                      "description": "A Boolean value."
+                    },
+                    "stringListValue": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "A list of 1 to 50 strings, each 1 to 2,048 characters. Valid only for an `in` condition."
+                    }
+                  },
+                  "description": "The value to compare the attribute with. Use `stringListValue` for an `in` condition, and `stringValue`, `numberValue`, or `booleanValue` for any other condition."
+                }
+              },
+              "required": [
+                "key",
+                "value"
+              ],
+              "description": "Matches entities whose attribute equals the value. The value must be a `stringValue`, `numberValue`, or `booleanValue`."
+            },
+            "notEqualTo": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "description": "The name of the attribute to compare. 1 to 128 characters, with no whitespace or backtick characters."
+                },
+                "value": {
+                  "type": "object",
+                  "properties": {
+                    "stringValue": {
+                      "type": "string",
+                      "description": "A string, 1 to 2,048 characters."
+                    },
+                    "numberValue": {
+                      "type": "number",
+                      "description": "A number. It must be finite."
+                    },
+                    "booleanValue": {
+                      "type": "boolean",
+                      "description": "A Boolean value."
+                    },
+                    "stringListValue": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "A list of 1 to 50 strings, each 1 to 2,048 characters. Valid only for an `in` condition."
+                    }
+                  },
+                  "description": "The value to compare the attribute with. Use `stringListValue` for an `in` condition, and `stringValue`, `numberValue`, or `booleanValue` for any other condition."
+                }
+              },
+              "required": [
+                "key",
+                "value"
+              ],
+              "description": "Matches entities whose attribute does not equal the value. The value must be a `stringValue`, `numberValue`, or `booleanValue`."
+            },
+            "greaterThan": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "description": "The name of the attribute to compare. 1 to 128 characters, with no whitespace or backtick characters."
+                },
+                "value": {
+                  "type": "object",
+                  "properties": {
+                    "stringValue": {
+                      "type": "string",
+                      "description": "A string, 1 to 2,048 characters."
+                    },
+                    "numberValue": {
+                      "type": "number",
+                      "description": "A number. It must be finite."
+                    },
+                    "booleanValue": {
+                      "type": "boolean",
+                      "description": "A Boolean value."
+                    },
+                    "stringListValue": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "A list of 1 to 50 strings, each 1 to 2,048 characters. Valid only for an `in` condition."
+                    }
+                  },
+                  "description": "The value to compare the attribute with. Use `stringListValue` for an `in` condition, and `stringValue`, `numberValue`, or `booleanValue` for any other condition."
+                }
+              },
+              "required": [
+                "key",
+                "value"
+              ],
+              "description": "Matches entities whose attribute is greater than the value. The value must be a `stringValue`, `numberValue`, or `booleanValue`."
+            },
+            "greaterThanOrEqualTo": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "description": "The name of the attribute to compare. 1 to 128 characters, with no whitespace or backtick characters."
+                },
+                "value": {
+                  "type": "object",
+                  "properties": {
+                    "stringValue": {
+                      "type": "string",
+                      "description": "A string, 1 to 2,048 characters."
+                    },
+                    "numberValue": {
+                      "type": "number",
+                      "description": "A number. It must be finite."
+                    },
+                    "booleanValue": {
+                      "type": "boolean",
+                      "description": "A Boolean value."
+                    },
+                    "stringListValue": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "A list of 1 to 50 strings, each 1 to 2,048 characters. Valid only for an `in` condition."
+                    }
+                  },
+                  "description": "The value to compare the attribute with. Use `stringListValue` for an `in` condition, and `stringValue`, `numberValue`, or `booleanValue` for any other condition."
+                }
+              },
+              "required": [
+                "key",
+                "value"
+              ],
+              "description": "Matches entities whose attribute is greater than or equal to the value. The value must be a `stringValue`, `numberValue`, or `booleanValue`."
+            },
+            "lessThan": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "description": "The name of the attribute to compare. 1 to 128 characters, with no whitespace or backtick characters."
+                },
+                "value": {
+                  "type": "object",
+                  "properties": {
+                    "stringValue": {
+                      "type": "string",
+                      "description": "A string, 1 to 2,048 characters."
+                    },
+                    "numberValue": {
+                      "type": "number",
+                      "description": "A number. It must be finite."
+                    },
+                    "booleanValue": {
+                      "type": "boolean",
+                      "description": "A Boolean value."
+                    },
+                    "stringListValue": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "A list of 1 to 50 strings, each 1 to 2,048 characters. Valid only for an `in` condition."
+                    }
+                  },
+                  "description": "The value to compare the attribute with. Use `stringListValue` for an `in` condition, and `stringValue`, `numberValue`, or `booleanValue` for any other condition."
+                }
+              },
+              "required": [
+                "key",
+                "value"
+              ],
+              "description": "Matches entities whose attribute is less than the value. The value must be a `stringValue`, `numberValue`, or `booleanValue`."
+            },
+            "lessThanOrEqualTo": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "description": "The name of the attribute to compare. 1 to 128 characters, with no whitespace or backtick characters."
+                },
+                "value": {
+                  "type": "object",
+                  "properties": {
+                    "stringValue": {
+                      "type": "string",
+                      "description": "A string, 1 to 2,048 characters."
+                    },
+                    "numberValue": {
+                      "type": "number",
+                      "description": "A number. It must be finite."
+                    },
+                    "booleanValue": {
+                      "type": "boolean",
+                      "description": "A Boolean value."
+                    },
+                    "stringListValue": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "A list of 1 to 50 strings, each 1 to 2,048 characters. Valid only for an `in` condition."
+                    }
+                  },
+                  "description": "The value to compare the attribute with. Use `stringListValue` for an `in` condition, and `stringValue`, `numberValue`, or `booleanValue` for any other condition."
+                }
+              },
+              "required": [
+                "key",
+                "value"
+              ],
+              "description": "Matches entities whose attribute is less than or equal to the value. The value must be a `stringValue`, `numberValue`, or `booleanValue`."
+            },
+            "in": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "description": "The name of the attribute to compare. 1 to 128 characters, with no whitespace or backtick characters."
+                },
+                "value": {
+                  "type": "object",
+                  "properties": {
+                    "stringValue": {
+                      "type": "string",
+                      "description": "A string, 1 to 2,048 characters."
+                    },
+                    "numberValue": {
+                      "type": "number",
+                      "description": "A number. It must be finite."
+                    },
+                    "booleanValue": {
+                      "type": "boolean",
+                      "description": "A Boolean value."
+                    },
+                    "stringListValue": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "A list of 1 to 50 strings, each 1 to 2,048 characters. Valid only for an `in` condition."
+                    }
+                  },
+                  "description": "The value to compare the attribute with. Use `stringListValue` for an `in` condition, and `stringValue`, `numberValue`, or `booleanValue` for any other condition."
+                }
+              },
+              "required": [
+                "key",
+                "value"
+              ],
+              "description": "Matches entities whose attribute equals any of the values. The value must be a `stringListValue`."
+            },
+            "andAll": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "equalTo": {
+                    "type": "object",
+                    "properties": {
+                      "key": {
+                        "type": "string",
+                        "description": "The name of the attribute to compare. 1 to 128 characters, with no whitespace or backtick characters."
+                      },
+                      "value": {
+                        "type": "object",
+                        "properties": {
+                          "stringValue": {
+                            "type": "string",
+                            "description": "A string, 1 to 2,048 characters."
+                          },
+                          "numberValue": {
+                            "type": "number",
+                            "description": "A number. It must be finite."
+                          },
+                          "booleanValue": {
+                            "type": "boolean",
+                            "description": "A Boolean value."
+                          },
+                          "stringListValue": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            },
+                            "description": "A list of 1 to 50 strings, each 1 to 2,048 characters. Valid only for an `in` condition."
+                          }
+                        },
+                        "description": "The value to compare the attribute with. Use `stringListValue` for an `in` condition, and `stringValue`, `numberValue`, or `booleanValue` for any other condition."
+                      }
+                    },
+                    "required": [
+                      "key",
+                      "value"
+                    ],
+                    "description": "Matches entities whose attribute equals the value. The value must be a `stringValue`, `numberValue`, or `booleanValue`."
+                  },
+                  "notEqualTo": {
+                    "type": "object",
+                    "properties": {
+                      "key": {
+                        "type": "string",
+                        "description": "The name of the attribute to compare. 1 to 128 characters, with no whitespace or backtick characters."
+                      },
+                      "value": {
+                        "type": "object",
+                        "properties": {
+                          "stringValue": {
+                            "type": "string",
+                            "description": "A string, 1 to 2,048 characters."
+                          },
+                          "numberValue": {
+                            "type": "number",
+                            "description": "A number. It must be finite."
+                          },
+                          "booleanValue": {
+                            "type": "boolean",
+                            "description": "A Boolean value."
+                          },
+                          "stringListValue": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            },
+                            "description": "A list of 1 to 50 strings, each 1 to 2,048 characters. Valid only for an `in` condition."
+                          }
+                        },
+                        "description": "The value to compare the attribute with. Use `stringListValue` for an `in` condition, and `stringValue`, `numberValue`, or `booleanValue` for any other condition."
+                      }
+                    },
+                    "required": [
+                      "key",
+                      "value"
+                    ],
+                    "description": "Matches entities whose attribute does not equal the value. The value must be a `stringValue`, `numberValue`, or `booleanValue`."
+                  },
+                  "greaterThan": {
+                    "type": "object",
+                    "properties": {
+                      "key": {
+                        "type": "string",
+                        "description": "The name of the attribute to compare. 1 to 128 characters, with no whitespace or backtick characters."
+                      },
+                      "value": {
+                        "type": "object",
+                        "properties": {
+                          "stringValue": {
+                            "type": "string",
+                            "description": "A string, 1 to 2,048 characters."
+                          },
+                          "numberValue": {
+                            "type": "number",
+                            "description": "A number. It must be finite."
+                          },
+                          "booleanValue": {
+                            "type": "boolean",
+                            "description": "A Boolean value."
+                          },
+                          "stringListValue": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            },
+                            "description": "A list of 1 to 50 strings, each 1 to 2,048 characters. Valid only for an `in` condition."
+                          }
+                        },
+                        "description": "The value to compare the attribute with. Use `stringListValue` for an `in` condition, and `stringValue`, `numberValue`, or `booleanValue` for any other condition."
+                      }
+                    },
+                    "required": [
+                      "key",
+                      "value"
+                    ],
+                    "description": "Matches entities whose attribute is greater than the value. The value must be a `stringValue`, `numberValue`, or `booleanValue`."
+                  },
+                  "greaterThanOrEqualTo": {
+                    "type": "object",
+                    "properties": {
+                      "key": {
+                        "type": "string",
+                        "description": "The name of the attribute to compare. 1 to 128 characters, with no whitespace or backtick characters."
+                      },
+                      "value": {
+                        "type": "object",
+                        "properties": {
+                          "stringValue": {
+                            "type": "string",
+                            "description": "A string, 1 to 2,048 characters."
+                          },
+                          "numberValue": {
+                            "type": "number",
+                            "description": "A number. It must be finite."
+                          },
+                          "booleanValue": {
+                            "type": "boolean",
+                            "description": "A Boolean value."
+                          },
+                          "stringListValue": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            },
+                            "description": "A list of 1 to 50 strings, each 1 to 2,048 characters. Valid only for an `in` condition."
+                          }
+                        },
+                        "description": "The value to compare the attribute with. Use `stringListValue` for an `in` condition, and `stringValue`, `numberValue`, or `booleanValue` for any other condition."
+                      }
+                    },
+                    "required": [
+                      "key",
+                      "value"
+                    ],
+                    "description": "Matches entities whose attribute is greater than or equal to the value. The value must be a `stringValue`, `numberValue`, or `booleanValue`."
+                  },
+                  "lessThan": {
+                    "type": "object",
+                    "properties": {
+                      "key": {
+                        "type": "string",
+                        "description": "The name of the attribute to compare. 1 to 128 characters, with no whitespace or backtick characters."
+                      },
+                      "value": {
+                        "type": "object",
+                        "properties": {
+                          "stringValue": {
+                            "type": "string",
+                            "description": "A string, 1 to 2,048 characters."
+                          },
+                          "numberValue": {
+                            "type": "number",
+                            "description": "A number. It must be finite."
+                          },
+                          "booleanValue": {
+                            "type": "boolean",
+                            "description": "A Boolean value."
+                          },
+                          "stringListValue": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            },
+                            "description": "A list of 1 to 50 strings, each 1 to 2,048 characters. Valid only for an `in` condition."
+                          }
+                        },
+                        "description": "The value to compare the attribute with. Use `stringListValue` for an `in` condition, and `stringValue`, `numberValue`, or `booleanValue` for any other condition."
+                      }
+                    },
+                    "required": [
+                      "key",
+                      "value"
+                    ],
+                    "description": "Matches entities whose attribute is less than the value. The value must be a `stringValue`, `numberValue`, or `booleanValue`."
+                  },
+                  "lessThanOrEqualTo": {
+                    "type": "object",
+                    "properties": {
+                      "key": {
+                        "type": "string",
+                        "description": "The name of the attribute to compare. 1 to 128 characters, with no whitespace or backtick characters."
+                      },
+                      "value": {
+                        "type": "object",
+                        "properties": {
+                          "stringValue": {
+                            "type": "string",
+                            "description": "A string, 1 to 2,048 characters."
+                          },
+                          "numberValue": {
+                            "type": "number",
+                            "description": "A number. It must be finite."
+                          },
+                          "booleanValue": {
+                            "type": "boolean",
+                            "description": "A Boolean value."
+                          },
+                          "stringListValue": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            },
+                            "description": "A list of 1 to 50 strings, each 1 to 2,048 characters. Valid only for an `in` condition."
+                          }
+                        },
+                        "description": "The value to compare the attribute with. Use `stringListValue` for an `in` condition, and `stringValue`, `numberValue`, or `booleanValue` for any other condition."
+                      }
+                    },
+                    "required": [
+                      "key",
+                      "value"
+                    ],
+                    "description": "Matches entities whose attribute is less than or equal to the value. The value must be a `stringValue`, `numberValue`, or `booleanValue`."
+                  },
+                  "in": {
+                    "type": "object",
+                    "properties": {
+                      "key": {
+                        "type": "string",
+                        "description": "The name of the attribute to compare. 1 to 128 characters, with no whitespace or backtick characters."
+                      },
+                      "value": {
+                        "type": "object",
+                        "properties": {
+                          "stringValue": {
+                            "type": "string",
+                            "description": "A string, 1 to 2,048 characters."
+                          },
+                          "numberValue": {
+                            "type": "number",
+                            "description": "A number. It must be finite."
+                          },
+                          "booleanValue": {
+                            "type": "boolean",
+                            "description": "A Boolean value."
+                          },
+                          "stringListValue": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            },
+                            "description": "A list of 1 to 50 strings, each 1 to 2,048 characters. Valid only for an `in` condition."
+                          }
+                        },
+                        "description": "The value to compare the attribute with. Use `stringListValue` for an `in` condition, and `stringValue`, `numberValue`, or `booleanValue` for any other condition."
+                      }
+                    },
+                    "required": [
+                      "key",
+                      "value"
+                    ],
+                    "description": "Matches entities whose attribute equals any of the values. The value must be a `stringListValue`."
+                  },
+                  "andAll": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {}
+                    },
+                    "description": "Matches entities that match every condition in the list. Specify 2 to 5 conditions. A condition in the list can't itself be an `andAll`."
+                  }
+                }
+              },
+              "description": "Matches entities that match every condition in the list. Specify 2 to 5 conditions. A condition in the list can't itself be an `andAll`."
+            }
+          },
+          "description": "Optional filter on node attributes: a single comparison, or `andAll` of comparisons that must all match."
+        },
+        "searchType": {
+          "type": "string",
+          "enum": [
+            "KEYWORD",
+            "SEMANTIC",
+            "AUTO"
+          ],
+          "description": "The search strategy to use. Valid values:\n- `KEYWORD` - Full-text keyword matching (BM25).\n- `SEMANTIC` - Vector similarity of embeddings.\n- `AUTO` - Keyword matches first, then semantic matches for the remaining results."
+        },
+        "compact": {
+          "type": "boolean",
+          "description": "When true, omits summary and properties from each result entity. Default: false."
+        },
+        "Region": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agentContextId",
+        "query",
+        "searchType"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "context___TraverseAgentContext",
+    "description": "Returns the neighbors of a seed node in an agent context, each with its properties, hop distance, and the edges that connect it to the seed. To get the seed node ID, call SearchAgentContext.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "maxResults": {
+          "type": "integer",
+          "description": "Maximum total neighbors to return per page."
+        },
+        "nextToken": {
+          "type": "string",
+          "description": "Opaque continuation token from a prior response. Omit on the first page."
+        },
+        "agentContextId": {
+          "type": "string",
+          "description": "The agent context to traverse, by ID or full Amazon Resource Name (ARN)."
+        },
+        "nodeId": {
+          "type": "string",
+          "description": "The ID of the seed node to start traversal from."
+        },
+        "traversalStrategy": {
+          "type": "object",
+          "properties": {
+            "edgeTypes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Edge types to follow. When omitted, all edge types are traversed."
+            },
+            "direction": {
+              "type": "string",
+              "enum": [
+                "OUTGOING",
+                "INCOMING",
+                "BOTH"
+              ],
+              "description": "Direction of edge traversal.\nValid values:\n- `OUTGOING` - Follow edges pointing away from the current node (source -> target).\n- `INCOMING` - Follow edges pointing toward the current node (target -> source).\n- `BOTH` - Follow edges in both directions."
+            },
+            "maxDepth": {
+              "type": "integer",
+              "description": "The maximum traversal depth from the seed node, from 1 to 3."
+            }
+          },
+          "required": [
+            "direction",
+            "maxDepth"
+          ],
+          "description": "Traversal directives: which edge types to follow, direction, and max depth."
+        },
+        "Region": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agentContextId",
+        "nodeId",
+        "traversalStrategy"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  }
+]

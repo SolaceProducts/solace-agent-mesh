@@ -92,11 +92,15 @@ func PreAuthShortCircuit(toolCtx *tool.Context, toolDisplayName string, logger *
 }
 
 func DelegationRefused(userID, trigger string) bool {
-	return trigger != a2a.TriggerEval && rbac.IsNonDelegatablePrincipal(userID)
+	return !reportsAuthWallsOnly(userID, trigger) && rbac.IsNonDelegatablePrincipal(userID)
+}
+
+func reportsAuthWallsOnly(userID, trigger string) bool {
+	return trigger == a2a.TriggerEval || rbac.IsLiveAgentPrincipal(userID)
 }
 
 func AuthFlowClassifyOnly(userID, trigger string) bool {
-	return trigger == a2a.TriggerEval && rbac.IsNonDelegatablePrincipal(userID)
+	return reportsAuthWallsOnly(userID, trigger) && rbac.IsNonDelegatablePrincipal(userID)
 }
 
 func IsPendingAuthResult(r *tool.Result) bool {

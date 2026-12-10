@@ -49,7 +49,7 @@ func mustSubmit(t *testing.T, repo *FeedbackRepo, s FeedbackSubmission) Feedback
 
 func onlyFeedbackRow(t *testing.T, repo *FeedbackRepo) *Feedback {
 	t.Helper()
-	rows, err := repo.Search(context.Background(), "*", 0, 0, "", "", "", 10, 0)
+	rows, err := repo.Search(context.Background(), FeedbackFilter{UserID: "*"}, 10, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestFeedbackRepo_Submit_RejectsMissingAttribution(t *testing.T) {
 			}
 		})
 	}
-	rows, err := repo.Search(ctx, "*", 0, 0, "", "", "", 10, 0)
+	rows, err := repo.Search(ctx, FeedbackFilter{UserID: "*"}, 10, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestFeedbackRepo_Search(t *testing.T) {
 		{"by task across users", "*", "10000000-0000-0000-0000-000000000001", "", 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rows, err := repo.Search(ctx, tc.user, 0, 0, tc.task, "", tc.rt, 10, 0)
+			rows, err := repo.Search(ctx, FeedbackFilter{UserID: tc.user, TaskID: tc.task, Rating: tc.rt}, 10, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -165,6 +165,8 @@ func TestB10_FeedbackRepoRatingThenDetailsOnce(t *testing.T) {
 			{"rating-only after details idempotent", FeedbackSubmission{Rating: "down"}, FeedbackIdempotent, nil},
 			{"changed comment conflicts", FeedbackSubmission{Rating: "down", Comment: &other, ShareContent: true}, "", ErrFeedbackConflict},
 			{"changed share conflicts", FeedbackSubmission{Rating: "down", Comment: &comment}, "", ErrFeedbackConflict},
+			{"changed share is ignored when the caller cannot send it", FeedbackSubmission{Rating: "down", Comment: &comment, IgnoreShareContent: true}, FeedbackIdempotent, nil},
+			{"a changed comment still conflicts when the share flag is ignored", FeedbackSubmission{Rating: "down", Comment: &other, IgnoreShareContent: true}, "", ErrFeedbackConflict},
 			{"removed comment conflicts", FeedbackSubmission{Rating: "down", ShareContent: true}, "", ErrFeedbackConflict},
 			{"changed rating conflicts", FeedbackSubmission{Rating: "up"}, "", ErrFeedbackConflict},
 			{"changed rating with same details conflicts", FeedbackSubmission{Rating: "up", Comment: &comment, ShareContent: true}, "", ErrFeedbackConflict},
@@ -346,7 +348,7 @@ func TestFeedbackRepo_Submit_DifferentUsersSameTaskAreIndependent(t *testing.T) 
 
 func onlyFeedbackRowOrNil(t *testing.T, repo *FeedbackRepo) *Feedback {
 	t.Helper()
-	rows, err := repo.Search(context.Background(), "*", 0, 0, "", "", "", 10, 0)
+	rows, err := repo.Search(context.Background(), FeedbackFilter{UserID: "*"}, 10, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

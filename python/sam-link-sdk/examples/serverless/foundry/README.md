@@ -1,15 +1,15 @@
 # An Agent Mesh agent on Azure AI Foundry (template)
 
 A model-driven agent, built with Strands and the `sam_link_sdk` SDK, deployed as an Azure AI Foundry hosted agent. Nothing
-of it runs between requests. SAM wakes it for each request, and governs it like one of its own agents:
-- it's listed in SAM;
+of it runs between requests. Solace Agent Mesh wakes it for each request, and governs it like one of its own agents:
+- it's listed in Agent Mesh;
 - each user is verified;
-- its model and tool steps are recorded, and every model call's tokens go to SAM's Cost and Token Usage view;
+- its model and tool steps are recorded, and every model call's tokens go to Agent Mesh's Cost and Token Usage view;
 - it asks before `pay_claim` runs;
 - it can call other agents on the mesh, and they can call it;
 - it can be stopped from the console.
 
-It joins through SAM's `agent_link` gateway entrypoint ([docs/agent-link.md](../../../docs/agent-link.md)): it reaches
+It joins through Agent Mesh's `agent_link` gateway entrypoint ([docs/agent-link.md](../../../docs/agent-link.md)): it reaches
 only the gateway, over one WebSocket, with a token of its own. The entrypoint verifies each user and enforces the
 console's stop, holds the agent's tasks while it sleeps, and wakes it:
 
@@ -27,7 +27,7 @@ SAM ──► agent_link entrypoint ──POST (OAuth)──► Foundry /invocat
 
 ## Before you start
 
-- **SAM's agent link entrypoint** reachable from Azure (`wss://<gateway>/gw/<gateway_id>/v1/connect`), on a SAM that
+- **Agent Mesh's agent link entrypoint** reachable from Azure (`wss://<gateway>/gw/<gateway_id>/v1/connect`), on an Agent Mesh that
   speaks agent link protocol 2.
 - **From an Azure admin, once.** An app registration with a client secret, its service principal holding
   **Foundry Agent Consumer** on the project. The entrypoint signs in as it to wake the agent.
@@ -37,7 +37,7 @@ SAM ──► agent_link entrypoint ──POST (OAuth)──► Foundry /invocat
 
 1. **Issue the agent's token:** `sam-link-sdk link-token --out claims-assistant.link-token`. It prints the token's SHA-256
    digest; the token stays in the file.
-2. **Configure the agent on the entrypoint** (SAM's gateway configuration), with the digest and the wake call:
+2. **Configure the agent on the entrypoint** (Agent Mesh's gateway configuration), with the digest and the wake call:
 
    ```yaml
    agents:
@@ -75,11 +75,11 @@ SAM ──► agent_link entrypoint ──POST (OAuth)──► Foundry /invocat
      --agent claims-assistant --env-file agent.env
    ```
 
-5. **List it in SAM:** `set -a; . ./agent.env; set +a; python main.py announce`, after deploying and again after SAM's
+5. **List it in Agent Mesh:** `set -a; . ./agent.env; set +a; python main.py announce`, after deploying and again after Agent Mesh's
    gateway restarts. The entrypoint wakes the agent, so it keeps listing it while it's asleep.
 
-Chat with **Claims Assistant** in SAM. The first request after a quiet period takes about 10 s while Foundry starts a
-sandbox. A stop from the console cancels the agent's running tasks, and SAM refuses its new ones until released.
+Chat with **Claims Assistant** in Agent Mesh. The first request after a quiet period takes about 10 s while Foundry starts a
+sandbox. A stop from the console cancels the agent's running tasks, and Agent Mesh refuses its new ones until released.
 
 ## Retire
 
@@ -99,4 +99,4 @@ Then remove the agent from the entrypoint's configuration and delete the hosted 
   token and the model key are environment variables of the deployment. For production, prefer Key Vault references or
   the hosted agent's managed identity for the model.
 - **Crashes.** A sandbox that crashes mid-task leaves the task unacknowledged, so the entrypoint delivers it again on
-  the next wake, and SAM's task timeout expires it after that.
+  the next wake, and Agent Mesh's task timeout expires it after that.

@@ -227,6 +227,10 @@ describe("EvalExperimentReportPage render states", () => {
                 },
             };
         });
+        vi.doMock("@/hooks", async () => ({
+            ...(await vi.importActual<typeof import("@/hooks")>("@/hooks")),
+            useUsageDashboardEnabled: () => true,
+        }));
         vi.doMock("./hooks", () => ({
             useEvalRunGroup: () => stubs.runGroup,
             useEvalRunGroupResults: () => stubs.runGroupResults,

@@ -21,7 +21,7 @@ import { api } from "@/api/client";
 import { connectorKeys } from "@/api/connectors";
 import { connectorsApi } from "@/api/connectors/versioned";
 import { remoteAgentsApi, useRemoteAgentCards, useRemoteAgents } from "@/api/remote-agents";
-import { sessionKeys } from "@/api/sessions";
+import { cacheAgentOfFetchedSession, cachedSessionAgent, cacheSessionAgent, recordSessionLookup, sessionKeys } from "@/api/sessions";
 import { toolsetsApi, useCustomToolsets } from "@/api/toolsets";
 
 import { BuilderModeEffects, BuilderSessionRedirector, BuilderTabAutoSwitch } from "@/providers/builder/BuilderEffects";
@@ -29,7 +29,7 @@ import { buildErrorMessage, buildSaveTaskPayload, type ChatEffect, deserializeCh
 import { ChatMessageDataProvider } from "@/providers/ChatMessageDataProvider";
 import { UI_MODE, useUIModeContext } from "@/providers/contexts";
 import { BUILDER_AGENT_NAME, BUILDER_AGENT_SESSION_ROUTES, BUILDER_SESSION_LIST_EXCLUDE_AGENT_IDS, useBuilderContext } from "@/providers/contexts/BuilderContext";
-import { ChatContext, type ChatContextValue, type CustomSidePanelTab, defaultChatContextValue, type PendingPromptData, type SidePanelTabId } from "@/providers/contexts/ChatContext";
+import { ChatContext, type ChatContextValue, type CustomSidePanelTab, defaultChatContextValue, type PendingPromptData, type RoutedSessionOutcome, type SidePanelTabId, type SwitchSessionOptions } from "@/providers/contexts/ChatContext";
 import { useConfigContext } from "@/providers/contexts/ConfigContext";
 import { useProjectContext } from "@/providers/contexts/ProjectContext";
 import { useTaskContext } from "@/providers/contexts/TaskContext";
@@ -52,6 +52,7 @@ import { reportAndNotifyError } from "@/common/product-analytics/reportAndNotify
 import { reportErrorDisplayed } from "@/common/product-analytics/reportErrorDisplayed";
 
 import { getApiBearerToken, getErrorMessage } from "@/utils/api";
+import { CHAT_NOT_FOUND_MESSAGE, isChatRoutableSession, isPinnedAgentSession, isValidSessionId, type SessionRouteScope } from "@/utils/chatRoutes";
 import { getLastUsedAgentName } from "@/utils/lastUsedAgent";
 import { sanitizeRagData } from "@/utils/sourceUrlHelpers";
 import { migrateTask } from "@/utils/taskMigration";
@@ -122,7 +123,7 @@ function parseAndMigrateStoredTasks(rawTasks: Array<Record<string, unknown> & { 
 async function fetchBufferedEventsForSession(sessionId: string): Promise<Map<string, BufferedTaskData>> {
     const tasksWithBufferedEvents = new Map<string, BufferedTaskData>();
     try {
-        const response = await api.webui.get(`/api/v1/sessions/${sessionId}/events/unconsumed?includeEvents=true`);
+        const response = await api.webui.get(`/api/v1/sessions/${encodeURIComponent(sessionId)}/events/unconsumed?includeEvents=true`);
         if (response.hasEvents && response.eventsByTask) {
             for (const [taskId, taskEvents] of Object.entries(response.eventsByTask)) {
                 const typedEvents = taskEvents as BufferedTaskData;
@@ -270,6 +271,27 @@ interface ChatProviderProps {
     disableBuilderBridge?: boolean;
 }
 
+const MISSING_SESSION_STATUSES = [404];
+const UNREACHABLE_ROUTED_SESSION_STATUSES = [403, 404];
+
+async function fetchSessionForSwitch(sessionId: string, missingStatuses: number[] = MISSING_SESSION_STATUSES): Promise<Session | null> {
+    const sessionResp = await api.webui.get(`/api/v1/sessions/${encodeURIComponent(sessionId)}`, { fullResponse: true });
+    if (!sessionResp.ok && !missingStatuses.includes(sessionResp.status)) throw new Error(`HTTP ${sessionResp.status}`);
+    return sessionResp.ok ? ((await sessionResp.json()) as Session) : null;
+}
+
+interface SwitchAdmission {
+    isOpenable: (session: Session) => boolean;
+    notifyWhenUnreachable: boolean;
+}
+
+const DIRECT_SWITCH_ADMISSION: SwitchAdmission = { isOpenable: () => true, notifyWhenUnreachable: true };
+
+function isOpenableFromRoute(session: Session, pinnedAgentName: string | null, scope: SessionRouteScope): boolean {
+    if (scope === "builder") return session.agentId === BUILDER_AGENT_NAME;
+    return isChatRoutableSession(session, BUILDER_AGENT_SESSION_ROUTES) && isPinnedAgentSession(session, pinnedAgentName);
+}
+
 export const ChatProvider = ({ children, disableBuilderBridge = false }: ChatProviderProps) => {
     const { configWelcomeMessage, persistenceEnabled, configCollectFeedback, backgroundTasksDefaultTimeoutMs, platformConfigured } = useConfigContext();
     const { value: showThinkingContentEnabled } = useBooleanFlagDetails("show_thinking_content", false);
@@ -336,6 +358,9 @@ export const ChatProvider = ({ children, disableBuilderBridge = false }: ChatPro
     const currentSessionIdRef = useRef(sessionId);
     const startedSessionLoadRef = useRef(0);
     const appliedSessionLoadRef = useRef(0);
+    const projectsRef = useRef(projects);
+    const unresolvedSessionProjectRef = useRef<{ sessionId: string; projectId: string } | null>(null);
+    const latestSwitchRequestRef = useRef(0);
     const messagesRef = useRef<MessageFE[]>([]);
     const pendingSessionDividerRef = useRef(false);
     const allArtifactsRef = useRef<ArtifactInfo[]>([]);
@@ -470,7 +495,7 @@ export const ChatProvider = ({ children, disableBuilderBridge = false }: ChatPro
             savingTasksRef.current.add(taskData.taskId);
 
             try {
-                await api.webui.post(`/api/v1/sessions/${effectiveSessionId}/chatTasks`, {
+                await api.webui.post(`/api/v1/sessions/${encodeURIComponent(effectiveSessionId)}/chatTasks`, {
                     id: taskData.taskId,
                     userMessage: taskData.userMessage,
                     messageBubbles: JSON.stringify(taskData.messageBubbles),
@@ -527,12 +552,12 @@ export const ChatProvider = ({ children, disableBuilderBridge = false }: ChatPro
 
     const loadSessionTasks = useCallback(
         async (sessionId: string) => {
-            const feedbackPromise = api.webui.get(`/api/v1/feedback?sessionId=${sessionId}&pageSize=100`).catch((err: unknown) => {
+            const feedbackPromise = api.webui.get(`/api/v1/feedback?sessionId=${encodeURIComponent(sessionId)}&pageSize=100`).catch((err: unknown) => {
                 console.warn("Failed to load persisted feedback:", err);
                 return null;
             });
             const loadId = ++startedSessionLoadRef.current;
-            const chatTasksResp = await api.webui.get(`/api/v1/sessions/${sessionId}/chatTasks`, { fullResponse: true });
+            const chatTasksResp = await api.webui.get(`/api/v1/sessions/${encodeURIComponent(sessionId)}/chatTasks`, { fullResponse: true });
             if (!chatTasksResp.ok && chatTasksResp.status !== 404) throw new Error(`HTTP ${chatTasksResp.status}`);
             const data = chatTasksResp.ok ? await chatTasksResp.json() : { data: [] };
 
@@ -848,6 +873,8 @@ export const ChatProvider = ({ children, disableBuilderBridge = false }: ChatPro
         async (preserveProjectContext: boolean = false) => {
             const log_prefix = "ChatProvider.handleNewSession:";
 
+            latestSwitchRequestRef.current += 1;
+            setIsLoadingSession(false);
             closeCurrentEventSource();
 
             if (isResponding && currentTaskId && selectedAgentName && !isCancelling) {
@@ -926,8 +953,28 @@ export const ChatProvider = ({ children, disableBuilderBridge = false }: ChatPro
     }, []);
 
     const handleSwitchSessionCore = useCallback(
-        async (newSessionId: string) => {
+        async (newSessionId: string, admission?: SwitchAdmission): Promise<RoutedSessionOutcome> => {
+            const switchRequest = ++latestSwitchRequestRef.current;
+            const isSuperseded = () => switchRequest !== latestSwitchRequestRef.current;
             setIsLoadingSession(true);
+            let prefetchedSession: Session | null | undefined;
+            if (admission) {
+                try {
+                    prefetchedSession = await fetchSessionForSwitch(newSessionId, UNREACHABLE_ROUTED_SESSION_STATUSES);
+                } catch (error) {
+                    if (isSuperseded()) return "superseded";
+                    setIsLoadingSession(false);
+                    setError({ title: "Switching Chats Failed", error: getErrorMessage(error, "Failed to switch chat sessions."), errorSource: "api" });
+                    return "failed";
+                }
+                if (isSuperseded()) return "superseded";
+                recordSessionLookup(queryClient, newSessionId, prefetchedSession);
+                if (!prefetchedSession || !admission.isOpenable(prefetchedSession)) {
+                    setIsLoadingSession(false);
+                    if (admission.notifyWhenUnreachable) addNotification(CHAT_NOT_FOUND_MESSAGE, "warning");
+                    return "rejected";
+                }
+            }
             if (newSessionId !== currentSessionIdRef.current) appliedSessionLoadRef.current = ++startedSessionLoadRef.current;
 
             const currentSessionBgTasks = backgroundTasks.filter(t => t.sessionId === sessionId);
@@ -960,13 +1007,16 @@ export const ChatProvider = ({ children, disableBuilderBridge = false }: ChatPro
 
             const switchProjectContext = (session: Session | null) => {
                 isSessionSwitchRef.current = true;
+                unresolvedSessionProjectRef.current = null;
                 if (!session?.project?.id) {
                     if (activeProject !== null) setActiveProject(null);
                     return;
                 }
                 if (activeProject?.id === session.project.id) return;
-                const project = projects.find((p: Project) => p.id === session.project?.id);
+                const projectId = session.project.id;
+                const project = projectsRef.current.find((p: Project) => p.id === projectId);
                 if (project) setActiveProject(project);
+                else unresolvedSessionProjectRef.current = { sessionId: newSessionId, projectId };
             };
 
             const reconnectBgTasks = async () => {
@@ -986,12 +1036,13 @@ export const ChatProvider = ({ children, disableBuilderBridge = false }: ChatPro
 
             let sessionLanded = false;
             try {
-                const sessionResp = await api.webui.get(`/api/v1/sessions/${newSessionId}`, { fullResponse: true });
-                if (!sessionResp.ok && sessionResp.status !== 404) throw new Error(`HTTP ${sessionResp.status}`);
-                const session: Session | null = sessionResp.ok ? ((await sessionResp.json()) as Session) : null;
+                const session = prefetchedSession === undefined ? await fetchSessionForSwitch(newSessionId) : prefetchedSession;
+                if (isSuperseded()) return "superseded";
                 setSessionName(session?.name ?? null);
                 await detectCollaborativeSession(session, newSessionId);
+                if (isSuperseded()) return "superseded";
                 switchProjectContext(session);
+                cacheAgentOfFetchedSession(queryClient, session);
                 currentSessionIdRef.current = newSessionId;
                 setSessionId(newSessionId);
                 sessionLanded = true;
@@ -1008,14 +1059,16 @@ export const ChatProvider = ({ children, disableBuilderBridge = false }: ChatPro
                 pendingSessionDividerRef.current = true;
                 await reconnectBgTasks();
             } catch (error) {
+                if (isSuperseded()) return "superseded";
                 setError({ title: "Switching Chats Failed", error: getErrorMessage(error, "Failed to switch chat sessions."), errorSource: "api" });
             } finally {
-                setIsLoadingSession(false);
+                if (!isSuperseded()) setIsLoadingSession(false);
             }
-            return sessionLanded;
+            return sessionLanded ? "opened" : "failed";
         },
         [
             backgroundTasks,
+            queryClient,
             closeCurrentEventSource,
             isResponding,
             currentTaskId,
@@ -1029,20 +1082,42 @@ export const ChatProvider = ({ children, disableBuilderBridge = false }: ChatPro
             setRagData,
             loadSessionTasks,
             activeProject,
-            projects,
             setActiveProject,
             checkTaskStatus,
             unregisterBackgroundTask,
             autoGenerateTitleForTask,
             setError,
+            addNotification,
         ]
     );
 
     const handleSwitchSession = useCallback(
-        async (newSessionId: string) => {
-            return handleSwitchSessionCore(newSessionId);
+        async (newSessionId: string, options?: SwitchSessionOptions) => {
+            const admission = options?.allowUncreated ? undefined : DIRECT_SWITCH_ADMISSION;
+            return (await handleSwitchSessionCore(newSessionId, admission)) === "opened";
         },
         [handleSwitchSessionCore]
+    );
+
+    const openSessionFromRoute = useCallback(
+        async (routeSessionId: string, scope: SessionRouteScope = "chat"): Promise<RoutedSessionOutcome> =>
+            isValidSessionId(routeSessionId) ? handleSwitchSessionCore(routeSessionId, { isOpenable: session => isOpenableFromRoute(session, pinnedAgentName, scope), notifyWhenUnreachable: false }) : "rejected",
+        [handleSwitchSessionCore, pinnedAgentName]
+    );
+
+    const verifySessionForRoute = useCallback(
+        async (routeSessionId: string, scope: SessionRouteScope = "chat"): Promise<boolean> => {
+            try {
+                const session = await fetchSessionForSwitch(routeSessionId, UNREACHABLE_ROUTED_SESSION_STATUSES);
+                recordSessionLookup(queryClient, routeSessionId, session);
+                return !!session && isOpenableFromRoute(session, pinnedAgentName, scope);
+            } catch (error) {
+                const keepOpen = scope !== "builder" || cachedSessionAgent(queryClient, routeSessionId) === BUILDER_AGENT_NAME;
+                console.warn(`ChatProvider.verifySessionForRoute: could not check the open ${scope} session against the URL, so it is ${keepOpen ? "kept open" : "closed"}:`, error);
+                return keepOpen;
+            }
+        },
+        [pinnedAgentName, queryClient]
     );
 
     const updateSessionName = useCallback(
@@ -1373,6 +1448,8 @@ export const ChatProvider = ({ children, disableBuilderBridge = false }: ChatPro
                     console.error("ChatProvider handleSubmit: Backend did not return a valid taskId. Result:", result);
                     throw new Error("Backend did not return a valid taskId.");
                 }
+                const submittedSessionId = responseSessionId || effectiveSessionId;
+                if (submittedSessionId && typeof messageMetadata.agent_name === "string" && cachedSessionAgent(queryClient, submittedSessionId) === undefined) cacheSessionAgent(queryClient, submittedSessionId, messageMetadata.agent_name);
 
                 await finalizeSubmittedTask({
                     taskId,
@@ -1541,6 +1618,18 @@ export const ChatProvider = ({ children, disableBuilderBridge = false }: ChatPro
         isSessionSwitchRef.current = false;
         isSessionMoveRef.current = false;
     }, [activeProject, handleNewSession]);
+
+    useEffect(() => {
+        projectsRef.current = projects;
+        const unresolved = unresolvedSessionProjectRef.current;
+        if (unresolved?.sessionId !== sessionId) return;
+        const project = projects.find((p: Project) => p.id === unresolved.projectId);
+        if (!project) return;
+        unresolvedSessionProjectRef.current = null;
+        if (activeProject?.id === project.id) return;
+        isSessionSwitchRef.current = true;
+        setActiveProject(project);
+    }, [projects, sessionId, activeProject, setActiveProject]);
 
     useEffect(() => {
         if (selectedAgentName || messages.length !== 0 || isLoadingSession) return;
@@ -1847,6 +1936,8 @@ export const ChatProvider = ({ children, disableBuilderBridge = false }: ChatPro
             agentNameDisplayNameMap,
             handleNewSession,
             handleSwitchSession,
+            openSessionFromRoute,
+            verifySessionForRoute,
             handleSubmit,
             handleCancel,
             notifications,
@@ -1966,6 +2057,8 @@ export const ChatProvider = ({ children, disableBuilderBridge = false }: ChatPro
             agentNameDisplayNameMap,
             handleNewSession,
             handleSwitchSession,
+            openSessionFromRoute,
+            verifySessionForRoute,
             handleSubmit,
             handleCancel,
             notifications,

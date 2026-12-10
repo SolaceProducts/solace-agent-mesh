@@ -13,7 +13,7 @@ import (
 func TestActivityBuiltinToolsResolve(t *testing.T) {
 	opts := Options{}
 
-	activityTools := []string{"report_activity", "list_failed_tasks", "explain_task", "summarize_feedback", "list_feedback", "explain_feedback", "transform_data_with_jmespath"}
+	activityTools := []string{"report_activity", "list_failed_tasks", "explain_task", "summarize_feedback", "list_feedback", "explain_feedback", "report_usage", "transform_data_with_jmespath"}
 	for _, name := range activityTools {
 		if tl := LookupBuiltinTool(name, map[string]any{}, opts); tl == nil {
 			t.Errorf("LookupBuiltinTool(%q) = nil, want a tool", name)

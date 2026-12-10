@@ -21,22 +21,28 @@ type PrimedImageResponse struct {
 }
 
 type MockImageServer struct {
-	server          *httptest.Server
-	mu              sync.Mutex
-	imageResponses  []PrimedImageResponse
-	geminiAPIKey    string
-	geminiCallCount int
-	geminiMode      string
+	server                 *httptest.Server
+	mu                     sync.Mutex
+	imageResponses         []PrimedImageResponse
+	transcriptionResponses []PrimedImageResponse
+	imageRequests          int
+	transcriptionRequests  int
+	geminiAPIKey           string
+	geminiCallCount        int
+	geminiMode             string
+	speechRequests         int
 }
 
-func NewMockImageServer(imageResponses []PrimedImageResponse) *MockImageServer {
+func NewMockImageServer(imageResponses, transcriptionResponses []PrimedImageResponse) *MockImageServer {
 	m := &MockImageServer{
-		imageResponses: imageResponses,
-		geminiAPIKey:   "fake-gemini-api-key",
+		imageResponses:         imageResponses,
+		transcriptionResponses: transcriptionResponses,
+		geminiAPIKey:           "fake-gemini-api-key",
 	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/images/generations", m.handleImageGeneration)
+	mux.HandleFunc("/v1/audio/transcriptions", m.handleTranscription)
 	mux.HandleFunc("/v1beta/models/", m.handleGemini)
 
 	m.server = httptest.NewServer(mux)
@@ -59,18 +65,41 @@ func (m *MockImageServer) Close() {
 	}
 }
 
+func (m *MockImageServer) ImageRequests() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.imageRequests
+}
+
+func (m *MockImageServer) TranscriptionRequests() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.transcriptionRequests
+}
+
 func (m *MockImageServer) handleImageGeneration(w http.ResponseWriter, r *http.Request) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.imageRequests++
+	writePrimedResponse(w, &m.imageResponses, "image generation")
+}
 
-	if len(m.imageResponses) == 0 {
+func (m *MockImageServer) handleTranscription(w http.ResponseWriter, r *http.Request) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.transcriptionRequests++
+	writePrimedResponse(w, &m.transcriptionResponses, "transcription")
+}
+
+func writePrimedResponse(w http.ResponseWriter, primed *[]PrimedImageResponse, kind string) {
+	if len(*primed) == 0 {
 		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = fmt.Fprint(w, `{"error": "No primed image generation response available"}`)
+		_, _ = fmt.Fprintf(w, `{"error": "No primed %s response available"}`, kind)
 		return
 	}
 
-	resp := m.imageResponses[0]
-	m.imageResponses = m.imageResponses[1:]
+	resp := (*primed)[0]
+	*primed = (*primed)[1:]
 
 	statusCode := resp.StatusCode
 	if statusCode == 0 {
@@ -86,6 +115,11 @@ func (m *MockImageServer) handleGemini(w http.ResponseWriter, r *http.Request) {
 	if !strings.HasSuffix(r.URL.Path, ":generateContent") {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = fmt.Fprint(w, `{"error": {"message": "Not found"}}`)
+		return
+	}
+
+	if isSpeechRequest(r) {
+		m.handleSpeech(w)
 		return
 	}
 

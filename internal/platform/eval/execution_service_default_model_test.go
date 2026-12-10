@@ -166,8 +166,8 @@ func runDefaultModelScenario(t *testing.T, withDefault bool) {
 			return
 		}
 
-		if row.Status != StatusCompletedWithWarnings {
-			t.Fatalf("final status = %q, want completed_with_warnings", row.Status)
+		if row.Status != StatusFailed {
+			t.Fatalf("final status = %q, want failed: no judge model resolved, so nothing was graded", row.Status)
 		}
 		if score.Passed == nil || *score.Passed {
 			t.Errorf("score should be passed=false (errored), got %v", score.Passed)

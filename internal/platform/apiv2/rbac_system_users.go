@@ -11,23 +11,49 @@ import (
 	"slices"
 	"time"
 
+	"github.com/SolaceProducts/solace-agent-mesh/internal/apicontract"
+	coreauth "github.com/SolaceProducts/solace-agent-mesh/internal/auth"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/httputil"
 	entplatform "github.com/SolaceProducts/solace-agent-mesh/internal/platform/admin"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/rbac"
 )
 
 type ServiceAccount struct {
-	ID          string   `json:"id" example:"0190f5ec-6f7a-7b8c-ad0e-8a9b0c1d2e3f"`
-	Type        string   `json:"type" example:"serviceAccount"`
-	Name        string   `json:"name" example:"support-webhook"`
-	Sub         string   `json:"sub" example:"system:support-webhook"`
-	DisplayName *string  `json:"displayName" example:"Support webhook"`
-	RoleIDs     []string `json:"roleIds" example:"[\"0190f5ec-6f7a-7b8c-ad0e-8a9b0c1d2e40\"]"`
-	Origin      string   `json:"origin" example:"custom"`
-	CreatedBy   *string  `json:"createdBy" example:"jane.doe@example.com"`
-	UpdatedBy   *string  `json:"updatedBy" example:"jane.doe@example.com"`
-	CreatedTime Instant  `json:"createdTime" example:"\"2026-01-02T03:04:05.678Z\""`
-	UpdatedTime Instant  `json:"updatedTime" example:"\"2026-01-03T10:15:30.000Z\""`
+	ID          string                    `json:"id" example:"0190f5ec-6f7a-7b8c-ad0e-8a9b0c1d2e3f"`
+	Type        string                    `json:"type" example:"serviceAccount"`
+	Name        string                    `json:"name" example:"support-webhook"`
+	Sub         string                    `json:"sub" example:"system:support-webhook"`
+	DisplayName *string                   `json:"displayName" example:"Support webhook"`
+	RoleIDs     []string                  `json:"roleIds" example:"[\"0190f5ec-6f7a-7b8c-ad0e-8a9b0c1d2e40\"]"`
+	Origin      string                    `json:"origin" example:"custom"`
+	CreatedBy   *string                   `json:"createdBy" example:"jane.doe@example.com"`
+	UpdatedBy   *string                   `json:"updatedBy" example:"jane.doe@example.com"`
+	CreatedTime Instant                   `json:"createdTime" example:"\"2026-01-02T03:04:05.678Z\""`
+	UpdatedTime Instant                   `json:"updatedTime" example:"\"2026-01-03T10:15:30.000Z\""`
+	Dependents  *ServiceAccountDependents `json:"dependents"`
+}
+
+type ServiceAccountDependents struct {
+	Entrypoints           []ServiceAccountEntrypoint `json:"entrypoints"`
+	EvaluationExperiments []EvaluationExperimentRef  `json:"evaluationExperiments"`
+}
+
+type ServiceAccountEntrypoint struct {
+	ID             string `json:"id" example:"0190f5ec-6f7a-7b8c-ad0e-8a9b0c1d2e50"`
+	Name           string `json:"name" example:"support-webhook"`
+	EntrypointType string `json:"entrypointType" example:"webhook"`
+	Saved          bool   `json:"saved" example:"true"`
+	Deployed       bool   `json:"deployed" example:"true"`
+}
+
+type EvaluationExperimentRef struct {
+	ID   string `json:"id" example:"0190f5ec-6f7a-7b8c-ad0e-8a9b0c1d2e60"`
+	Name string `json:"name" example:"nightly-evals"`
+}
+
+type getServiceAccountRequest struct {
+	ID     string `path:"id" json:"-"`
+	Expand string `query:"expand" json:"-" example:"dependents"`
 }
 
 type CreateServiceAccountRequest struct {
@@ -71,6 +97,8 @@ type listSystemUsersRequest listServiceAccountsRequest
 const (
 	serviceAccountType = "serviceAccount"
 	systemUserType     = "systemUser"
+
+	serviceAccountExpandDependents = "dependents"
 
 	serviceAccountsPath = "/rbac/serviceAccounts"
 	serviceAccountPath  = serviceAccountsPath + "/{id}"
@@ -120,7 +148,7 @@ func (h *serviceAccountHandler) serviceAccountRoutes() []Route {
 		{Method: http.MethodGet, Path: serviceAccountPath, Scope: rbac.ScopeRBACRead, AllowAPIKey: true, Published: true,
 			Stability: StabilityStable,
 			Doc: Doc{ID: "getServiceAccount", Summary: "Get a service account",
-				Text: "Returns one service account, whatever its origin.", Tag: rbacTag},
+				Text: "Returns one service account, whatever its origin. With expand=dependents, the response also lists the entrypoints and evaluation experiments that run as the service account.", Tag: rbacTag},
 			Handler: Handle(h.get, "Unable to get service account")},
 		{Method: http.MethodPut, Path: serviceAccountPath, Gate: GateRBACWrite, AuditResource: entplatform.AuditResourceSystemUser, AllowAPIKey: true, Published: true,
 			Stability: StabilityStable,
@@ -131,7 +159,7 @@ func (h *serviceAccountHandler) serviceAccountRoutes() []Route {
 		{Method: http.MethodDelete, Path: serviceAccountPath, Gate: GateRBACWrite, AuditResource: entplatform.AuditResourceSystemUser, AllowAPIKey: true, Published: true,
 			Stability: StabilityStable,
 			Doc: Doc{ID: "deleteServiceAccount", Summary: "Delete a service account",
-				Text: "Deletes a custom service account together with its grants, API keys, and budget assignments. If the service account is built in, the request fails with 409.", Tag: rbacTag,
+				Text: "Deletes a custom service account together with its grants, API keys, and budget assignments. If the service account is built in, the request fails with 409. If an entrypoint or evaluation experiment still runs as the service account, the request fails with 409 and the message names each one. An entrypoint counts when its saved configuration names the service account, or the configuration it was last deployed with runs as it.", Tag: rbacTag,
 				Errors: []int{http.StatusServiceUnavailable}},
 			Handler: Handle(h.delete, "Unable to delete service account")},
 	}
@@ -164,7 +192,7 @@ func (h *serviceAccountHandler) deprecatedSystemUserRoutes() []Route {
 		{Method: http.MethodDelete, Path: systemUserPath, Gate: GateRBACWrite, AuditResource: entplatform.AuditResourceSystemUser, AllowAPIKey: true, Published: true,
 			Stability: StabilityStable, Deprecation: deprecation,
 			Doc: Doc{ID: "deleteSystemUser", Summary: "Delete a system user",
-				Text: "Deletes a custom service account together with its grants, API keys, and budget assignments. If the service account is built in, the request fails with 409.\n\n" + systemUserRoutesReason, Tag: rbacTag,
+				Text: "Deletes a custom service account together with its grants, API keys, and budget assignments. If the service account is built in, the request fails with 409. If an entrypoint or evaluation experiment still runs as the service account, the request fails with 409 and the message names each one. An entrypoint counts when its saved configuration names the service account, or the configuration it was last deployed with runs as it.\n\n" + systemUserRoutesReason, Tag: rbacTag,
 				Errors: []int{http.StatusServiceUnavailable}},
 			Handler: Handle(h.delete, "Unable to delete service account")},
 	}
@@ -190,12 +218,50 @@ func (h *serviceAccountHandler) create(ctx context.Context, req CreateServiceAcc
 	return h.toServiceAccount(rec), nil
 }
 
-func (h *serviceAccountHandler) get(ctx context.Context, req IDRequest) (ServiceAccount, error) {
+func (h *serviceAccountHandler) get(ctx context.Context, req getServiceAccountRequest) (ServiceAccount, error) {
+	expandDependents, err := parseServiceAccountExpand(ctx, req.Expand)
+	if err != nil {
+		return ServiceAccount{}, err
+	}
 	rec, err := h.svc.GetSystemUser(ctx, req.ID)
 	if err != nil {
 		return ServiceAccount{}, err
 	}
-	return h.toServiceAccount(rec), nil
+	account := h.toServiceAccount(rec)
+	if expandDependents {
+		dependents, err := h.svc.SystemUserDependents(ctx, rec.Sub)
+		if err != nil {
+			return ServiceAccount{}, err
+		}
+		account.Dependents = toServiceAccountDependents(dependents)
+	}
+	return account, nil
+}
+
+func parseServiceAccountExpand(ctx context.Context, expand string) (bool, error) {
+	asked, problem := apicontract.ExpandOnly(expand, serviceAccountExpandDependents)
+	if problem != "" {
+		return false, QueryError(http.StatusUnprocessableEntity, "expand", problem)
+	}
+	if !asked {
+		return false, nil
+	}
+	if !coreauth.HasAllScopes(entplatform.ScopesFromContext(ctx), []string{rbac.ScopeEntrypointRead, rbac.ScopeEvaluationRead}) {
+		return false, &CallerError{Status: http.StatusForbidden, Message: msgNoPermission}
+	}
+	return true, nil
+}
+
+func toServiceAccountDependents(r *entplatform.SystemUserDependents) *ServiceAccountDependents {
+	entrypoints := make([]ServiceAccountEntrypoint, len(r.Entrypoints))
+	for i, e := range r.Entrypoints {
+		entrypoints[i] = ServiceAccountEntrypoint{ID: e.ID, Name: e.Name, EntrypointType: e.Type, Saved: e.Saved, Deployed: e.Deployed}
+	}
+	experiments := make([]EvaluationExperimentRef, len(r.Experiments))
+	for i, e := range r.Experiments {
+		experiments[i] = EvaluationExperimentRef{ID: e.ID, Name: e.Name}
+	}
+	return &ServiceAccountDependents{Entrypoints: entrypoints, EvaluationExperiments: experiments}
 }
 
 func (h *serviceAccountHandler) replace(ctx context.Context, req ReplaceServiceAccountRequest) (ServiceAccount, error) {
@@ -235,7 +301,7 @@ func (h *serviceAccountHandler) createSystemUser(ctx context.Context, req Create
 }
 
 func (h *serviceAccountHandler) getSystemUser(ctx context.Context, req IDRequest) (SystemUser, error) {
-	found, err := h.get(ctx, req)
+	found, err := h.get(ctx, getServiceAccountRequest{ID: req.ID})
 	return asSystemUser(found), err
 }
 
@@ -245,8 +311,19 @@ func (h *serviceAccountHandler) replaceSystemUser(ctx context.Context, req Repla
 }
 
 func asSystemUser(a ServiceAccount) SystemUser {
-	a.Type = systemUserType
-	return SystemUser(a)
+	return SystemUser{
+		ID:          a.ID,
+		Type:        systemUserType,
+		Name:        a.Name,
+		Sub:         a.Sub,
+		DisplayName: a.DisplayName,
+		RoleIDs:     a.RoleIDs,
+		Origin:      a.Origin,
+		CreatedBy:   a.CreatedBy,
+		UpdatedBy:   a.UpdatedBy,
+		CreatedTime: a.CreatedTime,
+		UpdatedTime: a.UpdatedTime,
+	}
 }
 
 func (h *serviceAccountHandler) toServiceAccount(r *entplatform.SystemUserRecord) ServiceAccount {

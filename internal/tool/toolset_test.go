@@ -9,6 +9,7 @@ import (
 	"context"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -263,6 +264,22 @@ func TestDispatchUnknownTool(t *testing.T) {
 	}
 	if r.Status != StatusError {
 		t.Errorf("expected error result, got %+v", r)
+	}
+	if !strings.HasPrefix(r.Message, "unknown tool: nonexistent.") {
+		t.Errorf("Dispatch(nonexistent).Message = %q, want it to open with %q, which the failure classifier matches", r.Message, "unknown tool: nonexistent.")
+	}
+	for _, want := range []string{"No tool has that name", "nothing ran"} {
+		if !strings.Contains(r.Message, want) {
+			t.Errorf("Dispatch(nonexistent).Message = %q, want it to contain %q", r.Message, want)
+		}
+	}
+	for _, agentOnly := range []string{"tool list", "reply text"} {
+		if strings.Contains(r.Message, agentOnly) {
+			t.Errorf("Dispatch(nonexistent).Message = %q, want no agent-facing text %q, since workflow nodes dispatch too", r.Message, agentOnly)
+		}
+	}
+	if !IsUnknownToolResult(r) {
+		t.Errorf("IsUnknownToolResult(%+v) = false, want true", r)
 	}
 }
 

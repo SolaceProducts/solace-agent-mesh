@@ -40,7 +40,7 @@ func TestPlanEvaluators_CreateAndDelete(t *testing.T) {
 	desired := []resolve.ResolvedResource{resolvedEvaluator("strict-judge", evaluatorFixture(nil))}
 	actual := []wire.EvaluatorResponse{{ID: "id-old", Name: "obsolete", EvaluatorType: "llm_judge"}}
 
-	plan, err := planEvaluators(desired, actual)
+	plan, err := planEvaluators(desired, actual, nil)
 	if err != nil {
 		t.Fatalf("planEvaluators: %v", err)
 	}
@@ -58,7 +58,7 @@ func TestPlanEvaluators_FiltersDefaults(t *testing.T) {
 		{ID: "id-default", Name: "factuality", EvaluatorType: "llm_judge", IsDefault: true},
 	}
 
-	plan, err := planEvaluators(desired, actual)
+	plan, err := planEvaluators(desired, actual, nil)
 	if err != nil {
 		t.Fatalf("planEvaluators: %v", err)
 	}
@@ -73,7 +73,7 @@ func TestPlanEvaluators_RejectsTypeMutation(t *testing.T) {
 	}))}
 	actual := []wire.EvaluatorResponse{{ID: "id-1", Name: "judge", EvaluatorType: "llm_judge"}}
 
-	if _, err := planEvaluators(desired, actual); err == nil {
+	if _, err := planEvaluators(desired, actual, nil); err == nil {
 		t.Fatalf("expected error on type mutation, got nil")
 	}
 }
@@ -95,7 +95,7 @@ func TestPlanEvaluators_UnchangedWhenIdentical(t *testing.T) {
 		ChoiceScores:   map[string]float64{"yes": 1.0, "no": 0.0},
 	}}
 
-	plan, err := planEvaluators(desired, actual)
+	plan, err := planEvaluators(desired, actual, nil)
 	if err != nil {
 		t.Fatalf("planEvaluators: %v", err)
 	}
@@ -122,7 +122,7 @@ func TestPlanEvaluators_UnchangedWhenPlatformCanonicalizedTemplate(t *testing.T)
 		ChoiceScores:   map[string]float64{"yes": 1.0, "no": 0.0},
 	}}
 
-	plan, err := planEvaluators(desired, actual)
+	plan, err := planEvaluators(desired, actual, nil)
 	if err != nil {
 		t.Fatalf("planEvaluators: %v", err)
 	}
@@ -148,7 +148,7 @@ func TestPlanEvaluators_UpdatePatchesWhatChanged(t *testing.T) {
 		ChoiceScores:   map[string]float64{"yes": 1.0, "no": 0.0},
 	}}
 
-	plan, err := planEvaluators(desired, actual)
+	plan, err := planEvaluators(desired, actual, nil)
 	if err != nil {
 		t.Fatalf("planEvaluators: %v", err)
 	}
@@ -169,7 +169,7 @@ func TestPlanEvaluators_DecisionPatchClearsWhatTheManifestDrops(t *testing.T) {
 		delete(m, "minConfidence")
 		delete(m, "escalateToEvaluatorId")
 	}))}
-	plan, err := planEvaluators(desired, liveDecisionActual())
+	plan, err := planEvaluators(desired, liveDecisionActual(), nil)
 	if err != nil {
 		t.Fatalf("planEvaluators: %v", err)
 	}
@@ -191,7 +191,7 @@ func TestPlanEvaluators_DecisionPatchResetsDefaultsOnlyWhenStoredDiffer(t *testi
 	}))}
 	actual := liveDecisionActual()
 	actual[0].Scoring = new("expected")
-	plan, err := planEvaluators(desired, actual)
+	plan, err := planEvaluators(desired, actual, nil)
 	if err != nil {
 		t.Fatalf("planEvaluators: %v", err)
 	}
@@ -206,7 +206,7 @@ func TestPlanEvaluators_DuplicateNameInDesired(t *testing.T) {
 		resolvedEvaluator("dup", evaluatorFixture(nil)),
 		resolvedEvaluator("dup", evaluatorFixture(nil)),
 	}
-	if _, err := planEvaluators(desired, nil); err == nil {
+	if _, err := planEvaluators(desired, nil, nil); err == nil {
 		t.Fatal("expected duplicate-name error")
 	}
 }

@@ -19,12 +19,12 @@ import (
 
 func TestGatewayTypeSchemas_HidesDefaultOffTypes(t *testing.T) {
 	got := GatewayTypeNames()
-	for _, listed := range []string{"slack", "whatsapp"} {
+	for _, listed := range []string{"slack", "whatsapp", "google_chat"} {
 		if !slices.Contains(got, listed) {
 			t.Errorf("gateway types missing default-on type %q (got %v)", listed, got)
 		}
 	}
-	for _, hidden := range []string{"email", "google_chat"} {
+	for _, hidden := range []string{"email"} {
 		if slices.Contains(got, hidden) {
 			t.Errorf("gateway types must hide default-off type %q (got %v)", hidden, got)
 		}
@@ -201,8 +201,8 @@ func TestLookupConnectorType_DefaultsToFirstSubtype(t *testing.T) {
 
 func TestGatewaySchemas_ExposeAdvancedRegistryFields(t *testing.T) {
 	advancedFields := map[string][]string{
-		"webhook":    {"systemPurpose", "responseFormat", "runAs"},
-		"mcp":        {"systemPurpose", "responseFormat", "runAs"},
+		"webhook":    {"systemPurpose", "responseFormat"},
+		"mcp":        {"systemPurpose", "responseFormat"},
 		"event_mesh": {"systemPurpose", "responseFormat"},
 	}
 	for gwType, names := range advancedFields {

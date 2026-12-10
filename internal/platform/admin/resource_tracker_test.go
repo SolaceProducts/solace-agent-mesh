@@ -77,7 +77,7 @@ func TestResourceTracker_SkillInitIgnoredWhenNoRow(t *testing.T) {
 	env := setupTestPlatformWithBroker(t)
 	ctx := context.Background()
 
-	publishSkillInit(t, env.Broker, env.Namespace, remotetool.SkillInitParams{
+	publishCurrentSkillInit(t, env.Broker, env.Namespace, remotetool.SkillInitParams{
 		SkillName:   "filesystem_skill",
 		Description: "A skill that lives on disk in STR",
 	})
@@ -173,8 +173,9 @@ func TestResourceTracker_SkillUpsertUpdatesExisting(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
+	markSkillUploaded(ctx, t, env.SkillRepo, "upsert_skill")
 
-	publishSkillInit(t, env.Broker, env.Namespace, remotetool.SkillInitParams{
+	publishCurrentSkillInit(t, env.Broker, env.Namespace, remotetool.SkillInitParams{
 		SkillName:     "upsert_skill",
 		Description:   "version 2",
 		Tags:          []string{"updated"},

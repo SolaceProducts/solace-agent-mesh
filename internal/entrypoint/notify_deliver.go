@@ -39,7 +39,7 @@ func (g *GatewayCore) StartNotifyDeliverConsumer(ctx context.Context, opts Notif
 	q, err := brk.CreateQueue(queueName, broker.QueueOptions{
 		Named:         true,
 		Exclusive:     false,
-		MaxRedelivery: 3,
+		MaxRedelivery: broker.DefaultMaxRedelivery,
 	})
 	if err != nil {
 		logger.Error("notify deliver: create queue failed; proactive delivery disabled", "gatewayType", gatewayType, "error", err)

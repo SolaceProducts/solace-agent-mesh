@@ -51,6 +51,7 @@ async function loadList() {
             ...actual,
             useIsAutoTitleGenerationEnabled: () => false,
             useIsChatSharingEnabled: () => false,
+            useIsSchedulerEnabled: () => false,
             useBuilderEnabled: () => true,
             useTitleAnimation: (name: string) => ({ text: name, isAnimating: false, isGenerating: false }),
         };

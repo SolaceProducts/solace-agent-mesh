@@ -6,6 +6,7 @@
 package httpsse
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -23,67 +24,64 @@ const (
 
 const msgRunAsVerifyFailed = "runAs could not be verified; try again"
 
-func requestAuthor(r *http.Request) *auth.Subject {
-	author, _ := auth.SubjectFromContext(r.Context())
+func requestAuthor(ctx context.Context) *auth.Subject {
+	author, _ := auth.SubjectFromContext(ctx)
 	return author
 }
 
-func (h *scheduledTaskHandler) checkRunAsWrite(w http.ResponseWriter, r *http.Request, runAs string) bool {
-	err := h.service.CheckRunAsWrite(r.Context(), requestAuthor(r), runAs)
+func (h *scheduledTaskHandler) checkRunAsWrite(ctx context.Context, runAs string) *scheduledFailure {
+	err := h.service.CheckRunAsWrite(ctx, requestAuthor(ctx), runAs)
 	switch {
 	case err == nil:
-		return true
+		return nil
 	case errors.Is(err, entrypoint.ErrRunAsForbidden):
-		writeError(w, http.StatusForbidden, err.Error())
+		return failTask(http.StatusForbidden, err.Error())
 	case errors.Is(err, entrypoint.ErrRunAsDisabled),
 		errors.Is(err, entrypoint.ErrRunAsUnresolvable),
 		errors.Is(err, entrypoint.ErrRunAsUnknownPrincipal),
 		errors.Is(err, entrypoint.ErrRunAsPlatformTooOld),
 		errors.Is(err, auth.ErrInvalidScheduledRunAs):
-		writeError(w, http.StatusBadRequest, err.Error())
+		return invalidTaskField(runAsKey, err.Error())
 	default:
 		h.logger.Warn("scheduled task runAs verification failed", "error", err)
-		writeError(w, http.StatusServiceUnavailable, msgRunAsVerifyFailed)
+		return failTask(http.StatusServiceUnavailable, msgRunAsVerifyFailed)
 	}
-	return false
 }
 
-func (h *scheduledTaskHandler) createRunAs(w http.ResponseWriter, r *http.Request, runAs *string) (stored *string, ok bool) {
+func (h *scheduledTaskHandler) createRunAs(ctx context.Context, runAs *string) (*string, *scheduledFailure) {
 	if runAs == nil || *runAs == "" {
-		return nil, true
+		return nil, nil
 	}
-	if !h.checkRunAsWrite(w, r, *runAs) {
-		return nil, false
+	if fail := h.checkRunAsWrite(ctx, *runAs); fail != nil {
+		return nil, fail
 	}
-	return runAs, true
+	return runAs, nil
 }
 
-func (h *scheduledTaskHandler) applyRunAsUpdate(w http.ResponseWriter, r *http.Request, task *store.ScheduledTask, raw map[string]json.RawMessage, fields map[string]any) bool {
+func (h *scheduledTaskHandler) applyRunAsUpdate(ctx context.Context, task *store.ScheduledTask, raw map[string]json.RawMessage, fields map[string]any) *scheduledFailure {
 	rawRunAs, present := raw[runAsKey]
 	if present {
 		var runAs *string
 		if err := json.Unmarshal(rawRunAs, &runAs); err != nil {
-			writeError(w, http.StatusBadRequest, "runAs must be a string or null")
-			return false
+			return invalidTaskField(runAsKey, "runAs must be a string or null")
 		}
 		if runAs == nil || *runAs == "" {
 			fields[runAsColumn] = nil
-			return true
+			return nil
 		}
-		if !h.checkRunAsWrite(w, r, *runAs) {
-			return false
+		if fail := h.checkRunAsWrite(ctx, *runAs); fail != nil {
+			return fail
 		}
 		fields[runAsColumn] = runAs
-		return true
+		return nil
 	}
 	if !editsBeyondEnabled(raw) {
-		return true
+		return nil
 	}
-	if err := entrypoint.CheckRunAsTaskEdit(requestAuthor(r), task); err != nil {
-		writeError(w, http.StatusForbidden, err.Error())
-		return false
+	if err := entrypoint.CheckRunAsTaskEdit(requestAuthor(ctx), task); err != nil {
+		return failTask(http.StatusForbidden, err.Error())
 	}
-	return true
+	return nil
 }
 
 func editsBeyondEnabled(raw map[string]json.RawMessage) bool {

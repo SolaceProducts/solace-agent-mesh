@@ -40,7 +40,7 @@ func TestFeedbackRepo_DeleteOlderThan(t *testing.T) {
 		t.Errorf("deleted = %d, want 3", deleted)
 	}
 
-	results, err := repo.Search(ctx, "u1", 0, 0, "", "", "", 10, 0)
+	results, err := repo.Search(ctx, FeedbackFilter{UserID: "u1"}, 10, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

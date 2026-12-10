@@ -17,6 +17,7 @@ import (
 	entplatform "github.com/SolaceProducts/solace-agent-mesh/internal/platform/admin"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/eval"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/pricing"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/rbac"
 )
 
@@ -40,6 +41,13 @@ type Run struct {
 	CreatedBy         string                 `json:"createdBy" example:"jane.doe@example.com"`
 	CreatedTime       Instant                `json:"createdTime"`
 	CompletedTime     Instant                `json:"completedTime"`
+	Cost              *RunCost               `json:"cost"`
+}
+
+type RunCost struct {
+	Total        *string `json:"total" example:"0.0142000000"`
+	Trials       int     `json:"trials" example:"20"`
+	PricedTrials int     `json:"pricedTrials" example:"18"`
 }
 
 type RunScore struct {
@@ -252,7 +260,7 @@ func (h *evaluationHandler) listRuns(ctx context.Context, req listExperimentRuns
 	if err != nil {
 		return List[Run]{}, err
 	}
-	return List[Run]{Items: toRuns(rows), Total: total}, nil
+	return List[Run]{Items: toRuns(rows, h.runCosts(ctx, rows)), Total: total}, nil
 }
 
 func (h *evaluationHandler) getRun(ctx context.Context, req IDRequest) (Run, error) {
@@ -260,7 +268,7 @@ func (h *evaluationHandler) getRun(ctx context.Context, req IDRequest) (Run, err
 	if err != nil {
 		return Run{}, err
 	}
-	return toRun(row), nil
+	return toRuns([]*store.EvalRun{row}, h.runCosts(ctx, []*store.EvalRun{row}))[0], nil
 }
 
 func (h *evaluationHandler) deleteRun(ctx context.Context, req IDRequest) (struct{}, error) {
@@ -272,15 +280,49 @@ func (h *evaluationHandler) cancelRun(ctx context.Context, req IDRequest) (Run, 
 	if err != nil {
 		return Run{}, err
 	}
-	return toRun(row), nil
+	return toRuns([]*store.EvalRun{row}, h.runCosts(ctx, []*store.EvalRun{row}))[0], nil
 }
 
-func toRuns(rows []*store.EvalRun) []Run {
+func (h *evaluationHandler) runCosts(ctx context.Context, rows []*store.EvalRun) map[string]eval.RunCost {
+	ids := make([]string, len(rows))
+	for i, row := range rows {
+		ids[i] = row.ID
+	}
+	if !readsSpend(ctx) {
+		return nil
+	}
+	costs, ok := h.runs.RunCosts(ctx, ids)
+	if !ok {
+		return nil
+	}
+	return costs
+}
+
+func readsSpend(ctx context.Context) bool {
+	return rbac.HasStrictScope(entplatform.ScopesFromContext(ctx), rbac.ScopeReadUsage)
+}
+
+func toRuns(rows []*store.EvalRun, costs map[string]eval.RunCost) []Run {
 	runs := make([]Run, len(rows))
 	for i, row := range rows {
 		runs[i] = toRun(row)
+		if c, ok := costs[row.ID]; ok {
+			runs[i].Cost = toRunCost(&c)
+		}
 	}
 	return runs
+}
+
+func toRunCost(c *eval.RunCost) *RunCost {
+	if c == nil {
+		return nil
+	}
+	out := &RunCost{Trials: c.Trials, PricedTrials: c.PricedTrials}
+	if c.Known() {
+		total := pricing.FormatCost(c.Total)
+		out.Total = &total
+	}
+	return out
 }
 
 func toRun(row *store.EvalRun) Run {

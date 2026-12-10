@@ -13,6 +13,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/runas"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 
 	_ "github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/webhook"
@@ -78,7 +79,7 @@ func TestCreateGateway_Webhook_StampsTheDerivedTargetType(t *testing.T) {
 		Description: "Authored without the target discriminator.",
 		Type:        "webhook",
 		Values:      values,
-	}, "user1")
+	}, runas.PlatformCaller("user1"))
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -110,7 +111,7 @@ func TestUpdateGateway_Webhook_PartialPatchKeepsALegacyTarget(t *testing.T) {
 
 	if _, err := svc.Update(context.Background(), gw.ID, UpdateGatewayRequest{
 		Values: map[string]any{"routePath": "/orders-v2"},
-	}, "user2"); err != nil {
+	}, runas.PlatformCaller("user2")); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
 
@@ -134,7 +135,7 @@ func TestUpdateGateway_Webhook_SwitchingTargetDropsTheOldOne(t *testing.T) {
 		Description: "Starts out pointed at an agent.",
 		Type:        "webhook",
 		Values:      validWebhookValues(),
-	}, "user1")
+	}, runas.PlatformCaller("user1"))
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -143,7 +144,7 @@ func TestUpdateGateway_Webhook_SwitchingTargetDropsTheOldOne(t *testing.T) {
 	switched["targetType"] = "workflow"
 	switched["targetAgentName"] = ""
 	switched["targetWorkflowName"] = "OrderIntake"
-	if _, err := svc.Update(context.Background(), resp.ID, UpdateGatewayRequest{Values: switched}, "user2"); err != nil {
+	if _, err := svc.Update(context.Background(), resp.ID, UpdateGatewayRequest{Values: switched}, runas.PlatformCaller("user2")); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
 

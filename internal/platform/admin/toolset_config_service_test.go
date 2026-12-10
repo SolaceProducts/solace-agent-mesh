@@ -25,7 +25,7 @@ func seedReadyToolWithSchema(ctx context.Context, t *testing.T, f *toolsetFixtur
 		t.Fatalf("UpdateZipInfo: %v", err)
 	}
 	params := `{"type":"object"}`
-	f.svc.HandleToolInit(ctx, pkgName+"__"+toolName, "desc", ToolInitMeta{Params: &params, ConfigSchema: &schemaJSON})
+	announceCurrent(ctx, t, f.svc, f.repo, pkgName+"__"+toolName, "desc", ToolInitMeta{Params: &params, ConfigSchema: &schemaJSON})
 	pkg, err := f.repo.GetByID(ctx, p.ID)
 	if err != nil || pkg == nil {
 		t.Fatalf("re-read package: %v", err)
@@ -171,9 +171,8 @@ func TestToolsetService_PatchConfig_RejectsUnknownKeys(t *testing.T) {
 func TestIsReservedToolsetConfigKey_MatchesPatchValidator(t *testing.T) {
 	t.Parallel()
 	for _, key := range []string{reservedAuthConfigKey, reservedHILConfigKey, reservedRequiredScopesConfigKey, "ledger_api_key"} {
-		err := validatePatchConfigValues(map[string]any{key: map[string]any{}}, nil, nil)
-		var verr *ValidationError
-		readAsTool := errors.As(err, &verr) && slices.Contains(verr.Details[key], "unknown tool name for this toolset")
+		details := validatePatchConfigValues(map[string]any{key: map[string]any{}}, nil, nil)
+		readAsTool := slices.Contains(details[key], "unknown tool name for this toolset")
 		if IsReservedToolsetConfigKey(key) == readAsTool {
 			t.Errorf("key %q: IsReservedToolsetConfigKey=%v but validator reads it as a tool name=%v", key, IsReservedToolsetConfigKey(key), readAsTool)
 		}

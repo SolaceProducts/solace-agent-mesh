@@ -23,6 +23,7 @@ type IPCServer struct {
 	logger        *slog.Logger
 	llmCall       LLMCallFunc
 	llmChat       LLMChatFunc
+	llmSpeech     LLMSpeechFunc
 	componentName string
 }
 
@@ -146,6 +147,8 @@ func (s *IPCServer) handleRequest(ctx context.Context, data []byte) *ipcResponse
 		return s.handleLLMCall(ctx, req)
 	case "llm/chat":
 		return s.handleLLMChat(ctx, req)
+	case methodSpeechSynthesize:
+		return s.handleSpeech(ctx, req)
 	default:
 		return &ipcResponse{
 			JSONRPC: "2.0",

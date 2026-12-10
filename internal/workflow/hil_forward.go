@@ -32,14 +32,41 @@ func (w *WorkflowInstance) answerForwardTopic() string {
 	return a2a.AgentForwardTopic(w.cfg.Namespace, w.cfg.Name)
 }
 
-func (w *WorkflowInstance) recordNodeQuestion(statusPayload []byte, subTaskID string) {
-	requestID := agent.UserInputRequestIDFromStatus(statusPayload)
+func (w *WorkflowInstance) recordNodeQuestion(statusPayload []byte, subTaskID string) (requestID string, asker *WorkflowExecution) {
+	requestID = agent.UserInputRequestIDFromStatus(statusPayload)
 	if requestID == "" {
+		return "", nil
+	}
+	exec, _ := w.findExecutionForSubTask(subTaskID)
+	if exec == nil {
+		return "", nil
+	}
+	exec.Context.recordQuestion(requestID, subTaskID)
+	return requestID, exec
+}
+
+func (e *DAGExecutor) storeOpenQuestion(requestID, subTaskID string) {
+	e.changeOpenQuestions(func() { e.state.openQuestion(requestID, subTaskID) })
+}
+
+func (e *DAGExecutor) storeQuestionClosed(requestID string) {
+	e.changeOpenQuestions(func() { e.state.closeQuestion(requestID) })
+}
+
+func (e *DAGExecutor) changeOpenQuestions(change func()) {
+	e.mu.Lock()
+	defer func() {
+		lost := e.lost
+		e.mu.Unlock()
+		if lost && e.instance != nil {
+			e.instance.evictParked(e)
+		}
+	}()
+	if e.parkWritten || e.lost || e.state.Finalized {
 		return
 	}
-	if exec, _ := w.findExecutionForSubTask(subTaskID); exec != nil {
-		exec.Context.recordQuestion(requestID, subTaskID)
-	}
+	change()
+	e.writeCheckpointLocked()
 }
 
 func (w *WorkflowInstance) residentRun(taskID string) *WorkflowExecution {
@@ -85,6 +112,12 @@ func (w *WorkflowInstance) handlePassedOnAnswer(ctx context.Context, msg *broker
 	var req a2a.Request
 	if err := json.Unmarshal(msg.Payload, &req); err != nil {
 		w.logger.Warn("dropping a passed-on message that is not a JSON-RPC request", "error", err)
+		return
+	}
+	if req.Method == "tasks/cancel" {
+		if taskID := cancelTaskID(req); taskID != "" {
+			w.cancelResident(taskID)
+		}
 		return
 	}
 	props := a2a.DecodeUserProperties(msg.UserProperties)
@@ -133,6 +166,9 @@ func (w *WorkflowInstance) answerNodeQuestion(ctx context.Context, taskID string
 	logger = logger.With("requestID", resp.RequestID)
 	subTaskID, ok := exec.Context.askerOf(resp.RequestID)
 	if !ok {
+		subTaskID, ok = exec.State.askerOfOpenQuestion(resp.RequestID)
+	}
+	if !ok {
 		logger.Warn("received user_input_response with no matching pending request", "responseStatus", resp.Status)
 		return nodeAnswerUnmatched, nil
 	}
@@ -167,6 +203,7 @@ func (w *WorkflowInstance) answerNodeQuestion(ctx context.Context, taskID string
 		return nodeAnswerUndelivered, fmt.Errorf("publish the answer to node %s (agent %s, sub-task %s): %w", nodeID, target, subTaskID, err)
 	}
 	exec.Context.forgetQuestion(resp.RequestID)
+	exec.Executor.storeQuestionClosed(resp.RequestID)
 	logger.Info("forwarded user_input_response down to node",
 		"node", nodeID, "subTaskID", subTaskID, "nodeAgent", target, "responseStatus", resp.Status)
 	return nodeAnswerDelivered, nil
@@ -186,4 +223,10 @@ func (w *WorkflowInstance) nodeDelegationAuthProps(run a2a.UserProperties) map[s
 	}
 	a2a.AddTraceID(props, run.TraceID)
 	return props
+}
+
+func cancelTaskID(req a2a.Request) string {
+	params, _ := req.Params.(map[string]any)
+	taskID, _ := params["id"].(string)
+	return taskID
 }

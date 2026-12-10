@@ -110,12 +110,11 @@ func TestARepauseWhoseEveryWaitIsRefusedKeepsTheCheckpointForTheResumedTurn(t *t
 	var checkpointDuringResumedTurn atomic.Bool
 	agent, mock := pausedOnABatch(t, store, []batchCall{
 		{id: personRequestCall, tool: remoteReportTool, reply: askingForAPersonWithID(heldElsewhereID)},
-	})
-	mock.preCallHook = func(callIndex int) {
+	}, beforeEachModelCall(func(_ *Agent, callIndex int) {
 		if cp, err := store.GetCheckpoint(context.Background(), personWaitTaskID); callIndex == 1 && err == nil && cp != nil {
 			checkpointDuringResumedTurn.Store(true)
 		}
-	}
+	}))
 
 	if !waitUntil(func() bool { return finishedWithAnswer(agent, mock) }) {
 		t.Fatalf("the task did not finish: %d LLM calls", len(mock.getCalls()))
@@ -215,12 +214,11 @@ func TestARefusalOnlyTheRegistrationCatchesStillLeavesTheTaskItsWaitsAndItsCheck
 			seedTaskHoldingARequestID(t, base, heldElsewhereID)
 			store := blindToHeldCorrelations{Store: base}
 			var checkpointDuringResumedTurn atomic.Bool
-			agent, mock := pausedOnABatch(t, store, tt.batch)
-			mock.preCallHook = func(callIndex int) {
+			agent, mock := pausedOnABatch(t, store, tt.batch, beforeEachModelCall(func(_ *Agent, callIndex int) {
 				if cp, err := base.GetCheckpoint(context.Background(), personWaitTaskID); callIndex == 1 && err == nil && cp != nil {
 					checkpointDuringResumedTurn.Store(true)
 				}
-			}
+			}))
 			if tt.answers {
 				if !waitUntil(func() bool { return waitingOnAPerson(agent) }) {
 					t.Fatal("the task never waited on the person")

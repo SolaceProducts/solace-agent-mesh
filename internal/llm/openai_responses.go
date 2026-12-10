@@ -348,31 +348,27 @@ func responsesInputBlockType(t schemas.ResponsesMessageContentBlockType) schemas
 	return t
 }
 
-func (c *BifrostClient) responsesBifrostContext(ctx context.Context, rr *schemas.BifrostResponsesRequest) (*schemas.BifrostContext, *schemas.BifrostError) {
-	bfCtx, authErr := c.bifrostContext(ctx)
-	if authErr != nil {
-		return nil, authErr
-	}
+func (c *BifrostClient) responsesBifrostContext(ctx context.Context, auth attemptAuth, rr *schemas.BifrostResponsesRequest) *schemas.BifrostContext {
+	bfCtx := c.bifrostContext(ctx, auth)
 	if len(rr.Params.ExtraParams) > 0 {
 		bfCtx.SetValue(schemas.BifrostContextKeyPassthroughExtraParams, true)
 	}
-	return bfCtx, nil
+	return bfCtx
 }
 
 func (c *BifrostClient) responsesCompletion(ctx context.Context, chatReq *schemas.BifrostChatRequest, priorAttempts int) (*ChatResponse, error) {
 	rr := c.buildResponsesRequest(chatReq)
 
-	resp, attempts, err := callWithRetries(ctx, c, "responses", nil,
-		func() (*schemas.BifrostResponsesResponse, *schemas.BifrostError) {
+	resp, attempts, err := callWithRetries(ctx, c, "responses", nil, c.baseTarget(),
+		func(ctx context.Context, auth attemptAuth) (*schemas.BifrostResponsesResponse, *schemas.BifrostError) {
 			reqCtx, cancel := context.WithCancel(ctx)
 			defer cancel()
-			bfCtx, authErr := c.responsesBifrostContext(reqCtx, rr)
-			if authErr != nil {
-				return nil, authErr
-			}
+			bfCtx := c.responsesBifrostContext(reqCtx, auth, rr)
 			resp, bfErr := c.bf.ResponsesRequest(bfCtx, rr)
 			if bfErr == nil && resp != nil && resp.Error != nil {
-				return nil, inBandResponsesError(c.cfg.Provider, resp.Error)
+				inBand := inBandResponsesError(c.cfg.Provider, resp.Error)
+				auth.span.End(http.StatusOK, failureCause(inBand))
+				return nil, inBand
 			}
 			return resp, bfErr
 		})
@@ -425,14 +421,10 @@ func (c *BifrostClient) responsesCompletionStream(ctx context.Context, chatReq *
 
 	var reqCtx context.Context
 	var cancel context.CancelFunc
-	stream, attempts, err := callWithRetries(ctx, c, "responsesStream", nil,
-		func() (chan *schemas.BifrostStreamChunk, *schemas.BifrostError) {
+	stream, attempts, err := callWithRetries(ctx, c, "responsesStream", nil, c.baseTarget(),
+		func(ctx context.Context, auth attemptAuth) (chan *schemas.BifrostStreamChunk, *schemas.BifrostError) {
 			attemptCtx, attemptCancel := context.WithCancel(ctx)
-			bfCtx, authErr := c.responsesBifrostContext(attemptCtx, rr)
-			if authErr != nil {
-				attemptCancel()
-				return nil, authErr
-			}
+			bfCtx := c.responsesBifrostContext(attemptCtx, auth, rr)
 			s, bfErr := c.bf.ResponsesStreamRequest(bfCtx, rr)
 			if bfErr != nil {
 				attemptCancel()

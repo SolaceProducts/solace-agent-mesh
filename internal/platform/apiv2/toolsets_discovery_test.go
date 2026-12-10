@@ -54,7 +54,7 @@ func TestToolsets_CapabilitiesAreAlwaysAnObject(t *testing.T) {
 	declaring := api.create("declaring_tools")
 	expectStatus(t, api.upload(http.MethodPut, "/toolsets/"+declaring.ID+"/bundle", "declaring_tools.zip", zipOf(t, map[string]string{"tool.py": "print(1)"})), http.StatusOK)
 	params, caps := `{}`, `{"profileProvider":true,"foo":"bar"}`
-	api.deps.ToolsetSvc.HandleToolInit(t.Context(), "declaring_tools__do", "desc", entplatform.ToolInitMeta{Params: &params, Capabilities: &caps})
+	announceCurrentTool(t, api.deps.DB, api.deps.ToolsetSvc, "declaring_tools__do", "desc", entplatform.ToolInitMeta{Params: &params, Capabilities: &caps})
 
 	listed := map[string]string{}
 	for _, item := range decodeList[map[string]json.RawMessage](t, api.call(http.MethodGet, "/toolsets?pageSize=100", nil)).Data {

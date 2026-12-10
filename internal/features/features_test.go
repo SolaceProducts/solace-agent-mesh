@@ -215,6 +215,8 @@ var exportedKeyConsts = map[string]string{
 	"KeyDecisionMediaInput":                   KeyDecisionMediaInput,
 	"KeyNotifyService":                        KeyNotifyService,
 	"KeyEvidenceStore":                        KeyEvidenceStore,
+	"KeyEvidenceJudge":                        KeyEvidenceJudge,
+	"KeyEvidenceProposals":                    KeyEvidenceProposals,
 	"KeyEvidenceCoderProposals":               KeyEvidenceCoderProposals,
 	"KeyActivityMonitor":                      KeyActivityMonitor,
 	"KeyEventCatalog":                         KeyEventCatalog,
@@ -226,11 +228,15 @@ var exportedKeyConsts = map[string]string{
 	"KeyEvalDecisionEvaluator":                KeyEvalDecisionEvaluator,
 	"KeyLegacyPythonModelBootstrap":           KeyLegacyPythonModelBootstrap,
 	"KeyToolSearch":                           KeyToolSearch,
+	"KeyAgentMemory":                          KeyAgentMemory,
+	"KeyToolResultClearOnColdCache":           KeyToolResultClearOnColdCache,
 	"KeyIsolatedToolExecution":                KeyIsolatedToolExecution,
 	"KeyToolChatModel":                        KeyToolChatModel,
 	"KeyQuietScheduledRuns":                   KeyQuietScheduledRuns,
 	"KeyScheduledTaskRunAs":                   KeyScheduledTaskRunAs,
 	"KeySystemUserToolAuth":                   KeySystemUserToolAuth,
+	"KeyVolumes":                              KeyVolumes,
+	"KeyLiveAgents":                           KeyLiveAgents,
 }
 
 func TestExportedKeysResolveInRegistry(t *testing.T) {

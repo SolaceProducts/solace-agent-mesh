@@ -36,10 +36,14 @@ func (s hilSender) mayAnswer(ownerUserID string) bool {
 }
 
 func (s hilSender) mayAnswerRequest(p pendingHILRequest) bool {
-	if p.approverSet {
+	return s.mayAnswerCall(p.ownerUserID, p.approverSet)
+}
+
+func (s hilSender) mayAnswerCall(ownerUserID string, approversOnly bool) bool {
+	if approversOnly {
 		return s.notifyService
 	}
-	return s.mayAnswer(p.ownerUserID)
+	return s.mayAnswer(ownerUserID)
 }
 
 func warnControlResponseRefused(logger *slog.Logger, kind a2a.SignalType, sender hilSender) {

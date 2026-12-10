@@ -83,8 +83,9 @@ func (w *Worker) skillContextFor(skillName string) (skillruntime.SkillContext, *
 	entry := w.skillRegistry.GetSkill(skillName)
 	if entry == nil {
 		return skillruntime.SkillContext{}, &remotetool.InvokeError{
-			Code:    remotetool.ErrInvalidRequest,
-			Message: fmt.Sprintf("skill %q not found", skillName),
+			Code:          remotetool.ErrInvalidRequest,
+			Message:       fmt.Sprintf("skill %q not found", skillName),
+			NotLoadedHere: true,
 		}
 	}
 	return skillruntime.SkillContext{

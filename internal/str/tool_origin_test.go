@@ -237,6 +237,11 @@ func TestFinishResult_NoToolLogsOutputOrFilenames(t *testing.T) {
 			if err := os.MkdirAll(outputDir, 0o755); err != nil {
 				t.Fatalf("create output dir: %v", err)
 			}
+			workDir, err := os.Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = workDir.Close() }()
 			if err := os.WriteFile(filepath.Join(outputDir, oddName), []byte("x"), 0o600); err != nil {
 				t.Fatalf("write output artifact: %v", err)
 			}
@@ -254,7 +259,8 @@ func TestFinishResult_NoToolLogsOutputOrFilenames(t *testing.T) {
 				entry:       entry,
 				artifactSvc: &artifact.ScopedService{Inner: failingSaveService{}, Scope: "namespace", Namespace: "app"},
 				log:         log,
-			}, resultFile, outputDir, 1)
+				workDir:     workDir,
+			}, 1)
 
 			out := buf.String()
 			if out == "" {

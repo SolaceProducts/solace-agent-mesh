@@ -1,0 +1,165 @@
+test_case_id: "spend_tool_deep_research_001"
+description: "TestAgent calls deep_research; its phase calls run on the agent's model, except the report, which runs on a model configuration the agent has not loaded. Every call is booked to the tool."
+tags: ["spend", "deep_research"]
+skip_intermediate_events: true
+expected_completion_timeout_seconds: 30
+
+gateway_input:
+  target_agent_name: "TestAgent"
+  user_identity: "spend_user@example.com"
+  tool_configs:
+    deep_research:
+      google_search_api_key: "fake-api-key"
+      google_cse_id: "fake-cse-id"
+      api_base: "{{mock_search_url}}"
+      fetch_base_url: "{{mock_search_url}}/fetch"
+      allow_loopback: true
+      models:
+        report_generation: "research-report-model"
+  a2a_parts:
+    - type: "text"
+      text: "Do deep research on quantum computing applications."
+  external_context:
+    a2a_session_id: "fixed_session_spend_tool_deep_research_001"
+
+primed_search_responses:
+  - response: |
+      {
+        "items": [
+          {
+            "title": "Quantum Computing Applications in Drug Discovery",
+            "link": "https://example.com/quantum-drugs",
+            "snippet": "Quantum computers can simulate molecular interactions to accelerate drug discovery."
+          },
+          {
+            "title": "Quantum Computing in Finance",
+            "link": "https://example.com/quantum-finance",
+            "snippet": "Financial institutions use quantum computing for portfolio optimization and risk analysis."
+          }
+        ]
+      }
+    status_code: 200
+  - response: |
+      {
+        "items": [
+          {
+            "title": "Quantum Machine Learning Overview",
+            "link": "https://example.com/quantum-ml",
+            "snippet": "Quantum machine learning combines quantum computing with ML algorithms for faster pattern recognition."
+          }
+        ]
+      }
+    status_code: 200
+
+primed_page_responses:
+  - url: "https://example.com/quantum-drugs"
+    response: "<html><body><h1>Quantum Computing in Drug Discovery</h1><p>Quantum computers leverage superposition and entanglement to simulate complex molecular structures. This enables researchers to test thousands of molecular combinations in minutes rather than years.</p></body></html>"
+    status_code: 200
+
+llm_interactions:
+  - static_response:
+      choices:
+        - message:
+            role: "assistant"
+            tool_calls:
+              - id: "tc_deep_research"
+                type: "function"
+                function:
+                  name: "deep_research"
+                  arguments: '{"research_question": "quantum computing applications", "research_type": "quick", "max_iterations": 1}'
+          finish_reason: "tool_calls"
+      usage: {prompt_tokens: 100, completion_tokens: 11, total_tokens: 111}
+
+  - static_response:
+      choices:
+        - message:
+            role: "assistant"
+            content: '{"queries": ["quantum computing applications overview", "quantum computing use cases industry"]}'
+          finish_reason: "stop"
+      usage: {prompt_tokens: 200, completion_tokens: 22, total_tokens: 222}
+
+  - static_response:
+      choices:
+        - message:
+            role: "assistant"
+            content: "Quantum Computing Applications Across Industries"
+          finish_reason: "stop"
+      usage: {prompt_tokens: 300, completion_tokens: 33, total_tokens: 333}
+
+  - static_response:
+      choices:
+        - message:
+            role: "assistant"
+            content: '{"steps": ["Survey foundational concepts", "Examine drug discovery use cases", "Examine finance use cases", "Synthesize report"]}'
+          finish_reason: "stop"
+      usage: {prompt_tokens: 400, completion_tokens: 44, total_tokens: 444}
+
+  - static_response:
+      choices:
+        - message:
+            role: "assistant"
+            content: '{"selected_sources": [1], "reasoning": "Drug discovery source is most authoritative."}'
+          finish_reason: "stop"
+      usage: {prompt_tokens: 500, completion_tokens: 55, total_tokens: 555}
+
+  - static_response:
+      choices:
+        - message:
+            role: "assistant"
+            content: '{"quality_score": 0.8, "gaps": [], "should_continue": false, "suggested_queries": [], "reasoning": "Good coverage of major application areas."}'
+          finish_reason: "stop"
+      usage: {prompt_tokens: 600, completion_tokens: 66, total_tokens: 666}
+
+  - static_response:
+      choices:
+        - message:
+            role: "assistant"
+            content: |
+              ## Executive Summary
+
+              Quantum computing is transforming multiple industries.[[cite:research0]][[cite:research1]]
+
+              ## Introduction
+
+              Quantum computing leverages quantum mechanical phenomena to process information.
+
+              ## Main Analysis
+
+              ### Drug Discovery
+              Quantum computers simulate molecular interactions.[[cite:research0]]
+
+              ### Finance
+              Financial institutions use quantum computing for optimization.[[cite:research1]]
+
+              ### Machine Learning
+              Quantum ML combines quantum computing with classical algorithms.[[cite:research2]]
+
+              ## Conclusion
+
+              Quantum computing applications span healthcare, finance, and AI.
+          finish_reason: "stop"
+      usage: {prompt_tokens: 700, completion_tokens: 77, total_tokens: 777}
+
+  - static_response:
+      choices:
+        - message:
+            role: "assistant"
+            content: "I've completed the deep research on quantum computing applications. The report has been saved as an artifact."
+          finish_reason: "stop"
+      usage: {prompt_tokens: 800, completion_tokens: 88, total_tokens: 888}
+
+expected_gateway_output:
+  - type: "final_response"
+    kind: task
+    id: '*'
+    contextId: "fixed_session_spend_tool_deep_research_001"
+    status:
+      state: completed
+      message:
+        kind: message
+        messageId: '*'
+        role: agent
+        parts:
+          - type: "text"
+            text_contains:
+              - "deep research"

@@ -50,7 +50,7 @@ func (e *elasticsearchBackend) Connect(ctx context.Context) error {
 		cfg.Password = configString(e.config, "password", "")
 	}
 
-	cfg.Transport = outboundHTTPTransport(configBool(e.config, "insecure_skip_verify", false))
+	cfg.Transport = tracedTransport(configBool(e.config, "insecure_skip_verify", false))
 	cfg.RetryOnError = retryableTransportError
 
 	client, err := elasticsearch.NewClient(cfg)

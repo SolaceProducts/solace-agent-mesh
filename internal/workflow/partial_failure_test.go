@@ -31,6 +31,7 @@ func nonFailFastExecutorWithFailedNode(t *testing.T) *DAGExecutor {
 }
 
 func TestPartialFailureMessage_NamesTheFailedNode(t *testing.T) {
+	t.Parallel()
 	e := nonFailFastExecutorWithFailedNode(t)
 
 	report := e.partialFailureReport()
@@ -47,6 +48,7 @@ func TestPartialFailureMessage_NamesTheFailedNode(t *testing.T) {
 }
 
 func TestPartialFailureMetadata_ListsFailedAndSkippedNodes(t *testing.T) {
+	t.Parallel()
 	e := nonFailFastExecutorWithFailedNode(t)
 
 	report := e.partialFailureReport()
@@ -66,6 +68,7 @@ func TestPartialFailureMetadata_ListsFailedAndSkippedNodes(t *testing.T) {
 }
 
 func TestPartialFailure_CleanRunReportsNothing(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{{ID: "a", Type: "agent", AgentName: "agentA"}}
 	cfg := &WorkflowConfig{Nodes: nodes, FailFast: false}
 	dag, _ := BuildDependencyGraph(nodes)
@@ -78,6 +81,7 @@ func TestPartialFailure_CleanRunReportsNothing(t *testing.T) {
 }
 
 func TestPartialFailure_RetryThatSucceedsIsNotReported(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{{ID: "a", Type: "agent", AgentName: "agentA"}}
 	cfg := &WorkflowConfig{
 		Nodes:    nodes,
@@ -104,6 +108,7 @@ func TestPartialFailure_RetryThatSucceedsIsNotReported(t *testing.T) {
 }
 
 func TestPartialFailureMetadata_ExcludesControlFlowSkips(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "gate", Type: "agent", AgentName: "agentGate"},
 		{ID: "pruned", Type: "agent", AgentName: "agentPruned", DependsOn: []string{"gate"}},
@@ -134,6 +139,7 @@ func TestPartialFailureMetadata_ExcludesControlFlowSkips(t *testing.T) {
 }
 
 func TestPartialFailureMetadata_WalkDoesNotEscapeThroughNodesThatRan(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "fails", Type: "agent", AgentName: "agentF"},
 		{ID: "healthy", Type: "agent", AgentName: "agentH"},
@@ -166,6 +172,7 @@ func TestPartialFailureMetadata_WalkDoesNotEscapeThroughNodesThatRan(t *testing.
 }
 
 func TestPartialFailureMetadata_SeedNotSkippedStillReportsItsCascade(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "a", Type: "agent", AgentName: "agentA"},
 		{ID: "b", Type: "agent", AgentName: "agentB", DependsOn: []string{"a"}},
@@ -188,6 +195,7 @@ func TestPartialFailureMetadata_SeedNotSkippedStillReportsItsCascade(t *testing.
 }
 
 func TestPartialFailure_BackfillsFromErrorStateOnOldSnapshot(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "a", Type: "agent", AgentName: "agentA"},
 		{ID: "b", Type: "agent", AgentName: "agentB", DependsOn: []string{"a"}},
@@ -213,6 +221,7 @@ func TestPartialFailure_BackfillsFromErrorStateOnOldSnapshot(t *testing.T) {
 }
 
 func TestPartialFailure_OldSnapshotFailureSurvivesALaterFailure(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "a", Type: "agent", AgentName: "agentA"},
 		{ID: "b", Type: "agent", AgentName: "agentB"},
@@ -239,6 +248,7 @@ func TestPartialFailure_OldSnapshotFailureSurvivesALaterFailure(t *testing.T) {
 }
 
 func TestPartialFailure_ReportsEveryFailedNode(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "a", Type: "agent", AgentName: "agentA"},
 		{ID: "b", Type: "agent", AgentName: "agentB"},
@@ -278,6 +288,7 @@ func TestPartialFailure_ReportsEveryFailedNode(t *testing.T) {
 }
 
 func TestPartialFailure_ErrorStateMissingFromFailedNodesIsReported(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "a", Type: "agent", AgentName: "agentA"},
 		{ID: "b", Type: "agent", AgentName: "agentB"},

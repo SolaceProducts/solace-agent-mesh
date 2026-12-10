@@ -243,6 +243,27 @@ properties:
       type: string
       minLength: 1
 
+  # --- Volumes ---
+  volumes:
+    type: array
+    description: >
+      Volume slots that type: tool nodes bind with volume_bindings. Only
+      provision: static is accepted. Each call checks that the volume exists,
+      has not expired and belongs to the verified user the run acts for.
+      Declare it in the workflow definition next to nodes; a volumes key at
+      the app_config level is refused.
+    items:
+      type: object
+      required: [name, provision, volume_id]
+      properties:
+        name: { type: string }
+        description: { type: string }
+        provision:
+          type: string
+          enum: [static]
+        volume_id: { type: string }
+        allow_exec: { type: boolean, default: false }
+
   # --- Nodes (required) ---
   nodes:
     type: array
@@ -349,6 +370,18 @@ properties:
             a custom name), so name those with connector: plus tool: on the
             node instead. Arguments come from the node's input: mapping; the
             tool result becomes the node output.
+        volume_bindings:
+          type: object
+          description: >
+            For type: tool. Maps a volume param the tool declares in its
+            volume_params to a slot in the workflow's volumes list. The tool's
+            declared mode applies: readonly mounts read-only and readwrite lets
+            the call write. On the directory store a readwrite call holds the
+            volume's write lock (a concurrent call fails with VOLUME_LOCKED); on
+            the object store concurrent calls are not locked, their saves merge
+            and a save that changes files another call changed since it started
+            fails with a conflict.
+          additionalProperties: { type: string }
 
         # --- Decision node fields ---
         # One call to the workflow's decision provider answers every question

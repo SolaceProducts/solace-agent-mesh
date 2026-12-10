@@ -159,11 +159,17 @@ func (a *Adapter) DeprovisionAdapterQueues(context.Context) error {
 	if brk == nil {
 		return nil
 	}
-	name := a2a.GoogleChatIngressQueueName(a.core.Namespace(), a.gatewayID)
-	if err := brk.DeprovisionQueue(name); err != nil {
-		return fmt.Errorf("deprovision google chat ingress queue %q: %w", name, err)
+	namespace := a.core.Namespace()
+	var errs []error
+	for _, name := range []string{
+		a2a.GoogleChatIngressQueueName(namespace, a.gatewayID),
+		a2a.GoogleChatIngressQueueNameV2(namespace, a.gatewayID),
+	} {
+		if err := brk.DeprovisionQueue(name); err != nil {
+			errs = append(errs, fmt.Errorf("deprovision google chat ingress queue %q: %w", name, err))
+		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (a *Adapter) RelayedSurface() string { return httputil.SurfaceGoogleChat }
@@ -354,12 +360,18 @@ func (a *Adapter) failInit(err error) error {
 	if a.cancel != nil {
 		a.cancel()
 	}
+	if a.spool != nil {
+		a.spool.release()
+	}
 	return err
 }
 
 func (a *Adapter) Start(context.Context) error {
 	a.health.Reset()
 	a.ingressWG.Go(func() { a.runIngress(a.ctx) })
+	if a.spool != nil {
+		a.ingressWG.Go(func() { a.spool.runMoves(a.ctx) })
+	}
 	if a.items != nil {
 		a.bgWG.Go(func() { a.runIdleTaskSweep(a.ctx) })
 	}
@@ -393,6 +405,9 @@ func (a *Adapter) Stop(ctx context.Context) error {
 	case <-waited:
 	case <-ctx.Done():
 		a.logger.Warn("google chat adapter stop timed out waiting for workers")
+	}
+	if a.spool != nil {
+		a.spool.release()
 	}
 	a.awaitLingeringReplies(ctx)
 

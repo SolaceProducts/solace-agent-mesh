@@ -48,7 +48,11 @@ func (s *ScheduledTaskService) handleAnswer(ctx context.Context, a2aTaskID strin
 }
 
 func (s *ScheduledTaskService) handleInteractiveState(ctx context.Context, a2aTaskID string, event *a2a.TaskStatusUpdateEvent) {
+	s.observeStatus(ctx, a2aTaskID, event)
 	if event.Status.State != a2a.TaskStateInputNeeded && event.Status.State != a2a.TaskStateAuthRequired {
+		return
+	}
+	if s.withheldInterrupts(ctx, a2aTaskID, event) {
 		return
 	}
 	message := sanitizeError(interactiveStateErrorMessage)

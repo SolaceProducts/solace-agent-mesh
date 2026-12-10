@@ -13,6 +13,7 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -77,7 +78,35 @@ func serveUncached(w http.ResponseWriter, r *http.Request, fsys fs.FS, name stri
 	http.ServeContent(w, r, name, time.Time{}, content)
 }
 
+const (
+	assetRetryParam = "try"
+
+	maxAssetRetries = 12
+)
+
+func redirectToAnotherPod(w http.ResponseWriter, r *http.Request) bool {
+	query := r.URL.Query()
+	tries, _ := strconv.Atoi(query.Get(assetRetryParam))
+	if tries < 0 || tries >= maxAssetRetries {
+		return false
+	}
+	query.Set(assetRetryParam, strconv.Itoa(tries+1))
+	w.Header().Set(cacheControlHeader, uncachedCacheControl)
+	w.Header().Set("Location", "?"+query.Encode())
+	w.Header().Set("Connection", "close")
+	w.WriteHeader(http.StatusTemporaryRedirect)
+	return true
+}
+
 func SPAHandler(fsys fs.FS) http.Handler {
+	return spaHandler(fsys, true)
+}
+
+func SinglePodSPAHandler(fsys fs.FS) http.Handler {
+	return spaHandler(fsys, false)
+}
+
+func spaHandler(fsys fs.FS, retryOnAnotherPod bool) http.Handler {
 	assets := http.FileServer(http.FS(fsys))
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -104,6 +133,9 @@ func SPAHandler(fsys fs.FS) http.Handler {
 		}
 
 		if isBuildArtifact(urlPath) {
+			if retryOnAnotherPod && isImmutableAsset(urlPath) && redirectToAnotherPod(w, r) {
+				return
+			}
 			w.Header().Set(cacheControlHeader, uncachedCacheControl)
 			http.NotFound(w, r)
 			return

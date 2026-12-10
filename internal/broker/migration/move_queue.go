@@ -18,9 +18,10 @@ import (
 const defaultIdle = 2 * time.Second
 
 type MovedQueue struct {
-	Queue  string
-	Topics []string
-	Idle   time.Duration
+	Queue              string
+	Topics             []string
+	Idle               time.Duration
+	RequireUnsubscribe bool
 }
 
 type Handler func(ctx context.Context, msg *broker.Message)
@@ -35,6 +36,11 @@ func MoveQueue(ctx context.Context, b broker.Broker, m MovedQueue, handle Handle
 	unsubscribed, err := removeSubscriptions(q, m.Queue, m.Topics)
 	if err != nil {
 		return true, err
+	}
+	if m.RequireUnsubscribe && !unsubscribed {
+		q.Close()
+		logger.Error(msgUnsubscribeRefused, "action", "move")
+		return false, nil
 	}
 	drained, err := Drain(ctx, q, m.Idle, handle)
 	q.Close()

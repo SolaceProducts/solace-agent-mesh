@@ -6,9 +6,10 @@
 import { useMemo } from "react";
 import { Activity, BookOpenText, Bot, CalendarDays, CircleUserRound, FlaskConical, FolderOpen, LayoutGrid, LogOut, Settings, Sparkles, Telescope } from "lucide-react";
 
-import { type NavItemConfig } from "@/types/nav";
+import { type NavItemConfig, type NavItemContribution } from "@/types/nav";
 
 import { EVAL_ROUTES } from "@/features/evaluations/constants";
+import { BUILDER_NAV_ITEM_ID } from "@/features/navigation/constants";
 import { OBSERVABILITY_ROUTES } from "@/features/observability/routes";
 import { BUDGETS_ROUTE } from "@/features/systemSettings/routes";
 
@@ -16,6 +17,8 @@ interface UseNavigationItemsProps {
     persistenceEnabled: boolean;
     builderEnabled: boolean;
     artifactsPageEnabled: boolean;
+    memoriesPageEnabled?: boolean;
+    volumesPageEnabled?: boolean;
     schedulerEnabled: boolean;
     isAuthenticated: boolean;
     logoutEnabled: boolean;
@@ -33,6 +36,17 @@ interface UseNavigationItemsProps {
     canSeeBudgets: boolean;
     canSeeFeedback: boolean;
     canSeeUsage: boolean;
+    navItemContributions?: readonly NavItemContribution[];
+}
+
+const noContributions: readonly NavItemContribution[] = [];
+
+function withContributions(items: NavItemConfig[], contributions: readonly NavItemContribution[]): NavItemConfig[] {
+    if (contributions.length === 0) return items;
+    return items.map(item => {
+        const added = contributions.filter(contribution => contribution.parentId === item.id).map(contribution => contribution.item);
+        return added.length === 0 ? item : { ...item, children: [...(item.children ?? []), ...added] };
+    });
 }
 
 const activitiesNavItem: NavItemConfig = {
@@ -97,6 +111,8 @@ export function useNavigationItems({
     persistenceEnabled,
     builderEnabled,
     artifactsPageEnabled,
+    memoriesPageEnabled = false,
+    volumesPageEnabled = false,
     schedulerEnabled,
     isAuthenticated,
     logoutEnabled,
@@ -114,6 +130,7 @@ export function useNavigationItems({
     canSeeBudgets,
     canSeeFeedback,
     canSeeUsage,
+    navItemContributions = noContributions,
 }: UseNavigationItemsProps): { items: NavItemConfig[] } {
     const items: NavItemConfig[] = useMemo(() => {
         const assetsChildren: NavItemConfig[] = [
@@ -134,11 +151,31 @@ export function useNavigationItems({
             });
         }
 
+        if (memoriesPageEnabled) {
+            assetsChildren.push({
+                id: "memories",
+                label: "Memories",
+                route: "/memories",
+                routeMatch: "/memories",
+                tooltip: "Experimental Feature",
+            });
+        }
+
+        if (volumesPageEnabled) {
+            assetsChildren.push({
+                id: "volumes",
+                label: "Volumes",
+                route: "/volumes",
+                routeMatch: "/volumes",
+                tooltip: "Experimental Feature",
+            });
+        }
+
         const systemManagementChildren: NavItemConfig[] = [];
 
         if (builderEnabled) {
             systemManagementChildren.push({
-                id: "build",
+                id: BUILDER_NAV_ITEM_ID,
                 label: "Quick Build",
                 badge: <Sparkles className="ml-1.5 h-3.5 w-3.5 text-current" />,
                 route: "/builder",
@@ -304,6 +341,8 @@ export function useNavigationItems({
         persistenceEnabled,
         builderEnabled,
         artifactsPageEnabled,
+        memoriesPageEnabled,
+        volumesPageEnabled,
         schedulerEnabled,
         isAuthenticated,
         logoutEnabled,
@@ -323,5 +362,5 @@ export function useNavigationItems({
         canSeeUsage,
     ]);
 
-    return { items };
+    return { items: useMemo(() => withContributions(items, navItemContributions), [items, navItemContributions]) };
 }

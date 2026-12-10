@@ -4,7 +4,11 @@ top-level `name:`; use kebab-case for portability. Don't write `alias`
 under `spec:` — apply overwrites it with `name`. `authConfig` is a
 free-form map whose required keys depend on `provider`; secret-shaped
 keys (`apiKey`, `token`, `password`) are redacted in plan output and
-rewritten as `${VAR}` placeholders by `sam config pull`.
+rewritten as `${VAR}` placeholders by `sam config pull`. Write each
+credential as a `${VAR}` reference, such as
+`api_key: ${OPENAI_API_KEY}`, which `sam config` fills in from your
+environment before it sends the model. Declare the key on the model:
+`*_file` keys work only in a runtime `model:` block.
 
 `modelType` is `chat` (the default, and every agent's model) or `decision`
 *(Early Access)*. A decision model is a structured model that workflow
@@ -35,7 +39,10 @@ either, so define a new model to move to another provider.
 An agent cannot use a decision model. A model that a workflow's
 `decision.model_alias` names cannot be renamed while any workflow references
 it, whether in its saved version or in the version still deployed; deleting
-it from the platform undeploys the deployed workflows that name it.
+it from the platform undeploys the deployed workflows that name it. A chat
+model cannot be renamed either while a toolset, skill or agent override names
+it in a tool's `_model_alias`; deleting it undeploys the deployed agents whose
+tools use it.
 
 A chat model's `modelName` may start with a model prefix that selects the API
 it is called with, such as `anthropic/claude-sonnet-4-6`; the prefix is any
@@ -89,8 +96,10 @@ reported as failed with the workflow names. A later apply skips a workflow
 whose file is unchanged, so redeploy it on another model before applying
 again. The apply fails
 before any change when an agent's `modelProvider`, a workflow's
-`decision.model_alias` or an evaluator's `model` in the manifest still names
-a model it would delete; `sam config plan` shows this as a warning.
+`decision.model_alias`, an evaluator's `model`, or a tool's `_model_alias` in
+a toolset's `spec.config` or an agent's `toolsetConfigs` / `skillConfigs` in
+the manifest still names a model it would delete; `sam config plan` shows
+this as a warning.
 
 **Pricing.** `spec.pricing` sets what the model's tokens cost, in US dollars
 per 1,000,000 tokens, for the spend and budgets Agent Mesh records. Write each
@@ -158,8 +167,7 @@ spec:
   `*.services.ai.azure.com` address for it.
 - `api_key`, `client_secret`, `token_url` and OAuth settings are rejected
   for this type, and so are `client_id`/`tenant_id`/`api_key` in
-  `modelParams`, the `_file` form of any of these, and
-  `modelParams.azure_chat_route: deployment`.
+  `modelParams`, and `modelParams.azure_chat_route: deployment`.
 - Changing `authConfig.type` to or from `azure_workload_identity` replaces
   the stored `authConfig`; nothing from the previous type carries over.
 

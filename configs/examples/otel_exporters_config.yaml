@@ -1,6 +1,6 @@
 # Example OTEL Exporters Configuration
 #
-# This file demonstrates how to configure OTLP exporters for metrics and logs
+# This file demonstrates how to configure OTLP exporters for metrics, logs and traces
 # in Solace Agent Mesh Enterprise.
 #
 # Add this configuration to your connector YAML
@@ -44,7 +44,9 @@ management_server:
         log_level: ERROR  # Only export ERROR and CRITICAL logs
         compression: gzip
 
-      # Example 4: Custom OTLP endpoint with TLS
+      # Example 4: Custom OTLP endpoint with TLS, trusting a private CA. The https://
+      # scheme turns TLS on; certificate_file names the PEM CA bundle that verifies the
+      # server, and without it the system truststore is used.
       - type: otlp
         endpoint: https://custom-collector.company.com:4318
         protocol: http
@@ -54,7 +56,6 @@ management_server:
         logs: true
         log_level: INFO  # Export INFO, WARNING, ERROR, CRITICAL
         compression: gzip
-        insecure: false  # Verify TLS certificate
         certificate_file: /path/to/custom-ca.pem  # Optional custom CA
 
       # Example 5: Development setup (local collector, all logs)
@@ -66,9 +67,83 @@ management_server:
         log_level: DEBUG  # Export all logs including DEBUG
         timeout: 5
 
+      # Example 6: LangSmith (traces only). Spans carry langsmith.* attributes, so
+      # each request shows up as one nested trace and a conversation thread.
+      # langsmith_attributes defaults to auto, which adds them only when a traces
+      # exporter's endpoint host is smith.langchain.com or one of its subdomains.
+      # Workspaces that use agent-based routing need Langsmith-Agent-Id and
+      # Langsmith-Agent-Environment headers instead of Langsmith-Project; LangSmith
+      # rejects requests that send both (HTTP 400).
+      # Spans are exported only when SAM_FEATURE_OTEL_TRACING=true is set on the
+      # process; with the flag off an exporter that sets traces: true only logs a
+      # warning at startup. Traces work over both http and grpc, and every exporter
+      # that sets traces: true receives every span.
+      - type: otlp
+        endpoint: https://api.smith.langchain.com/otel
+        protocol: http
+        headers:
+          x-api-key: ${LANGSMITH_API_KEY}
+          Langsmith-Project: ${LANGSMITH_PROJECT}
+        traces: true
+        metrics: false
+        logs: false
+        capture_content: true  # Send prompts, tool arguments and results. Off by default.
+        sample_ratio: 1  # Share of traces to export, 0 to 1 (default 1)
+        propagate_trace_context: true  # Send a traceparent header on outgoing HTTP calls (default true)
+        langsmith_attributes: auto  # auto (default), true or false
+        inbound_trace_context: link  # link (default) or parent
+        broker_trace_context: false  # Set true to make agent spans children of the event broker's spans (default false)
+
 # Notes:
-# - Each exporter can send metrics, logs, or both
-# - Multiple exporters can be configured to send to different backends
+# - Each exporter can send metrics, logs, traces, or any combination
+# - traces: true sends spans; capture_content: true adds prompts, completions, tool
+#   arguments and results, error messages, artifact filenames and, with the default
+#   user_id_mode, the caller's user ID to them (content_max_bytes caps each value,
+#   default 32768)
+# - user_id_mode sets how spans carry the caller's user ID: raw (default; sent only
+#   with capture_content: true), hashed (an HMAC sent whether or not capture_content
+#   is on; needs user_id_salt of at least 16 bytes, e.g. ${TRACE_USER_ID_SALT}), or omit
+# - With SAM_FEATURE_OTEL_TRACING=true, an invalid setting on an entry that sets
+#   traces stops startup
+# - Multiple exporters can be configured to send metrics and logs to different backends
+# - Every exporter that sets traces: true receives every span. The trace settings
+#   capture_content, content_max_bytes, user_id_mode, user_id_salt, sample_ratio,
+#   propagate_trace_context, langsmith_attributes, inbound_trace_context, and
+#   broker_trace_context must be the same on all of them, or startup fails. Entries that
+#   repeat the same protocol, endpoint and headers (for example in the root and an app
+#   config) count as one destination
+# - sample_ratio (0 to 1, default 1) is the share of traces exported. The decision comes
+#   from the trace ID, so every process in the mesh must use the same ratio or traces
+#   are exported in part. A span whose parent was not sampled is not exported
+# - propagate_trace_context (default true) sends a W3C traceparent header on outgoing HTTP calls
+#   that have a trace. Set false to send none; the client spans are still recorded
+# - langsmith_attributes (auto, true or false; default auto) adds the langsmith.span.kind
+#   and langsmith.metadata.* span attributes. auto turns them on when any exporter that
+#   sets traces: true has a smith.langchain.com endpoint. Set true when LangSmith receives
+#   the traces through a Collector or runs self-hosted; set false to send only the
+#   vendor-neutral gen_ai.* and sam.* attributes
+# - inbound_trace_context (link or parent; default link) decides what the Entrypoint
+#   Executor does with a caller's W3C traceparent (HTTP header, MCP _meta, or Event Mesh
+#   user property). An Event Mesh Entrypoint also reads the message's creation trace
+#   context. link starts a new trace that links to the caller's span. parent
+#   makes the request span a child of the caller's span, so the spans take the caller's
+#   trace ID and sampled flag (the task's traceID stays SAM's own, in sam.trace_id).
+#   Keep link for LangSmith unless the caller's spans reach the same project
+# - broker_trace_context (true or false; default false) applies when the event broker has
+#   distributed tracing turned on. With false, an agent's or Workflow's span is a child
+#   of the publisher's publish span. With true, it is a child of the event broker's
+#   delivery span, so the trace reads as one chain: publish, event broker receive, event
+#   broker send, invoke_agent. The delivery span is used only when it continues the trace
+#   in the message's traceparent. Set true only when the event broker's spans reach the same
+#   backend as Agent Mesh's spans; otherwise the span loses its parent. The setting has
+#   no effect with the development broker
+# - traces: true takes effect only with SAM_FEATURE_OTEL_TRACING=true
+# - TLS: with protocol: http the endpoint scheme decides (https:// uses TLS, http:// is
+#   plaintext), certificate_file replaces the system truststore with your CA for an
+#   https:// endpoint, and insecure has no effect. With protocol: grpc an https:// endpoint
+#   always uses TLS even when insecure: true; http:// or a bare host:port uses plaintext
+#   only with insecure: true, and otherwise uses TLS. insecure: true and certificate_file
+#   cannot be set together
 # - Headers support environment variable substitution: ${VAR_NAME}
 # - Valid log_levels: DEBUG, INFO, WARNING, ERROR, CRITICAL
 # - Valid compressions: none, gzip, deflate

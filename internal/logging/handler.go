@@ -88,7 +88,7 @@ func maskAttrDeep(a slog.Attr) slog.Attr {
 		}
 		return slog.Attr{Key: a.Key, Value: slog.GroupValue(out...)}
 	}
-	return MaskSecretAttr(nil, a)
+	return MaskCustomerOutputAttr(nil, MaskSecretAttr(nil, a))
 }
 
 func (m *MultiHandler) Enabled(ctx context.Context, level slog.Level) bool {

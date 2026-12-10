@@ -120,3 +120,55 @@ func TestComposer_WarnsWhenDBRowShadowsReservedSub(t *testing.T) {
 		t.Errorf("warning missing systemUserSub=%s field; log:\n%s", EvalSystemUserSub, buf.String())
 	}
 }
+
+const testLiveAgentID = "0190f5ec-6f7a-7b8c-ad0e-8a9b0c1d2e3f"
+
+func liveAgentDBState() *DBState {
+	principal := LiveAgentPrincipal(testLiveAgentID)
+	return &DBState{
+		Roles: []DBRole{
+			{ID: "uuid-live-agent-role", Name: principal, Scopes: []string{"agent:agent-uuid:invoke"}},
+		},
+		UserRoles: []DBUserRole{
+			{UserID: "uuid-live-agent-user", RoleID: "uuid-live-agent-role", SubjectType: "sub", SubjectValue: principal, Issuer: SystemUserIssuer},
+		},
+	}
+}
+
+func TestComposer_LiveAgentPrincipalResolvesOnlyByUserID(t *testing.T) {
+	principal := LiveAgentPrincipal(testLiveAgentID)
+	yaml := YAMLState{
+		Roles: RolesConfig{Roles: map[string]RoleDefinition{
+			"wide": {Scopes: []string{"*:*:*"}},
+		}},
+		Users: UsersConfig{Users: map[string]UserAssignment{principal: {Roles: []string{"wide"}}}},
+	}
+	c := NewComposer(yaml, &staticSource{state: liveAgentDBState()}, newTestLogger())
+	if err := c.Rebuild(context.Background()); err != nil {
+		t.Fatalf("rebuild: %v", err)
+	}
+
+	bySubject, err := c.Lookup(principal, "webhook", nil)
+	if err != nil {
+		t.Fatalf("lookup by subject: %v", err)
+	}
+	if len(bySubject.Roles) != 0 || len(bySubject.Scopes) != 0 {
+		t.Errorf("Live Agent principal by subject = roles %v scopes %v, want none", bySubject.Roles, bySubject.Scopes)
+	}
+
+	byID, err := c.Lookup(principal, "", map[string]any{"sam_user_id": "uuid-live-agent-user"})
+	if err != nil {
+		t.Fatalf("lookup by users.id: %v", err)
+	}
+	if !slices.Equal(byID.Scopes, []string{"agent:agent-uuid:invoke"}) {
+		t.Errorf("Live Agent principal by users.id scopes = %v, want only its own grant (no users-file role)", byID.Scopes)
+	}
+
+	assignments, err := c.ResolveRoleAssignments(principal, "", nil)
+	if err != nil {
+		t.Fatalf("resolve role assignments: %v", err)
+	}
+	if len(assignments) != 0 {
+		t.Errorf("Live Agent principal assignments by subject = %v, want none", assignments)
+	}
+}

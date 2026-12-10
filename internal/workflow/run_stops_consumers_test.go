@@ -13,6 +13,7 @@ import (
 )
 
 func TestRunStopAnalysis_AHostileOrNilInputIsNeverProvenAway(t *testing.T) {
+	t.Parallel()
 	t.Run("a nil analysis can stop a run for every node", func(t *testing.T) {
 		var analysis *RunStopAnalysis
 		if why, harmless := analysis.cannotStopBecause("anything"); harmless {
@@ -69,6 +70,7 @@ nodes:
 }
 
 func TestStaticToolNodeProblems_FatalFollowsTheAnalysis(t *testing.T) {
+	t.Parallel()
 	ts := toolSetWith(t, webRequestResultTool())
 	node := func() *NodeConfig {
 		return &NodeConfig{ID: "fetch", Type: "tool", ToolName: "web_request",
@@ -112,6 +114,7 @@ func TestStaticToolNodeProblems_FatalFollowsTheAnalysis(t *testing.T) {
 }
 
 func TestToolInputProblem_FatalFollowsTheAnalysis(t *testing.T) {
+	t.Parallel()
 	missing := map[string]any{"carrier_code": "ups"}
 	for _, tc := range []struct {
 		name    string
@@ -150,6 +153,7 @@ func TestToolInputProblem_FatalFollowsTheAnalysis(t *testing.T) {
 }
 
 func TestRunStopAnalysis_ADuplicateIdIsNeverProvenAway(t *testing.T) {
+	t.Parallel()
 	body := appConfigFromYAML(t, `
 tools:
   - {tool_type: builtin, tool_name: ok}
@@ -168,6 +172,7 @@ nodes:
 }
 
 func TestStaticProblem_NeverFatalAndDowngraded(t *testing.T) {
+	t.Parallel()
 	for _, tc := range runStopCases {
 		_, raw := parseRunStopBody(t, tc.body)
 		for _, p := range UnknownToolNodeProblems(raw) {

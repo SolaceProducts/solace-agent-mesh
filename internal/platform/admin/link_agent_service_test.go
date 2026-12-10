@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -215,6 +216,7 @@ func TestLinkAgentService_CreateStoresWhatTheAgentLinkRuns(t *testing.T) {
 				Name: "Claims Desk", Description: "Answers claims questions.", EntrypointID: linkFixtureEntrypointID,
 				Enabled: new(false), Owner: strings.Repeat("o", 256), Team: " Claims Operations ",
 				Peers: []string{"policy-desk", "agent_0190f5ec_0000_7000_8000_00000000a002"}, ShareUserProfile: true,
+				AllowedToolScopes: []string{"tool:claims:*", "agent:claims:use"},
 				Wake: &LinkAgentWakeRequest{
 					URL: "https://runtime.example.com/invocations", TokenURL: linkFixtureTokenURL,
 					ClientID: "claims-client", ClientSecret: linkFixtureWakeSecret, Scope: "https://runtime.example.com/.default",
@@ -224,7 +226,8 @@ func TestLinkAgentService_CreateStoresWhatTheAgentLinkRuns(t *testing.T) {
 			wantRuntime: map[string]any{
 				"enabled": false, "display_name": "Claims Desk", "share_user_profile": true,
 				"owner": strings.Repeat("o", 256), "team": "Claims Operations",
-				"peers": []any{"policy-desk", "agent_0190f5ec_0000_7000_8000_00000000a002"},
+				"peers":               []any{"policy-desk", "agent_0190f5ec_0000_7000_8000_00000000a002"},
+				"allowed_tool_scopes": []any{"tool:claims:*", "agent:claims:use"},
 				"wake": map[string]any{
 					"url": "https://runtime.example.com/invocations", "token_url": linkFixtureTokenURL,
 					"client_id": "claims-client", "client_secret": linkFixtureWakeSecret, "scope": "https://runtime.example.com/.default",
@@ -269,6 +272,10 @@ func TestLinkAgentService_CreateRefuses(t *testing.T) {
 	for i := range manyPeers {
 		manyPeers[i] = "peer-" + string(rune('a'+i%26)) + string(rune('a'+i/26))
 	}
+	manyToolScopes := make([]string, 65)
+	for i := range manyToolScopes {
+		manyToolScopes[i] = fmt.Sprintf("tool:claims:verb%d", i)
+	}
 	tests := []struct {
 		name        string
 		req         CreateLinkAgentRequest
@@ -311,6 +318,20 @@ func TestLinkAgentService_CreateRefuses(t *testing.T) {
 				`peer "policy/desk" is not an agent's name on the mesh: letters, digits, '-' and '_', starting with a letter or digit`,
 				`peer "policy-desk" is listed more than once`,
 			}},
+		},
+		{
+			name: "an allowed tool scope that is not a scope and one listed twice",
+			req: CreateLinkAgentRequest{Name: "Claims Desk", EntrypointID: linkFixtureEntrypointID,
+				AllowedToolScopes: []string{"tool:claims", "tool:claims:*", "tool:claims:*"}},
+			wantDetails: map[string][]string{"allowedToolScopes": {
+				`scope "tool:claims" is not a scope: use * or three segments, <category>:<resource>:<verb>, of letters, digits, '_', '-' and '*'`,
+				`scope "tool:claims:*" is listed more than once`,
+			}},
+		},
+		{
+			name:        "one allowed tool scope more than the limit",
+			req:         CreateLinkAgentRequest{Name: "Claims Desk", EntrypointID: linkFixtureEntrypointID, AllowedToolScopes: manyToolScopes},
+			wantDetails: map[string][]string{"allowedToolScopes": {"allowedToolScopes lists more than 64 scopes"}},
 		},
 		{
 			name:        "one peer more than the limit",
@@ -860,7 +881,11 @@ func TestLinkAgentService_ReplaceKeepsTheTokenAndReplacesTheRest(t *testing.T) {
 	f := newLinkAgentFixture(t)
 	req := claimsDesk()
 	req.Description, req.Owner, req.Peers, req.ShareUserProfile, req.Enabled = "Answers claims questions.", "alice@example.com", []string{"policy-desk"}, true, new(false)
+	req.AllowedToolScopes = []string{"tool:claims_*:invoke"}
 	created, token := f.create(t, req)
+	if diff := cmp.Diff(req.AllowedToolScopes, f.stored(t, created.ID).AllowedToolScopes); diff != "" {
+		t.Fatalf("allowed tool scopes stored before Replace mismatch (-want +got):\n%s", diff)
+	}
 
 	resp, err := f.svc.Replace(t.Context(), created.ID, UpdateLinkAgentRequest{Name: "Policy Desk", EntrypointID: linkFixtureOtherEntrypointID}, "bob@example.com", linkAgentEditorScopes)
 
@@ -870,7 +895,7 @@ func TestLinkAgentService_ReplaceKeepsTheTokenAndReplacesTheRest(t *testing.T) {
 	stored := f.stored(t, created.ID)
 	want := &store.LinkAgent{
 		ID: created.ID, Name: "Policy Desk", EntrypointID: linkFixtureOtherEntrypointID,
-		TokenSHA256: digestOf(token), TokenPrefix: token[5:13], Enabled: true, Peers: []string{},
+		TokenSHA256: digestOf(token), TokenPrefix: token[5:13], Enabled: true, Peers: []string{}, AllowedToolScopes: []string{},
 		CreatedBy: "alice@example.com", UpdatedBy: "bob@example.com", CreatedTime: stored.CreatedTime, UpdatedTime: stored.UpdatedTime,
 	}
 	if diff := cmp.Diff(want, stored); diff != "" {

@@ -4,46 +4,34 @@
 // included in the LICENSE file.
 
 import { useState } from "react";
-import { Edit } from "lucide-react";
 
-import { useChatContext, useConfigContext } from "@/providers/contexts";
+import { useStartNewChat } from "@/providers/chat/useChatSessionNavigation";
+import { useConfigContext } from "@/providers/contexts";
 
-import { Button } from "@/ui/button";
+import { ConfirmationDialog, NewSessionButton } from "@/common";
 
-import { ConfirmationDialog } from "@/common";
+const NEW_CHAT_TOOLTIP = "New Chat";
 
-interface NewChatButtonProps {
-    text?: string;
-    onClick?: () => void;
-}
-
-const NewChatButton: React.FC<NewChatButtonProps> = ({ text, onClick }) => {
-    return (
-        <Button data-testid="startNewChat" variant="ghost" onClick={onClick} tooltip="Start New Chat Session">
-            <Edit className="size-5" />
-            {text}
-        </Button>
-    );
-};
+const NewChatButton: React.FC<{ text?: string; onClick?: () => void }> = ({ text, onClick }) => <NewSessionButton data-testid="startNewChat" tooltip={NEW_CHAT_TOOLTIP} text={text} onClick={onClick} />;
 
 interface ChatSessionDialogProps {
     buttonText?: string;
 }
 export const ChatSessionDialog: React.FC<ChatSessionDialogProps> = ({ buttonText }) => {
-    const { handleNewSession } = useChatContext();
+    const startNewChat = useStartNewChat();
     const { persistenceEnabled } = useConfigContext();
     const [isOpen, setIsOpen] = useState(false);
 
     return persistenceEnabled ? (
-        <NewChatButton text={buttonText} onClick={() => handleNewSession()} />
+        <NewChatButton text={buttonText} onClick={() => startNewChat()} />
     ) : (
         <ConfirmationDialog
             open={isOpen}
             onOpenChange={setIsOpen}
-            title="Start New Chat Session"
+            title="Start a New Chat?"
             description="Starting a new chat session will clear the current chat history and files. Are you sure you want to proceed?"
-            actionLabels={{ confirm: "Start New Chat" }}
-            onConfirm={handleNewSession}
+            actionLabels={{ confirm: "New Chat" }}
+            onConfirm={startNewChat}
             trigger={<NewChatButton text={buttonText} />}
         />
     );

@@ -15,6 +15,7 @@ import (
 )
 
 func TestARedeliveryRefusedWhileTheLinkHoldsTheTaskOpenClosesTheTask(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		setUp    func(r *rig, c *client)
@@ -79,6 +80,7 @@ func stillAnswerable(t *testing.T, r *rig, c *client, answers <-chan *broker.Mes
 }
 
 func TestARefusedRequestThatOnlyCarriesAnOpenTasksIDLeavesTheTaskOpen(t *testing.T) {
+	t.Parallel()
 	t.Run("another publisher's request with the task's id and its own reply address", func(t *testing.T) {
 		r, c := connectedRig(t, nil)
 		answers := r.listen(responseTopic("T1"))
@@ -129,6 +131,7 @@ func TestARefusedRequestThatOnlyCarriesAnOpenTasksIDLeavesTheTaskOpen(t *testing
 }
 
 func TestARefusalOfARedeliveryThatCannotBePublishedLeavesTheTaskOpenAndTheRequestInTheQueue(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	answers := r.listen(responseTopic("T1"))
 	r.taskOn(c, "T1", nil)

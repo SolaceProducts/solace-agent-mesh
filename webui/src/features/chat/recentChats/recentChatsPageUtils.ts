@@ -13,6 +13,8 @@ import { NO_PROJECT_LABEL, NO_PROJECT_VALUE, UNRESOLVED_PROJECT_FILTER } from "@
 
 import type { Project, Session } from "@/types";
 
+import type { ActiveChatEntry } from "./activeChatEntry";
+
 export type Tab = "chat" | "scheduler" | "shared";
 
 export function collectMessageTexts(tasks: Array<{ messageBubbles: string }>): string[] {
@@ -63,4 +65,40 @@ export function sortSharedChats(items: SharedWithMeItem[]): SharedWithMeItem[] {
         const diff = (toEpochMs(b.sharedAt) || 0) - (toEpochMs(a.sharedAt) || 0);
         return diff === 0 ? b.id.localeCompare(a.id) : diff;
     });
+}
+
+const TAB_SEARCH_PARAM = "tab";
+
+export interface TabAvailability {
+    agentMode: boolean;
+    chatSharingEnabled: boolean;
+    schedulerEnabled: boolean;
+}
+
+export function tabFromSearchParam(param: string | null, { agentMode, chatSharingEnabled, schedulerEnabled }: TabAvailability): Tab {
+    if (agentMode) return "chat";
+    if (param === "shared" && chatSharingEnabled) return "shared";
+    if (param === "scheduler" && schedulerEnabled) return "scheduler";
+    return "chat";
+}
+
+export function withTabSearchParam(params: URLSearchParams, tab: Tab): URLSearchParams {
+    const next = new URLSearchParams(params);
+    if (tab === "chat") {
+        next.delete(TAB_SEARCH_PARAM);
+    } else {
+        next.set(TAB_SEARCH_PARAM, tab);
+    }
+    return next;
+}
+
+export function recentChatsPath(basePath: string, tab: Tab): string {
+    const search = withTabSearchParam(new URLSearchParams(), tab).toString();
+    return search ? `${basePath}?${search}` : basePath;
+}
+
+export function recentChatsTabFor(entry: ActiveChatEntry, sessions: Session[]): Tab {
+    if (entry?.kind === "shared") return "shared";
+    const openSession = entry?.kind === "session" ? sessions.find(session => session.id === entry.id) : undefined;
+    return openSession && isSessionInTab(openSession, "scheduler") ? "scheduler" : "chat";
 }

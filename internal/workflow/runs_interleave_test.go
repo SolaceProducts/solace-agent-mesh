@@ -316,15 +316,19 @@ func (s *simWorld) agentWork() []simAction {
 		}
 	}
 	var out []simAction
+	offered := map[string]bool{}
 	for _, aw := range s.running() {
 		for _, e := range aw.executionsNow() {
 			for subTaskID, nodeID := range e.State.SnapshotSubTasks() {
-				if !agents[nodeID] || s.replied[subTaskID] {
+				if !agents[nodeID] || s.replied[subTaskID] || offered[subTaskID] {
 					continue
 				}
-				out = append(out, simAction{"reply " + nodeID + " on " + aw.name, func() {
+				offered[subTaskID] = true
+				out = append(out, simAction{"reply " + nodeID + " " + subTaskID, func() {
 					s.replied[subTaskID] = true
-					deliverSubTaskResult(s.t, aw.w, subTaskID, a2a.TaskStateCompleted)
+					for _, to := range s.running() {
+						deliverSubTaskResult(s.t, to.w, subTaskID, a2a.TaskStateCompleted)
+					}
 				}})
 			}
 		}

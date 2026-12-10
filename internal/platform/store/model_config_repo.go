@@ -19,6 +19,8 @@ type ModelConfigRepo struct {
 	db *DB
 }
 
+func (r *ModelConfigRepo) DB() *DB { return r.db }
+
 func NewModelConfigRepo(db *DB) *ModelConfigRepo {
 	return &ModelConfigRepo{db: db}
 }

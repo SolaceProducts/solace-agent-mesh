@@ -12,6 +12,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/ui/dialog";
 
 import { MessageBanner } from "@/common";
 import type { DeploymentStatus, Gateway, GatewaySchema } from "@/types";
+import { matchesConditionalDisplay, valuesWithSchemaDefaults } from "@/utils/conditionalDisplay";
 
 import { GatewayConfigurationRenderer } from "./common";
 import { GatewayStatusIndicator } from "./GatewayStatusIndicator";
@@ -83,7 +84,11 @@ export const GatewayComparisonDialog = ({ deployedGateway, draftGateway, schemaI
 
                 <div className="py-2 font-semibold">Configuration</div>
                 <div className="flex flex-col gap-2">
-                    <GatewayConfigurationRenderer schemaInfo={schemaInfo} values={configValues} />
+                    <GatewayConfigurationRenderer
+                        schemaInfo={schemaInfo}
+                        values={configValues}
+                        shouldDisplayField={fieldConfig => matchesConditionalDisplay(fieldConfig.conditionalDisplay, valuesWithSchemaDefaults(configValues, schemaInfo.schema))}
+                    />
                 </div>
             </div>
         );

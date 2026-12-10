@@ -186,6 +186,14 @@ export const solace: ThemePalette = {
         buttonTextHover: "#33b8e0",
     },
 
+    chip: {
+        bg: "#E7E9EC",
+        bgHover: "#CFD3D9",
+        bgPressed: "#8790A0",
+        text: "#273749",
+        actionText: "#015B82",
+    },
+
     lightSurface: {
         bg: "#CFD3D9",
         bgActive: "#F3F4F6",

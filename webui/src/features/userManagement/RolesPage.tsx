@@ -118,8 +118,8 @@ export function RolesPage() {
                 <PaginationControls variant="compact" totalPages={totalPages} currentPage={page} onPageChange={setPage} summary={`Showing ${pageStart + 1}–${Math.min(pageStart + PAGE_SIZE, filtered.length)} of ${filtered.length}`} />
             </TableStateBoundary>
 
-            <RoleFormDialog open={createOpen} onOpenChange={setCreateOpen} />
-            <RoleFormDialog open={editRole !== null} role={editRole} onOpenChange={open => !open && setEditRole(null)} />
+            {createOpen && <RoleFormDialog open onOpenChange={setCreateOpen} />}
+            {editRole && <RoleFormDialog open role={editRole} onOpenChange={open => !open && setEditRole(null)} />}
             <RoleViewDialog
                 role={viewRole}
                 onOpenChange={open => !open && setViewRole(null)}

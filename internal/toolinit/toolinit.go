@@ -36,6 +36,7 @@ type Host interface {
 	Tools() *tool.Set
 	AddSubComponent(sc Startable)
 	RegisterAuthHandler(ah tool.AuthResponseHandler)
+	SwapAuthHandler(previous, next tool.AuthResponseHandler)
 	DeregisterAuthHandler(credentialKey string)
 	RegisterMCPAuthHandler(ah tool.AuthResponseHandler)
 }
@@ -466,25 +467,20 @@ func registerBuiltinUnified(
 }
 
 func buildAuthNotifier(host Host, toolName string, logger *slog.Logger) remote.AuthHandlerChangeFunc {
-	return func(oldKey string, newHandler tool.AuthResponseHandler) {
-		newKey := registerNewAuthHandlerBeforeDeregisteringOld(host, oldKey, newHandler)
+	return func(previous, next tool.AuthResponseHandler) {
+		host.SwapAuthHandler(previous, next)
 		logger.Debug("remote tool auth handler swapped via STR init",
 			"tool", toolName,
-			"oldCredentialKey", oldKey,
-			"newCredentialKey", newKey)
+			"oldCredentialKey", credentialKeyOf(previous),
+			"newCredentialKey", credentialKeyOf(next))
 	}
 }
 
-func registerNewAuthHandlerBeforeDeregisteringOld(host Host, oldKey string, newHandler tool.AuthResponseHandler) string {
-	newKey := ""
-	if newHandler != nil {
-		newKey = newHandler.CredentialKey()
-		host.RegisterAuthHandler(newHandler)
+func credentialKeyOf(handler tool.AuthResponseHandler) string {
+	if handler == nil {
+		return ""
 	}
-	if oldKey != "" && oldKey != newKey {
-		host.DeregisterAuthHandler(oldKey)
-	}
-	return newKey
+	return handler.CredentialKey()
 }
 
 func registerBuiltinToolWithAuth(host Host, name string, toolMap map[string]any, opts Options, logger *slog.Logger) error {
@@ -536,6 +532,10 @@ func (r *renamedBuiltinTool) AuthoredSchemas() bool {
 	return tool.HasAuthoredSchemas(r.BuiltinTool)
 }
 
+func (r *renamedBuiltinTool) WrapsAgentMemoryTool() bool {
+	return tool.IsAgentMemoryTool(r.BuiltinTool)
+}
+
 func (r *renamedBuiltinTool) ArtifactNotFoundHint() string {
 	return tool.ArtifactNotFoundHintOf(r.BuiltinTool)
 }
@@ -556,6 +556,10 @@ var _ tool.ResolvedEffectExecutor = (*renamedBuiltinTool)(nil)
 
 func (r *renamedBuiltinTool) ArgumentErrorHint(args map[string]any) string {
 	return tool.ArgumentErrorHintOf(r.BuiltinTool, args)
+}
+
+func (r *renamedBuiltinTool) ToolKind() tool.Kind {
+	return tool.KindOf(r.BuiltinTool)
 }
 
 func extractToolConfig(toolMap map[string]any) map[string]any {

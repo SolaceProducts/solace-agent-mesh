@@ -7,11 +7,21 @@ package features
 
 const KeyObservabilityAgent = "observability_agent"
 
+const KeyOTelTracing = "otel_tracing"
+
 const KeyNotifyService = "notify_service"
 
 const KeyEvidenceStore = "evidence_store"
 
+const KeyEvidenceJudge = "evidence_judge"
+
+const KeyEvidenceProposals = "evidence_proposals"
+
 const KeyEventCatalog = "event_catalog"
+
+const KeyArtifactSharing = "artifact_sharing"
+
+const KeyVolumes = "volumes"
 
 const KeyEvidenceCoderProposals = "evidence_coder_proposals"
 
@@ -48,6 +58,11 @@ const KeyGoogleChatGateway = "google_chat_gateway"
 const KeyLegacyPythonModelBootstrap = "legacy_python_model_bootstrap"
 
 const KeyToolSearch = "tool_search"
+
+const KeyLiveAgents = "live_agents"
+
+const KeyAgentMemory = "agent_memory"
+const KeyToolResultClearOnColdCache = "tool_result_clear_on_cold_cache"
 
 const KeyAgentLinkEntrypoint = "agent_link_entrypoint"
 const KeyIsolatedToolExecution = "isolated_tool_execution"

@@ -18,7 +18,7 @@ func (a *HTTPSSEAdapter) mountChatV2(mux *http.ServeMux, routes []apicontract.Ro
 	for _, rt := range routes {
 		a.routes = append(a.routes, chatV2Registration(rt))
 	}
-	apicontract.Mount(mux, chatv2.Prefix, routes, chatV2Guard, nil)
+	apicontract.Mount(mux, chatv2.Prefix, routes, chatV2Guard(originPolicy{cookie: a.allowsOrigin, bearer: a.allowsBearerOrigin}), nil)
 }
 
 var chatV2GateMarkers = map[apicontract.Gate]string{
@@ -37,6 +37,21 @@ var chatV2GateMarkers = map[apicontract.Gate]string{
 	chatv2.GateArtifactReader:    publicReasonShareScoped,
 	chatv2.GateArtifactOwner:     publicReasonOwnerScoped,
 	chatv2.GateScheduledArtifact: publicReasonOwnerScoped,
+
+	chatv2.GateMemoryOwner:         publicReasonOwnerScoped,
+	chatv2.GateProjectMemoryMember: publicReasonShareScoped,
+	chatv2.GateProjectMemoryOwner:  publicReasonOwnerScoped,
+	chatv2.GateProjectReader:       publicReasonShareScoped,
+	chatv2.GateProjectOwner:        publicReasonOwnerScoped,
+	chatv2.GateOperationOwner:      publicReasonOwnerScoped,
+	chatv2.GateScheduledTaskReader: publicReasonOwnerOrNamespaceScoped,
+	chatv2.GateScheduledTaskOwner:  publicReasonOwnerScoped,
+	chatv2.GateFeedbackOwner:       publicReasonOwnerScoped,
+	chatv2.GatePeopleSearch:        publicReasonDirectoryOpenToSignedIn,
+	chatv2.GatePromptGroupReader:   publicReasonShareScoped,
+	chatv2.GatePromptGroupEditor:   publicReasonShareScoped,
+	chatv2.GatePromptGroupOwner:    publicReasonOwnerScoped,
+	chatv2.GatePromptShareOwner:    publicReasonOwnerScoped,
 }
 
 func chatV2Registration(rt apicontract.Route) RouteRegistration {
@@ -53,23 +68,46 @@ func chatV2Registration(rt apicontract.Route) RouteRegistration {
 	return reg
 }
 
-func chatV2Guard(rt apicontract.Route, next http.HandlerFunc) http.HandlerFunc {
-	_, gated := chatV2GateMarkers[rt.Gate]
-	switch {
-	case gated:
-		return requireJSONUnlessForm(rt, next)
-	case rt.Gate == "" && rt.Scope != "":
-		return requireJSONUnlessForm(rt, scoped(rt.Scope, next))
-	default:
-		panic(unauthorizedChatRouteMessage(rt))
+type originPolicy struct {
+	cookie func(origin string) bool
+	bearer func(origin string) bool
+}
+
+func denyEveryOrigin(string) bool { return false }
+
+func chatV2Guard(origins originPolicy) apicontract.Guard {
+	if origins.cookie == nil {
+		origins.cookie = denyEveryOrigin
+	}
+	if origins.bearer == nil {
+		origins.bearer = denyEveryOrigin
+	}
+	return func(rt apicontract.Route, next http.HandlerFunc) http.HandlerFunc {
+		_, gated := chatV2GateMarkers[rt.Gate]
+		switch {
+		case gated:
+			return refuseCSRFBodies(rt, next, origins)
+		case rt.Gate == "" && rt.Scope != "":
+			return refuseCSRFBodies(rt, scoped(rt.Scope, next), origins)
+		default:
+			panic(unauthorizedChatRouteMessage(rt))
+		}
 	}
 }
 
-func requireJSONUnlessForm(rt apicontract.Route, next http.HandlerFunc) http.HandlerFunc {
-	if len(rt.Handler.FormParts) > 0 {
-		return next
+func refuseCSRFBodies(rt apicontract.Route, next http.HandlerFunc, origins originPolicy) http.HandlerFunc {
+	if len(rt.Handler.FormParts) == 0 {
+		return requireJSONOnWrites(next)
 	}
-	return requireJSONOnWrites(next)
+	cookieAuthenticated := httputil.NonJSONOriginGuard(origins.cookie)(next)
+	bearerAuthenticated := httputil.NonJSONOriginGuard(origins.bearer)(next)
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			bearerAuthenticated.ServeHTTP(w, r)
+			return
+		}
+		cookieAuthenticated.ServeHTTP(w, r)
+	}
 }
 
 func requireJSONOnWrites(next http.HandlerFunc) http.HandlerFunc {

@@ -16,6 +16,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/httputil"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/idgen"
 	entplatform "github.com/SolaceProducts/solace-agent-mesh/internal/platform/admin"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/runas"
 )
 
 func (s *Service) Apply(ctx context.Context, req ApplyBuildRequest, identity *auth.Subject) (*ApplyBuildResponse, error) {
@@ -31,7 +32,7 @@ func (s *Service) Apply(ctx context.Context, req ApplyBuildRequest, identity *au
 
 func (s *Service) applyRequest(ctx context.Context, req ApplyBuildRequest, identity *auth.Subject, plans []kindPlan, reg *xrefRegistry, submittedFrom string) *ApplyBuildResponse {
 	dropped, incomplete := s.droppedFromPlan(ctx, req, identity, plans)
-	resp := s.ApplyPlanned(ctx, plans, reg, req.DryRun, actorFrom(identity), submittedFrom)
+	resp := s.ApplyPlanned(ctx, plans, reg, req.DryRun, callerFrom(identity), submittedFrom)
 	resp.Dropped, resp.DroppedCheckFailed = dropped, incomplete
 	if !req.DryRun && !s.recordWritten(ctx, req.BuilderSessionID, actorFrom(identity), resp.Operations) {
 		warnUnrecorded(resp.Operations)
@@ -47,9 +48,9 @@ func warnUnrecorded(operations []BuildOperationResult) {
 	}
 }
 
-func (s *Service) ApplyPlanned(ctx context.Context, plans []kindPlan, reg *xrefRegistry, dryRun bool, actor, submittedFrom string) *ApplyBuildResponse {
+func (s *Service) ApplyPlanned(ctx context.Context, plans []kindPlan, reg *xrefRegistry, dryRun bool, caller runas.Caller, submittedFrom string) *ApplyBuildResponse {
 	resp := &ApplyBuildResponse{DryRun: dryRun, Operations: []BuildOperationResult{}, Dropped: []DroppedResource{}}
-	pre := s.prevalidate(ctx, plans, dryRun)
+	pre := s.prevalidate(ctx, plans, dryRun, previewingIf(dryRun, caller))
 	checked := pre.rows
 	if dryRun {
 		resp.Operations = pre.withSaveWarnings(plans)
@@ -83,7 +84,7 @@ func (s *Service) ApplyPlanned(ctx context.Context, plans []kindPlan, reg *xrefR
 				continue
 			}
 
-			id, warnings, execErr := s.execute(ctx, kp, row, reg, actor, submittedFrom, pre.reads[i][j])
+			id, warnings, execErr := s.execute(ctx, kp, row, reg, caller, submittedFrom, pre.reads[i][j])
 			if execErr != nil {
 				row.Status = statusFailed
 				row.Error = s.operationError(execErr, row, false)
@@ -137,7 +138,14 @@ func (p prevalidated) withSaveWarnings(plans []kindPlan) []BuildOperationResult 
 	return out
 }
 
-func (s *Service) prevalidate(ctx context.Context, plans []kindPlan, dryRun bool) prevalidated {
+func previewingIf(dryRun bool, caller runas.Caller) runas.Caller {
+	if dryRun {
+		return caller.Previewing()
+	}
+	return caller
+}
+
+func (s *Service) prevalidate(ctx context.Context, plans []kindPlan, dryRun bool, caller runas.Caller) prevalidated {
 	claimed := claimedAgentNames{}
 	planned := plannedConnectorsOf(plans)
 	checks := s.deps.Workflows.NewPlannedChecks()
@@ -155,7 +163,7 @@ func (s *Service) prevalidate(ctx context.Context, plans []kindPlan, dryRun bool
 				rows[j].Warnings = append(rows[j].Warnings, s.regradeUnchanged(ctx, kp, row, planned, checks)...)
 				continue
 			}
-			saveWarnings, read, warnings, err := s.checkBeforeWrite(ctx, kp, row, claimed, planned, checks)
+			saveWarnings, read, warnings, err := s.checkBeforeWrite(ctx, kp, row, claimed, planned, checks, caller)
 			pre.saveWarnings[i][j], pre.reads[i][j] = saveWarnings, read
 			rows[j].Warnings = append(rows[j].Warnings, warnings...)
 			if err != nil {
@@ -169,7 +177,7 @@ func (s *Service) prevalidate(ctx context.Context, plans []kindPlan, dryRun bool
 	return pre
 }
 
-func (s *Service) checkBeforeWrite(ctx context.Context, kp kindPlan, row BuildOperationResult, claimed claimedAgentNames, planned plannedConnectors, checks *entplatform.PlannedConnectorChecks) (saveWarnings []string, read connectorSpecRead, warnings []string, err error) {
+func (s *Service) checkBeforeWrite(ctx context.Context, kp kindPlan, row BuildOperationResult, claimed claimedAgentNames, planned plannedConnectors, checks *entplatform.PlannedConnectorChecks, caller runas.Caller) (saveWarnings []string, read connectorSpecRead, warnings []string, err error) {
 	d, err := desiredFor(kp, row)
 	if err != nil {
 		return nil, read, nil, err
@@ -184,8 +192,22 @@ func (s *Service) checkBeforeWrite(ctx context.Context, kp kindPlan, row BuildOp
 	if err == nil {
 		err = s.rejectNameConflict(ctx, d, row, claimed)
 	}
+	if err == nil {
+		err = s.rejectRunAsBeyondCaller(ctx, d, row, caller)
+	}
 	warnings, undeployableErr := s.rejectUndeployable(ctx, d, row, planned, checks)
 	return saveWarnings, read, warnings, mergeValidationErrors(err, undeployableErr)
+}
+
+func (s *Service) rejectRunAsBeyondCaller(ctx context.Context, d desiredComponent, row BuildOperationResult, caller runas.Caller) error {
+	create, isGateway := d.create.(entplatform.CreateGatewayRequest)
+	if !isGateway {
+		return nil
+	}
+	if row.Action == actionCreate {
+		return s.deps.Gateways.AuthorizeCreateRunAs(ctx, create, caller)
+	}
+	return s.deps.Gateways.AuthorizeUpdateRunAs(ctx, row.ResourceID, updateGatewayRequestFrom(create), caller)
 }
 
 func refusedBeforeWriting(plans []kindPlan, pre prevalidated) []BuildOperationResult {
@@ -236,6 +258,12 @@ func (s *Service) rejectHiddenConnectorTypeBecauseHandlerDoesNotRecheck(create e
 		return &entplatform.ValidationError{
 			Message: create.Type + " connector is not enabled on this deployment",
 			Field:   "type",
+		}
+	}
+	if entplatform.ConnectorSubtypeHidden(s.features, create.Type, create.Subtype) {
+		return &entplatform.ValidationError{
+			Message: "Connector subtype " + create.Type + "/" + create.Subtype + " is not enabled on this deployment. Turn on its feature flag in the platform service.",
+			Field:   "subtype",
 		}
 	}
 	return nil
@@ -397,7 +425,8 @@ func xrefKindFor(componentKind string) string {
 	return componentKind
 }
 
-func (s *Service) execute(ctx context.Context, kp kindPlan, row BuildOperationResult, reg *xrefRegistry, actor, submittedFrom string, read connectorSpecRead) (string, []string, error) {
+func (s *Service) execute(ctx context.Context, kp kindPlan, row BuildOperationResult, reg *xrefRegistry, caller runas.Caller, submittedFrom string, read connectorSpecRead) (string, []string, error) {
+	actor := caller.UserID
 	d, err := desiredFor(kp, row)
 	if err != nil {
 		return "", nil, err
@@ -470,14 +499,14 @@ func (s *Service) execute(ctx context.Context, kp kindPlan, row BuildOperationRe
 	case kindGateway:
 		create := d.create.(entplatform.CreateGatewayRequest)
 		if row.Action == actionCreate {
-			resp, err := s.deps.Gateways.Create(ctx, create, actor)
+			resp, err := s.deps.Gateways.Create(ctx, create, caller)
 			if err != nil {
 				return "", nil, err
 			}
 			s.analytics.EntrypointCreated(ctx, resp.Type)
 			return resp.ID, nil, nil
 		}
-		_, err := s.deps.Gateways.Update(ctx, row.ResourceID, updateGatewayRequestFrom(create), actor)
+		_, err := s.deps.Gateways.Update(ctx, row.ResourceID, updateGatewayRequestFrom(create), caller)
 		return row.ResourceID, nil, err
 	}
 	return "", nil, fmt.Errorf("no executor for component kind %q", kp.componentKind)

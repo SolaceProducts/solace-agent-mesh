@@ -18,6 +18,7 @@ import (
 )
 
 func TestPublishIndexEvent_PersistsWithProjectSession(t *testing.T) {
+	t.Parallel()
 	for _, async := range []bool{false, true} {
 		mode := "sync"
 		if async {

@@ -63,6 +63,36 @@ func TestHandlePromptGroupCreate(t *testing.T) {
 	}
 }
 
+func TestHandlePromptGroupCreate_EmptyCommandIsStoredAsNoCommand(t *testing.T) {
+	adapter, core, _, _, _ := setupTestAdapterWithDB(t)
+	groupRepo := store.NewPromptGroupRepo(core.Store())
+	pgh := &promptGroupHandler{
+		core:       adapter.core,
+		groupRepo:  groupRepo,
+		promptRepo: store.NewPromptRepo(core.Store()),
+		logger:     adapter.logger,
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/prompts/groups", pgh.handleCreate)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/api/v1/prompts/groups", strings.NewReader(`{"name":"Test","command":"","initialPrompt":"Hello"}`)))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST group with an empty command = %d %s, want 201", rec.Code, rec.Body)
+	}
+	var resp PromptGroupResponse
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode created group: %v", err)
+	}
+	stored, err := groupRepo.GetByID(t.Context(), resp.ID)
+	if err != nil || stored == nil {
+		t.Fatalf("GetByID(%s) = %v, %v, want the group", resp.ID, stored, err)
+	}
+	if stored.Command != nil {
+		t.Errorf("stored command = %q, want none (an empty command is stored as null)", *stored.Command)
+	}
+}
+
 func TestHandlePromptGroupList(t *testing.T) {
 	adapter, core, _, _, _ := setupTestAdapterWithDB(t)
 
@@ -793,5 +823,65 @@ func TestHandlePromptGroupDelete_SystemPrincipal_SharingOn_Succeeds(t *testing.T
 	}
 	if got != nil {
 		t.Error("expected prompt group to be deleted")
+	}
+}
+
+func TestSharedPromptGroup_InviteeWhoseUserIDIsNotTheirEmailSeesIt(t *testing.T) {
+	adapter, core, _, _, _ := setupTestAdapterWithDB(t)
+	enablePromptSharing(t, core)
+	groupRepo := store.NewPromptGroupRepo(core.Store())
+	shareRepo := store.NewResourceAccessShareRepo(core.Store())
+	ctx := t.Context()
+	const sharedID = "20000000-0000-0000-0000-000000000003"
+	if err := groupRepo.Create(ctx, &store.PromptGroup{ID: sharedID, Name: "Shared", UserID: "owner@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := shareRepo.BatchShare(ctx, sharedID, store.ResourceTypePromptGroup,
+		[]store.ShareInput{{UserEmail: "alice@example.com", AccessLevel: "resource_editor"}},
+		"owner@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	pgh := &promptGroupHandler{core: adapter.core, groupRepo: groupRepo, promptRepo: store.NewPromptRepo(core.Store()), shareRepo: shareRepo, logger: adapter.logger}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/prompts/groups/all", pgh.handleListAll)
+	mux.HandleFunc("GET /api/v1/prompts/groups/{id}", pgh.handleGet)
+
+	cases := []struct {
+		name      string
+		userID    string
+		email     string
+		wantLevel string
+	}{
+		{"an invitee signed in under an id that is not their email", "alice", "alice@example.com", "resource_editor"},
+		{"an invitee whose id is their email", "alice@example.com", "alice@example.com", "resource_editor"},
+		{"someone the prompt was not shared with", "eve", "eve@example.com", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			as := func(path string) *httptest.ResponseRecorder {
+				req := httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)
+				req = req.WithContext(auth.ContextWithSubject(req.Context(), auth.NewTestSubject(auth.SubjectFields{UserID: tc.userID, Email: tc.email})))
+				rec := httptest.NewRecorder()
+				mux.ServeHTTP(rec, req)
+				return rec
+			}
+
+			rec := as("/api/v1/prompts/groups/" + sharedID)
+			var got PromptGroupResponse
+			if rec.Code == http.StatusOK {
+				if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got.AccessLevel != tc.wantLevel {
+				t.Errorf("GET /api/v1/prompts/groups/%s as %s = %d accessLevel %q, want %q", sharedID, tc.userID, rec.Code, got.AccessLevel, tc.wantLevel)
+			}
+
+			rec = as("/api/v1/prompts/groups/all")
+			body := rec.Body.String()
+			if listed := strings.Contains(body, sharedID); listed != (tc.wantLevel != "") {
+				t.Errorf("GET /api/v1/prompts/groups/all as %s lists the shared group: %v, want %v", tc.userID, listed, tc.wantLevel != "")
+			}
+		})
 	}
 }

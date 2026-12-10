@@ -8,7 +8,10 @@ package governor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
+	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,12 +40,16 @@ type detailRow struct {
 	ResolvedEntrypointName *string `db:"resolved_entrypoint_name"`
 	AttemptCount           *int    `db:"attempt_count"`
 	CacheWritesReported    *bool   `db:"cache_writes_reported"`
+	InputImageTokens       *int64  `db:"input_image_tokens"`
+	InputAudioTokens       *int64  `db:"input_audio_tokens"`
+	OutputImageTokens      *int64  `db:"output_image_tokens"`
+	OutputAudioTokens      *int64  `db:"output_audio_tokens"`
 }
 
 const detailColumns = `id, model_key, sent_model_name, tool_name, workflow_node_id,
 	parent_task_id, session_id, resolved_model_name, resolved_model_provider, resolved_agent_name,
 	resolved_workflow_name, resolved_root_name, resolved_entrypoint_name, attempt_count,
-	cache_writes_reported`
+	cache_writes_reported, input_image_tokens, input_audio_tokens, output_image_tokens, output_audio_tokens`
 
 func readDetail(t *testing.T, db *store.DB, id string) *detailRow {
 	t.Helper()
@@ -177,6 +184,48 @@ func TestGovernor_FilesWhetherAnEventsCacheWritesWereReported(t *testing.T) {
 			t.Errorf("%s: cache_writes_reported = %v, want %v", name, got, want)
 		}
 	}
+}
+
+func TestGovernor_FilesTheImageAndAudioCountsAndLeavesUnreportedOnesNull(t *testing.T) {
+	r := startRig(t)
+	cases := map[string]*spend.ModalityTokens{
+		"gemini image call": {InputImage: new(int64(258)), InputAudio: new(int64(0)), OutputImage: new(int64(0)), OutputAudio: new(int64(0))},
+		"openai audio call": {InputAudio: new(int64(400))},
+		"no breakdown":      nil,
+	}
+	ids := make(map[string]string, len(cases))
+	for name, counts := range cases {
+		event := newEvent(r.models.flat.Alias)
+		event.ModalityTokens = counts
+		ids[name] = event.ID
+		r.publishEvent(t, event)
+	}
+
+	for name, counts := range cases {
+		want := spend.ModalityTokens{}
+		if counts != nil {
+			want = *counts
+		}
+		row := waitForDetail(t, r.db, ids[name])
+		got := spend.ModalityTokens{
+			InputImage: row.InputImageTokens, InputAudio: row.InputAudioTokens,
+			OutputImage: row.OutputImageTokens, OutputAudio: row.OutputAudioTokens,
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: filed %s, want %s", name, modalityString(got), modalityString(want))
+		}
+	}
+}
+
+func modalityString(m spend.ModalityTokens) string {
+	count := func(n *int64) string {
+		if n == nil {
+			return "NULL"
+		}
+		return strconv.FormatInt(*n, 10)
+	}
+	return fmt.Sprintf("input image %s, input audio %s, output image %s, output audio %s",
+		count(m.InputImage), count(m.InputAudio), count(m.OutputImage), count(m.OutputAudio))
 }
 
 func TestGovernor_LeavesANameNullWhenTheCoreRowHoldsTheNameOrTheIDHasNoRow(t *testing.T) {

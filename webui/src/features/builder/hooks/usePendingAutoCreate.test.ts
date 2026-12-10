@@ -56,6 +56,16 @@ describe("usePendingAutoCreate", () => {
     });
 
     describe("a reload on the Builder", () => {
+        test("hands the approval back when the reload lands on the session's own URL", async () => {
+            const first = mount(await loadPage(), "s1");
+            act(() => first.result.current[1](true));
+
+            const reloaded = mount(await loadPage({ hash: "#/builder/s1", activeSession: null }), "");
+            reloaded.rerender({ sessionId: "s1" });
+
+            expect(reloaded.result.current[0]).toBe(true);
+        });
+
         test("hands the approval back to the same session", async () => {
             const first = mount(await loadPage(), "s1");
             act(() => first.result.current[1](true));
@@ -149,12 +159,12 @@ describe("usePendingAutoCreate", () => {
             expect(later.result.current[0]).toBe(true);
         });
 
-        test("an explicit target (a sidebar click or redirect) wins over the restore", async () => {
+        test("a page load on another Builder session's URL drops it", async () => {
             const first = mount(await loadPage(), "s1");
             act(() => first.result.current[1](true));
-            sessionStorage.setItem("sam_agent_session_redirect", "clicked-session");
 
-            const later = mount(await loadPage(), "s1");
+            const later = mount(await loadPage({ hash: "#/builder/s2" }), "s2");
+            later.rerender({ sessionId: "s1" });
 
             expect(later.result.current[0]).toBe(false);
             expect(sessionStorage.getItem(KEY)).toBeNull();

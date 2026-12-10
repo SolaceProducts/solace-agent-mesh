@@ -11,6 +11,7 @@ import (
 	"slices"
 	"testing"
 
+	platpkg "github.com/SolaceProducts/solace-agent-mesh/internal/platform"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/rbac"
 )
@@ -472,5 +473,20 @@ func TestRunAsPrincipals_NamesEachSystemUserOnce(t *testing.T) {
 	want := []string{"system:ops-bot", "system:qa-bot"}
 	if !slices.Equal(got, want) {
 		t.Errorf("runAsPrincipals = %v, want %v", got, want)
+	}
+}
+
+func TestStoredRunAsKeys_CoverEveryRegisteredSystemUserField(t *testing.T) {
+	var walk func(gwType string, fields []platpkg.FieldDef)
+	walk = func(gwType string, fields []platpkg.FieldDef) {
+		for _, f := range fields {
+			if f.Type == "system_user_select" && !slices.Contains(storedRunAsKeys, f.Name) {
+				t.Errorf("%s field %q picks a system user, but the in-use check does not read it", gwType, f.Name)
+			}
+			walk(gwType, f.Inner)
+		}
+	}
+	for _, def := range platpkg.AllGatewayTypeDefs() {
+		walk(def.Type, def.Fields)
 	}
 }

@@ -9,14 +9,17 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"strings"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a/remotetool"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 )
 
 type toolsetEventSink interface {
 	HandleToolInit(ctx context.Context, prefixedToolName, description string, meta ToolInitMeta)
-	HandleToolRemoved(ctx context.Context, prefixedToolName string)
-	HandleToolFailed(ctx context.Context, prefixedToolName, errMsg string)
+	HandleToolFailed(ctx context.Context, bundleName, toolName, errMsg string)
+	HandleLoadFailed(ctx context.Context, pkgName string, version store.BundleVersion, reason string) bool
+	IsCurrentUpload(ctx context.Context, pkgName, contentHash string) bool
 }
 
 type DBResourceEventHandler struct {
@@ -24,6 +27,12 @@ type DBResourceEventHandler struct {
 	toolSvc    *ToolService
 	toolsetSvc toolsetEventSink
 	logger     *slog.Logger
+
+	publishRuntimeState func(ctx context.Context)
+}
+
+func (h *DBResourceEventHandler) SetRuntimeStatePublisher(publish func(ctx context.Context)) {
+	h.publishRuntimeState = publish
 }
 
 func NewDBResourceEventHandler(skillSvc *SkillService, toolSvc *ToolService, toolsetSvc toolsetEventSink, logger *slog.Logger) *DBResourceEventHandler {
@@ -36,9 +45,14 @@ func NewDBResourceEventHandler(skillSvc *SkillService, toolSvc *ToolService, too
 }
 
 func (h *DBResourceEventHandler) OnToolInit(ctx context.Context, params remotetool.InitParams) {
+	h.toolSvc.RecordOwner(ctx, params)
+	if !h.announcesCurrentUpload(ctx, params) {
+		h.logger.Debug("ignoring a tool announcement from an STR that runs another upload", "tool", params.ToolName, "kind", params.Kind)
+		return
+	}
 	h.toolSvc.UpsertFromInit(ctx, params)
 
-	if h.toolsetSvc == nil {
+	if h.toolsetSvc == nil || params.Kind == remotetool.BundleKindSkill {
 		return
 	}
 
@@ -93,28 +107,95 @@ func (h *DBResourceEventHandler) OnToolInit(ctx context.Context, params remoteto
 		Auth:             authJSON,
 		PackageToolNames: params.PackageToolNames,
 		TimeoutSeconds:   params.TimeoutSeconds,
+		ContentHash:      params.ContentHash,
+		Bundle:           params.Bundle,
+		PackageComplete:  params.PackageComplete,
 	})
 }
 
 func (h *DBResourceEventHandler) OnToolFailed(ctx context.Context, params remotetool.FailedDiscoveryParams) {
-	if h.toolsetSvc != nil {
-		h.toolsetSvc.HandleToolFailed(ctx, params.ToolName, params.ErrorMessage)
+	if params.Kind != "" && !params.ToolLevel {
+		h.onLoadFailed(ctx, params)
+		return
 	}
-	if h.skillSvc != nil {
-		h.skillSvc.HandleToolFailed(ctx, params.ToolName, params.ErrorMessage)
+	bundleName := params.Bundle
+	if bundleName == "" {
+		split, _, ok := splitToolName(params.ToolName)
+		if !ok {
+			return
+		}
+		bundleName = split
+	}
+	if h.toolsetSvc != nil && params.Kind != remotetool.BundleKindSkill {
+		h.toolsetSvc.HandleToolFailed(ctx, bundleName, params.ToolName, params.ErrorMessage)
+	}
+	if h.skillSvc != nil && params.Kind != remotetool.BundleKindToolset {
+		h.skillSvc.HandleToolFailed(ctx, bundleName, params.ToolName, params.ErrorMessage)
+	}
+}
+
+const wholeVersionFailureSuffix = "___setup"
+
+func failedBundleName(params remotetool.FailedDiscoveryParams) (string, bool) {
+	if params.Bundle != "" {
+		return params.Bundle, true
+	}
+	if name, ok := strings.CutSuffix(params.ToolName, wholeVersionFailureSuffix); ok && name != "" {
+		return name, true
+	}
+	name, _, ok := splitToolName(params.ToolName)
+	return name, ok
+}
+
+func (h *DBResourceEventHandler) announcesCurrentUpload(ctx context.Context, params remotetool.InitParams) bool {
+	if params.ContentHash == "" {
+		return true
+	}
+	bundleName := params.Bundle
+	if bundleName == "" {
+		split, _, ok := splitToolName(params.ToolName)
+		if !ok {
+			return false
+		}
+		bundleName = split
+	}
+	switch params.Kind {
+	case remotetool.BundleKindToolset:
+		return h.toolsetSvc != nil && h.toolsetSvc.IsCurrentUpload(ctx, bundleName, params.ContentHash)
+	case remotetool.BundleKindSkill:
+		return h.skillSvc != nil && h.skillSvc.IsCurrentUpload(ctx, bundleName, params.ContentHash)
+	}
+	return false
+}
+
+func (h *DBResourceEventHandler) onLoadFailed(ctx context.Context, params remotetool.FailedDiscoveryParams) {
+	bundleName, ok := failedBundleName(params)
+	if !ok {
+		return
+	}
+	version := store.BundleVersion{ContentHash: params.ContentHash, UploadNumber: params.UploadNumber}
+	failed := false
+	switch params.Kind {
+	case remotetool.BundleKindToolset:
+		failed = h.toolsetSvc != nil && h.toolsetSvc.HandleLoadFailed(ctx, bundleName, version, params.ErrorMessage)
+	case remotetool.BundleKindSkill:
+		failed = h.skillSvc != nil && h.skillSvc.HandleLoadFailed(ctx, bundleName, version, params.ErrorMessage)
+	default:
+		h.logger.Debug("ignoring a failed load report that names no kind", "tool", params.ToolName)
+	}
+	if failed && h.publishRuntimeState != nil {
+		h.publishRuntimeState(ctx)
 	}
 }
 
 func (h *DBResourceEventHandler) OnToolRemoved(ctx context.Context, toolName string) {
 	h.toolSvc.MarkUnavailable(ctx, toolName)
-
-	if h.toolsetSvc != nil {
-		h.toolsetSvc.HandleToolRemoved(ctx, toolName)
-	}
 }
 
 func (h *DBResourceEventHandler) OnSkillInit(ctx context.Context, params remotetool.SkillInitParams) {
-	h.skillSvc.UpsertFromInit(ctx, params)
+	if h.skillSvc.UpsertFromInit(ctx, params) && h.publishRuntimeState != nil {
+		h.publishRuntimeState(ctx)
+	}
 }
 
 func (h *DBResourceEventHandler) OnSkillRemoved(ctx context.Context, skillName string) {

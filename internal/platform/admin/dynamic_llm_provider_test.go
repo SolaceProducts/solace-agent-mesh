@@ -296,7 +296,7 @@ func TestDynamicLLMProvider_ConfigThatDoesNotBuildIsNotRetried(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read general: %v", err)
 	}
-	bad := map[string]any{"api_key_file": filepath.Join(t.TempDir(), "missing")}
+	bad := map[string]any{"api_ca_cert": filepath.Join(t.TempDir(), "missing")}
 	if _, err := svc.Update(t.Context(), general.ID, &UpdateModelConfigRequest{ModelParams: bad}, "user1"); err != nil {
 		t.Fatalf("update: %v", err)
 	}

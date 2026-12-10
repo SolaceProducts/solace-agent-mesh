@@ -12,6 +12,7 @@ import (
 )
 
 func TestAResultWhoseDataHasASignalsTypeIsRefusedWhateverItsState(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{stateCompleted, stateFailed} {
 		for _, kind := range []string{"authentication_required", "user_input_request", "gateway_timeout_warning"} {
 			t.Run(state+" "+kind, func(t *testing.T) {
@@ -34,6 +35,7 @@ func TestAResultWhoseDataHasASignalsTypeIsRefusedWhateverItsState(t *testing.T) 
 }
 
 func TestAFailedResultWithoutAnErrorIsTheInternalErrorAndCarriesNoAgentParts(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	answers := r.listen(responseTopic("T1"))
 	r.taskOn(c, "T1", nil)
@@ -60,6 +62,7 @@ func TestAFailedResultWithoutAnErrorIsTheInternalErrorAndCarriesNoAgentParts(t *
 }
 
 func TestAResultWithASignalNestedInItsDataIsRefused(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	answers := r.listen(responseTopic("T1"))
 	r.taskOn(c, "T1", nil)
@@ -70,6 +73,7 @@ func TestAResultWithASignalNestedInItsDataIsRefused(t *testing.T) {
 }
 
 func TestAToolResultCarryingAShapeSAMActsOnIsRefused(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		result any
 		failed bool
@@ -90,6 +94,7 @@ func TestAToolResultCarryingAShapeSAMActsOnIsRefused(t *testing.T) {
 }
 
 func TestAnAnswerNamingATaskRecordKeyIsRefusedButAToolResultMayCarryOne(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	answers := r.listen(responseTopic("T1"))
 	status := r.listen(statusTopic("T1"))

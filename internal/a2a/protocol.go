@@ -259,6 +259,8 @@ type UserProperties struct {
 	DelegatingAgentName string          `json:"delegatingAgentName,omitempty"`
 	GatewayCapabilities map[string]bool `json:"gatewayCapabilities,omitempty"`
 	TraceID             string          `json:"traceId,omitempty"`
+	TraceParent         string          `json:"traceparent,omitempty"`
+	TraceState          string          `json:"tracestate,omitempty"`
 	Trigger             string          `json:"trigger,omitempty"`
 	RootKind            string          `json:"rootKind,omitempty"`
 	RootID              string          `json:"rootId,omitempty"`
@@ -309,6 +311,18 @@ const MetadataScheduledTaskID = "scheduledTaskId"
 
 const MetadataQuietEndAllowed = "quietEndAllowed"
 
+const MetadataKeepsRunSession = "keepsRunSession"
+
+const PartMetaAwaitingApproval = "awaitingApproval"
+
+type AwaitingApproval struct {
+	RequestID   string   `json:"requestId"`
+	Approvers   []string `json:"approvers,omitempty"`
+	SinceMs     int64    `json:"sinceMs"`
+	ExpiresAtMs int64    `json:"expiresAtMs,omitempty"`
+	Ended       bool     `json:"ended,omitempty"`
+}
+
 const (
 	MetadataRunOutcome = "runOutcome"
 	RunOutcomeQuiet    = "quiet"
@@ -355,6 +369,7 @@ const (
 	SignalWorkflowNodeExecResult   SignalType = "workflow_node_execution_result"
 	SignalWorkflowMapProgress      SignalType = "workflow_map_progress"
 	SignalWorkflowExecutionResult  SignalType = "workflow_execution_result"
+	SignalWorkflowWaiting          SignalType = "workflow_waiting"
 	SignalDeepResearchProgress     SignalType = "deep_research_progress"
 	SignalRAGInfoUpdate            SignalType = "rag_info_update"
 	SignalDeepResearchReport       SignalType = "deep_research_report"
@@ -701,6 +716,8 @@ const (
 	PropDelegatingAgentName = "delegating_agent_name"
 	PropGatewayCapabilities = "gatewayCapabilities"
 	PropTraceID             = "traceId"
+	PropTraceParent         = "traceparent"
+	PropTraceState          = "tracestate"
 	PropEventSeq            = "eventSeq"
 	PropPublisherID         = "publisherId"
 	PropTrigger             = "trigger"
@@ -817,6 +834,12 @@ func EncodeUserProperties(up *UserProperties) map[string]string {
 	}
 	if up.TraceID != "" {
 		m[PropTraceID] = up.TraceID
+	}
+	if up.TraceParent != "" {
+		m[PropTraceParent] = up.TraceParent
+	}
+	if up.TraceState != "" {
+		m[PropTraceState] = up.TraceState
 	}
 	if up.Trigger != "" {
 		m[PropTrigger] = up.Trigger
@@ -959,12 +982,20 @@ type UserInputRequestData struct {
 	Surface   json.RawMessage `json:"surface"`
 }
 
+type WorkflowWaitingData struct {
+	Type  string `json:"type"`
+	Until string `json:"until,omitempty"`
+}
+
 type UserInputResponseData struct {
 	Type      string         `json:"type"`
 	RequestID string         `json:"request_id"`
 	Status    string         `json:"status"`
 	Data      map[string]any `json:"data"`
+	Reason    string         `json:"reason,omitempty"`
 }
+
+const HILAnswerReasonMaxRunes = 500
 
 const (
 	NotifyModeNotify = "notify"
@@ -1171,6 +1202,8 @@ func DecodeUserProperties(m map[string]string) UserProperties {
 	up.AuthToken = m[PropAuthToken]
 	up.DelegatingAgentName = m[PropDelegatingAgentName]
 	up.TraceID = m[PropTraceID]
+	up.TraceParent = m[PropTraceParent]
+	up.TraceState = m[PropTraceState]
 	up.Trigger = m[PropTrigger]
 	up.RootKind = m[PropRootKind]
 	up.RootID = m[PropRootID]

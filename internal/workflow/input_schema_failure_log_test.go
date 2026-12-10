@@ -17,6 +17,7 @@ import (
 )
 
 func TestFailureLogText(t *testing.T) {
+	t.Parallel()
 	quoted := structured.InputValidationFailedPrefix + "'CANARY-secret' does not match pattern"
 
 	if got := failureLogText(quoted); strings.Contains(got, "CANARY") || !strings.Contains(got, "input validation failure") {
@@ -31,6 +32,7 @@ func TestFailureLogText(t *testing.T) {
 }
 
 func TestPeerFailure_KeepsItsTextAndMasksOnlyTheLogForm(t *testing.T) {
+	t.Parallel()
 	cause := errors.New(structured.InputValidationFailedPrefix + "'CANARY-secret' does not match pattern")
 	failure := peerFailure{cause}
 
@@ -49,6 +51,7 @@ func TestPeerFailure_KeepsItsTextAndMasksOnlyTheLogForm(t *testing.T) {
 }
 
 func TestTruncateRunes_CutsOnRuneBoundary(t *testing.T) {
+	t.Parallel()
 	got := truncateRunes(strings.Repeat("é", 5000), 100)
 
 	if !utf8.ValidString(got) {
@@ -63,6 +66,7 @@ func TestTruncateRunes_CutsOnRuneBoundary(t *testing.T) {
 }
 
 func TestRequiredInputHint_NamesAllowedTypesOfANullableField(t *testing.T) {
+	t.Parallel()
 	schema := map[string]any{
 		"properties": map[string]any{"note": map[string]any{"type": []any{"string", "null"}}},
 		"required":   []any{"note"},

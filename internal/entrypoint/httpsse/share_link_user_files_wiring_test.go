@@ -108,7 +108,7 @@ func (w *shareWiring) serve(method, target, user, body string) *httptest.Respons
 
 func (w *shareWiring) share(sessionID, user string) string {
 	w.t.Helper()
-	rec := w.serve(http.MethodPost, "/api/v1/share/"+sessionID, user, "")
+	rec := w.serve(http.MethodPost, "/api/v1/share/"+sessionID, user, orgShareBody)
 	var link SharedLinkResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &link); err != nil || rec.Code != http.StatusCreated {
 		w.t.Fatalf("create share: %d %s", rec.Code, rec.Body.String())

@@ -91,12 +91,12 @@ func volumeMove(_ context.Context, params volumeMoveParams, tc *sdk.ToolContext)
 
 	if params.CreateParents {
 		if err := os.MkdirAll(filepath.Dir(absTo), 0o755); err != nil {
-			return sdk.Error(fmt.Sprintf("mkdir parents for %s: %v", params.To, err)), nil
+			return writeFailure(err, fmt.Sprintf("mkdir parents for %s: %v", params.To, err)), nil
 		}
 	}
 
 	if err := os.Rename(absFrom, absTo); err != nil {
-		return sdk.Error(fmt.Sprintf("move %s -> %s: %v", params.From, params.To, err)), nil
+		return writeFailure(err, fmt.Sprintf("move %s -> %s: %v", params.From, params.To, err)), nil
 	}
 	return sdk.OK(fmt.Sprintf("moved %s -> %s\n", params.From, params.To)), nil
 }

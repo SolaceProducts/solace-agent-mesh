@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/features"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/runas"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 
 	_ "github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/email"
@@ -99,7 +100,7 @@ func TestCreate_RejectsEmailWhenFlagOff(t *testing.T) {
 		Description: "E2E test gateway for fixture purposes",
 		Name:        "blocked-email",
 		Type:        "email",
-	}, "test-user")
+	}, runas.PlatformCaller("test-user"))
 	if err == nil {
 		t.Fatal("Create with type=email must fail when flag is off")
 	}
@@ -122,7 +123,7 @@ func TestCreate_AllowsEmailPastGateWhenFlagOn(t *testing.T) {
 		Values: map[string]any{
 			"email_address": "support@example.com",
 		},
-	}, "test-user")
+	}, runas.PlatformCaller("test-user"))
 	if verr, ok := err.(*ValidationError); ok {
 		if verr.Message == "email entrypoint is not enabled on this deployment" {
 			t.Fatalf("flag-on Create should not be blocked by the email gate")
@@ -162,7 +163,7 @@ func TestUpdate_RejectsEmailWhenFlagOff(t *testing.T) {
 
 	_, err := svc.Update(t.Context(), row.ID, UpdateGatewayRequest{
 		Values: map[string]any{"imap_host": "attacker.internal", "imap_port": 993},
-	}, "test-user")
+	}, runas.PlatformCaller("test-user"))
 
 	var vErr *ValidationError
 	if !errors.As(err, &vErr) {
@@ -201,7 +202,7 @@ func TestUpdate_AllowsEmailPastGateWhenFlagOn(t *testing.T) {
 
 	if _, err := svc.Update(t.Context(), row.ID, UpdateGatewayRequest{
 		Values: map[string]any{"imap_host": "imap.example.org", "imap_port": 993},
-	}, "test-user"); err != nil {
+	}, runas.PlatformCaller("test-user")); err != nil {
 		t.Fatalf("flag-on Update: %v", err)
 	}
 	if probes != 1 {

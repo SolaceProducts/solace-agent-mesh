@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -380,12 +381,34 @@ func (s *SQLStore) appendMessagesReserveThenInsert(ctx context.Context, key msgK
 	return base, nil
 }
 
+const (
+	compactRolePrefix = `{"Role":"`
+	compactUserPrefix = `{"Role":"user",`
+)
+
+var userMessagesQuery = `SELECT message FROM session_messages
+	WHERE app_name = ? AND user_id = ? AND session_id = ?
+	AND (substr(message, 1, ` + strconv.Itoa(len(compactRolePrefix)) + `) <> ?
+		OR substr(message, 1, ` + strconv.Itoa(len(compactUserPrefix)) + `) = ?)
+	ORDER BY seq`
+
+func (s *SQLStore) UserMessages(ctx context.Context, appName, userID, sessionID string) ([]Message, error) {
+	msgs, err := s.queryMessages(ctx, userMessagesQuery, appName, userID, sessionID, compactRolePrefix, compactUserPrefix)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(msgs, func(m Message) bool { return m.Role != "user" }), nil
+}
+
 func (s *SQLStore) loadMessages(ctx context.Context, appName, userID, sessionID string) ([]Message, error) {
-	rows, err := s.db.QueryContext(ctx,
+	return s.queryMessages(ctx,
 		`SELECT message FROM session_messages
 		 WHERE app_name = ? AND user_id = ? AND session_id = ? ORDER BY seq`,
-		appName, userID, sessionID,
-	)
+		appName, userID, sessionID)
+}
+
+func (s *SQLStore) queryMessages(ctx context.Context, query string, args ...any) ([]Message, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("load messages: %w", err)
 	}
@@ -1068,6 +1091,8 @@ func insertPendingCall(ctx context.Context, tx *dbutil.Tx, c *PendingCall) error
 func (s *SQLStore) Dialect() string {
 	return s.db.Dialect()
 }
+
+func (s *SQLStore) DB() *dbutil.DB { return s.db }
 
 func (s *SQLStore) LookupPendingCall(ctx context.Context, agentName, corrID string) (*PendingCall, error) {
 	var pc PendingCall

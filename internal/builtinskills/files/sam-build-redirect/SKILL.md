@@ -24,4 +24,4 @@ Never build, design or plan the component yourself. Don't write YAML, agent inst
 
 ## Outside the web UI
 
-When the system prompt has an **"Entrypoint Redirect Capability"** note saying redirect buttons can't be rendered (Slack, Teams, MCP, REST), no button appears. Reply in one short message that building Agent Mesh components is only available in the Builder in the Agent Mesh web UI. You may call the tool once, but don't describe a destination page, don't retry, and never build the component yourself.
+When the system prompt has an **"Entrypoint Redirect Capability"** note saying redirect buttons can't be rendered, no button appears. Reply in one short message that building Agent Mesh components is only available in the Builder in the Agent Mesh web UI. You may call the tool once, but don't describe a destination page, don't retry, and never build the component yourself.

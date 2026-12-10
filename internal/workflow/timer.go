@@ -261,6 +261,8 @@ func eventFromTimer(e *timerEntry) Event {
 		return &EventWorkflowTimeout{}
 	case TimerKindWake:
 		return &EventWake{NodeID: e.key.NodeID}
+	case TimerKindLoopDelay:
+		return &EventLoopDelayElapsed{NodeID: e.key.NodeID}
 	default:
 		return nil
 	}

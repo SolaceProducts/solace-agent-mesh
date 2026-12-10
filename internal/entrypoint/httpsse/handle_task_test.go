@@ -517,6 +517,40 @@ func TestTaskToStatusResponse_UnreadableTriggerSourceStillReturnsTheRest(t *test
 	}
 }
 
+func TestHandleTaskList_ARowCarriesItsTraceIDOnlyWhenOneWasRecorded(t *testing.T) {
+	th, repo, _, _, _ := setupTaskHandler(t)
+	trace := idgen.New()
+	traced := &store.Task{ID: idgen.New(), UserID: "list-trace@example.com", StartTime: 1700000000002, ExecutionMode: "foreground", Kind: store.TaskKindNormal, TraceID: &trace}
+	beforeUpgrade := &store.Task{ID: idgen.New(), UserID: traced.UserID, StartTime: 1700000000001, ExecutionMode: "foreground", Kind: store.TaskKindNormal}
+	for _, task := range []*store.Task{traced, beforeUpgrade} {
+		if err := repo.Create(context.Background(), task); err != nil {
+			t.Fatalf("create task: %v", err)
+		}
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/tasks", th.handleList)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, withIdentity(httptest.NewRequest(http.MethodGet, "/api/v1/tasks", nil), traced.UserID))
+	var resp PaginatedResponse[map[string]any]
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil || len(resp.Data) != 2 {
+		t.Fatalf("list: %d %v, %d rows", rec.Code, err, len(resp.Data))
+	}
+	if got := resp.Data[0]["traceId"]; got != trace {
+		t.Errorf("traceId = %v, want %s", got, trace)
+	}
+	if got, ok := resp.Data[1]["traceId"]; ok {
+		t.Errorf("a task recorded without a trace id carries traceId %v", got)
+	}
+	single, err := repo.GetByID(context.Background(), traced.ID)
+	if err != nil || single == nil {
+		t.Fatalf("get task: %v, %v", single, err)
+	}
+	if got := taskToStatusResponse(single)["traceId"]; got != trace {
+		t.Errorf("single-task traceId = %v, want %s, as the list reports it", got, trace)
+	}
+}
+
 func TestHandleTaskList_RowsSayWhatRanAndWhatStartedThem(t *testing.T) {
 	th, repo, _, _, _ := setupTaskHandler(t)
 	str := func(s string) *string { return &s }

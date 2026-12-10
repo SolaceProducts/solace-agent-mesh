@@ -10,6 +10,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func TestValidateAdditionalConfigurationsTier2_RecognisedKeyWrongType(t *testing.T) {
@@ -435,6 +437,86 @@ func TestValidateAdditionalConfigurationsTier2_WelcomeSuggestionsItemTypeMismatc
 	}
 	if !containsAnyDetail(ve, "expected boolean") {
 		t.Errorf("expected detail to say 'expected boolean', got %#v", ve.Details)
+	}
+}
+
+func TestValidateAdditionalConfigurationsTier2_StoredVolumeSlotProblemsAreKeptWithAWarningOnlyWhileTheVolumesAreUnchanged(t *testing.T) {
+	t.Parallel()
+
+	const kept = "; kept because this save does not change the stored value, and it will be refused once changed"
+	type outcome struct {
+		Warnings []string
+		Refused  []string
+	}
+	cases := []struct {
+		name   string
+		raw    string
+		stored string
+		want   outcome
+	}{
+		{
+			name:   "an unchanged slot that breaks a slot rule",
+			raw:    `{"volumes":[{"name":"ws","provision":"auto_create","ttl":"abc"}]}`,
+			stored: `{"volumes":[{"name":"ws","provision":"auto_create","ttl":"abc"}]}`,
+			want:   outcome{Warnings: []string{`additionalConfigurations: volumes[0].ttl: "abc" is not a duration such as 24h or 30m` + kept}},
+		},
+		{
+			name:   "an unchanged slot with a string allow_exec",
+			raw:    `{"volumes":[{"name":"ws","provision":"prompt_user","allow_exec":"true"}]}`,
+			stored: `{"volumes":[{"name":"ws","provision":"prompt_user","allow_exec":"true"}]}`,
+			want:   outcome{Warnings: []string{"additionalConfigurations: volumes[0].allow_exec: expected boolean, got string" + kept}},
+		},
+		{
+			name:   "an unchanged slot with a numeric ttl",
+			raw:    `{"volumes":[{"name":"ws","provision":"prompt_user","ttl":3600}]}`,
+			stored: `{"volumes":[{"name":"ws","provision":"prompt_user","ttl":3600}]}`,
+			want:   outcome{Warnings: []string{"additionalConfigurations: volumes[0].ttl: expected string, got number" + kept}},
+		},
+		{
+			name:   "an unchanged slot that is not an object",
+			raw:    `{"volumes":["ws"]}`,
+			stored: `{"volumes":["ws"]}`,
+			want:   outcome{Warnings: []string{"additionalConfigurations: volumes[0]: expected object, got string" + kept}},
+		},
+		{
+			name:   "a stored bad slot changed to another bad value",
+			raw:    `{"volumes":[{"name":"ws","provision":"auto_create","ttl":"xyz"}]}`,
+			stored: `{"volumes":[{"name":"ws","provision":"auto_create","ttl":"abc"}]}`,
+			want:   outcome{Refused: []string{`volumes[0].ttl: "xyz" is not a duration such as 24h or 30m`}},
+		},
+		{
+			name:   "another slot edited while the stored bad slot stays",
+			raw:    `{"volumes":[{"name":"bad","provision":"foo"},{"name":"ok","provision":"prompt_user","description":"new"}]}`,
+			stored: `{"volumes":[{"name":"bad","provision":"foo"},{"name":"ok","provision":"prompt_user"}]}`,
+			want:   outcome{Refused: []string{`volumes[0].provision: unknown provision "foo"; use static, auto_create or prompt_user`}},
+		},
+		{
+			name: "a new slot with a string allow_exec",
+			raw:  `{"volumes":[{"name":"ws","provision":"prompt_user","allow_exec":"true"}]}`,
+			want: outcome{Refused: []string{"volumes[0].allow_exec: expected boolean, got string"}},
+		},
+		{
+			name:   "an unchanged wrong type outside volumes",
+			raw:    `{"supportsStreaming":"yes"}`,
+			stored: `{"supportsStreaming":"yes"}`,
+			want:   outcome{Refused: []string{"supportsStreaming: expected boolean, got string"}},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			warnings, err := validateAdditionalConfigurationsTier2(json.RawMessage(tc.raw), json.RawMessage(tc.stored), false)
+			got := outcome{Warnings: warnings}
+			if ve, isValidation := errors.AsType[*ValidationError](err); isValidation {
+				got.Refused = ve.Details["additionalConfigurations"]
+			} else if err != nil {
+				t.Fatalf("err = %v, want nil or a *ValidationError", err)
+			}
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("outcome (-want +got):\n%s", diff)
+			}
+		})
 	}
 }
 

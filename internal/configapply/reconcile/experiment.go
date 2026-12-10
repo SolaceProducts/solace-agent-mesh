@@ -10,11 +10,16 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
+	"sync"
+
+	"github.com/google/uuid"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/configapply/generic"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/configapply/resolve"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/configapply/translate"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/configapply/wire"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/apiv2"
 	evalplatform "github.com/SolaceProducts/solace-agent-mesh/internal/platform/eval"
 )
 
@@ -62,6 +67,8 @@ type experimentKindPlan struct {
 	Updates   []experimentOp
 	Unchanged []experimentOp
 	Deletes   []experimentOp
+
+	modelsThisApplyCreates map[string]struct{}
 }
 
 type experimentOp struct {
@@ -146,6 +153,11 @@ func planExperiments(desired []resolve.ResolvedResource, actual []wire.Experimen
 		if err := generic.ResolveForward(&create, xref); err != nil {
 			return nil, fmt.Errorf("experiment %q: %w", r.Name, err)
 		}
+		models, modelErr := experimentModelsByID(create.Models, hooks.LookupModelID, hooks.DescribeModel)
+		if modelErr != nil {
+			return nil, fmt.Errorf("experiment %q (%s): %w", r.Name, r.SourceFile, modelErr)
+		}
+		create.Models = models
 		if _, dup := live[r.Name]; dup {
 			return nil, fmt.Errorf("duplicate experiment name %q in resolved resources", r.Name)
 		}
@@ -239,11 +251,117 @@ func normalizeRunAsForHash(v *string) string {
 	return principal
 }
 
+func experimentModelsByID(models []apiv2.ExperimentModel, lookup func(ref string) (string, error),
+	describe func(id string) (alias, modelName string, known bool)) ([]apiv2.ExperimentModel, error) {
+	if lookup == nil || len(models) == 0 {
+		return models, nil
+	}
+	out := slices.Clone(models)
+	for i, m := range out {
+		if ptrString(m.ModelConfigID) == "" {
+			continue
+		}
+		id, err := lookup(*m.ModelConfigID)
+		if err != nil {
+			return nil, err
+		}
+		out[i].ModelConfigID = &id
+		if describe == nil {
+			continue
+		}
+		if alias, modelName, known := describe(id); known {
+			out[i].Alias, out[i].Model = alias, modelName
+		}
+	}
+	return out, nil
+}
+
+type experimentModelRefs struct {
+	listed  func() (*ModelRefNamer, error)
+	pending map[string]struct{}
+}
+
+func newExperimentModelRefs(listModels func() ([]wire.ModelResponse, error), modelsThisApplyCreates map[string]struct{}) *experimentModelRefs {
+	return &experimentModelRefs{
+		listed: sync.OnceValues(func() (*ModelRefNamer, error) {
+			models, err := listModels()
+			if err != nil {
+				return nil, err
+			}
+			return NewModelRefNamer(models), nil
+		}),
+		pending: modelsThisApplyCreates,
+	}
+}
+
+func experimentModelIDLookup(listModels func() ([]wire.ModelResponse, error), modelsThisApplyCreates map[string]struct{}) func(ref string) (string, error) {
+	return newExperimentModelRefs(listModels, modelsThisApplyCreates).lookupID
+}
+
+func (r *experimentModelRefs) lookupID(ref string) (string, error) {
+	models, err := r.listed()
+	if err != nil {
+		if isUUID(ref) {
+			return ref, nil
+		}
+		return "", fmt.Errorf("list models to resolve model %q: %w", ref, err)
+	}
+	if id, known := models.ID(ref); known {
+		return id, nil
+	}
+	if _, pending := r.pending[ref]; pending || isUUID(ref) {
+		return ref, nil
+	}
+	return "", fmt.Errorf("model %q not found on platform and not declared in the desired manifest", ref)
+}
+
+func (r *experimentModelRefs) describe(id string) (alias, modelName string, known bool) {
+	models, err := r.listed()
+	if err != nil {
+		return "", "", false
+	}
+	return models.Describe(id)
+}
+
+func (r *experimentModelRefs) idRef(ref string) (alias string, isID, known bool) {
+	if _, pending := r.pending[ref]; pending {
+		return "", false, false
+	}
+	models, err := r.listed()
+	if err != nil {
+		return "", false, false
+	}
+	return models.IDRef(ref)
+}
+
+func isUUID(ref string) bool {
+	_, err := uuid.Parse(ref)
+	return err == nil
+}
+
+func modelCreateNameSet(p *kindPlan) map[string]struct{} {
+	if p == nil {
+		return nil
+	}
+	set := make(map[string]struct{}, len(p.Creates))
+	for _, op := range p.Creates {
+		set[op.Name] = struct{}{}
+	}
+	return set
+}
+
 func normalizeExperimentModels(models []map[string]any) []map[string]any {
 	if len(models) == 0 {
 		return nil
 	}
-	return models
+	out := make([]map[string]any, len(models))
+	for i, m := range models {
+		if id, _ := m["modelConfigId"].(string); id != "" {
+			m = map[string]any{"modelConfigId": id}
+		}
+		out[i] = m
+	}
+	return out
 }
 
 func convertExperimentPlan(gp *generic.KindPlan, live map[string]wire.CreateExperimentRequest, actual map[string]wire.ExperimentResponse) (*experimentKindPlan, error) {
@@ -339,20 +457,64 @@ func resolvePlaceholderExperimentRefs(ctx context.Context, c *Client, plan *expe
 	for _, e := range evaluators {
 		evByName[e.Name] = e.ID
 	}
+	pendingModels, err := experimentPlaceholderModels(ctx, c, plan)
+	if err != nil {
+		return err
+	}
 	for i := range plan.Creates {
-		if err := rewriteExperimentCreateRefs(&plan.Creates[i], dsByName, evByName); err != nil {
+		if err := rewriteExperimentCreateRefs(&plan.Creates[i], dsByName, evByName, pendingModels); err != nil {
 			return err
 		}
 	}
 	for i := range plan.Updates {
-		if err := rewriteExperimentUpdateRefs(&plan.Updates[i], dsByName, evByName); err != nil {
+		if err := rewriteExperimentUpdateRefs(&plan.Updates[i], dsByName, evByName, pendingModels); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func rewriteExperimentCreateRefs(op *experimentOp, dsByName, evByName map[string]string) error {
+func experimentPlaceholderModels(ctx context.Context, c *Client, plan *experimentKindPlan) (map[string]wire.ModelResponse, error) {
+	isPending := func(m apiv2.ExperimentModel) bool {
+		_, pending := plan.modelsThisApplyCreates[ptrString(m.ModelConfigID)]
+		return pending
+	}
+	named := slices.ContainsFunc(slices.Concat(plan.Creates, plan.Updates), func(op experimentOp) bool {
+		return slices.ContainsFunc(op.Create.Models, isPending)
+	})
+	if !named {
+		return nil, nil
+	}
+	models, err := c.ListModels(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list models for experiment placeholder resolution: %w", err)
+	}
+	pendingModels := make(map[string]wire.ModelResponse, len(plan.modelsThisApplyCreates))
+	for alias := range plan.modelsThisApplyCreates {
+		pendingModels[alias] = wire.ModelResponse{}
+	}
+	for _, m := range models {
+		if _, pending := pendingModels[m.Alias]; pending {
+			pendingModels[m.Alias] = m
+		}
+	}
+	return pendingModels, nil
+}
+
+func rewriteExperimentCreateRefs(op *experimentOp, dsByName, evByName map[string]string, pendingModels map[string]wire.ModelResponse) error {
+	models := slices.Clone(op.Create.Models)
+	for i, m := range models {
+		ref := ptrString(m.ModelConfigID)
+		created, pending := pendingModels[ref]
+		if !pending {
+			continue
+		}
+		if created.ID == "" {
+			return fmt.Errorf("experiment %q references model %q, which this apply was to create, but the model is not present on the platform after the model apply phase; see the failure reported for that model", op.Name, ref)
+		}
+		models[i] = apiv2.ExperimentModel{ModelConfigID: &created.ID, Alias: created.Alias, Model: ptrString(created.ModelName)}
+	}
+	op.Create.Models = models
 	ds, err := rewritePlaceholderID(op.Create.DatasetID, dsByName, "experiment", op.Name, "dataset")
 	if err != nil {
 		return err
@@ -373,9 +535,12 @@ func rewriteExperimentCreateRefs(op *experimentOp, dsByName, evByName map[string
 	return nil
 }
 
-func rewriteExperimentUpdateRefs(op *experimentOp, dsByName, evByName map[string]string) error {
-	if err := rewriteExperimentCreateRefs(op, dsByName, evByName); err != nil {
+func rewriteExperimentUpdateRefs(op *experimentOp, dsByName, evByName map[string]string, pendingModels map[string]wire.ModelResponse) error {
+	if err := rewriteExperimentCreateRefs(op, dsByName, evByName, pendingModels); err != nil {
 		return err
+	}
+	if op.Patch.Models.Set && !op.Patch.Models.Null {
+		op.Patch.Models.Value = op.Create.Models
 	}
 	if op.Patch.DatasetID.Set {
 		op.Patch.DatasetID.Value = op.Create.DatasetID

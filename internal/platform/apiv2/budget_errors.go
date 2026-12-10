@@ -26,6 +26,8 @@ var budgetConflictSentences = map[entplatform.BudgetConflictReason]string{
 	entplatform.BudgetConflictTopUpUnlimited:        "The budget that applies to this subject is unlimited, so a top-up would have no effect. Set an amount on it first.",
 	entplatform.BudgetConflictTopUpNoBudget:         "No budget applies to this subject, so there is no limit to add to. Set a default budget first.",
 	entplatform.BudgetConflictTopUpPeriodChanged:    "A new budget period started while this was being saved, and an additional amount has already been granted for it. Saving again replaces that amount for the new period.",
+	entplatform.BudgetConflictManaged:               "This budget is managed elsewhere, as its managedBy field names. Change it there.",
+	entplatform.BudgetConflictManagedAssignment:     "This user's budget assignment is managed elsewhere, as the managedBy field of their budget names. Change it there.",
 }
 
 func explainBudgetConflict(err error, fallback string) error {

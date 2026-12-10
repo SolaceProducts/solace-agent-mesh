@@ -11,7 +11,10 @@ import json
 import os
 import tempfile
 
+import pytest
+
 from sam_tool_sdk.context_facade import SandboxToolContextFacade
+from sam_tool_sdk.tool_options import VolumeMount
 
 def _make_facade(**overrides) -> SandboxToolContextFacade:
     with tempfile.TemporaryDirectory() as tmp:
@@ -73,3 +76,17 @@ def test_user_profile_tolerates_invalid_blob() -> None:
 def test_user_profile_non_object_blob_is_ignored() -> None:
     facade = _make_facade(a2a_user_config="[1, 2, 3]")
     assert facade.user_profile == {}
+
+@pytest.mark.parametrize(
+    "mount, asked, want",
+    [
+        ({"volume_id": "v1", "mount_path": "/workspace", "declared_path": "/workspace"}, "/workspace", "/workspace"),
+        ({"volume_id": "v1", "mount_path": "/data/volumes/v1/data", "declared_path": "/workspace"}, "/workspace", "/data/volumes/v1/data"),
+        ({"volume_id": "v1", "mount_path": "/data/volumes/v1/data"}, "/data/volumes/v1/data", "/data/volumes/v1/data"),
+        ({"volume_id": "v1", "mount_path": "/data/volumes/v1/data", "declared_path": "/workspace"}, "/cache", None),
+    ],
+    ids=["bwrap", "direct mode by declared path", "by host path", "undeclared path"],
+)
+def test_get_volume_mount_path(mount: dict, asked: str, want: object) -> None:
+    facade = _make_facade(volume_mounts=[VolumeMount.from_dict(mount)])
+    assert facade.get_volume_mount_path(asked) == want

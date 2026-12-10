@@ -10,13 +10,11 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"maps"
 	"strings"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/budget"
 	platpkg "github.com/SolaceProducts/solace-agent-mesh/internal/platform"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
-	"github.com/SolaceProducts/solace-agent-mesh/internal/samapp"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/spend"
 )
 
@@ -58,8 +56,15 @@ type probeConfig struct {
 	configID    string
 }
 
-func (h *modelConfigHandler) buildProbeConfig(ctx context.Context, req *ModelConfigTestRequest, authConfig map[string]any) (*probeConfig, error) {
+func (h *modelConfigHandler) buildProbeConfig(ctx context.Context, sent *ModelConfigTestRequest, authConfig map[string]any) (*probeConfig, error) {
+	req := new(*sent)
+	req.APIBase = strings.TrimSpace(req.APIBase)
 	modelName := strings.TrimSpace(req.ModelName)
+	if req.APIBase != "" {
+		if err := platpkg.RequireAPIBase(req.APIBase); err != nil {
+			return nil, err
+		}
+	}
 	if req.ModelID != "" {
 		mc, err := h.svc.repo.GetByID(ctx, req.ModelID)
 		if err != nil {
@@ -73,8 +78,22 @@ func (h *modelConfigHandler) buildProbeConfig(ctx context.Context, req *ModelCon
 		if params == nil {
 			params = parseJSONMap(mc.ModelParams)
 		}
+		if refused := refuseHostReads(ctx, h.logger, auth, params, mc); refused != nil {
+			return nil, refused
+		}
 		raw := buildRawConfigForProbe(mc, req.Provider, modelName, apiBase, auth, params)
-		samapp.WithModelParams(raw, params)
+		check := storedModelSecretsCheck{
+			modelID:            mc.ID,
+			operation:          operationTestConnection,
+			savedDestination:   platpkg.ToRawLiteLLMConfig(mc),
+			sendingDestination: raw,
+			storedAuth:         parseJSONMap(mc.ModelAuthConfig),
+			sendingAuth:        auth,
+			sentAuth:           authConfig,
+		}
+		if refused := check.refusal(ctx, h.logger); refused != nil {
+			return nil, refused
+		}
 		provider, modelType, err := platpkg.StoredTestTarget(mc.ModelType, mc.Provider, req.Provider)
 		if err != nil {
 			return nil, err
@@ -88,6 +107,9 @@ func (h *modelConfigHandler) buildProbeConfig(ctx context.Context, req *ModelCon
 
 	if req.Provider == "" {
 		return nil, &ValidationError{Message: errProviderRequired, Field: "provider"}
+	}
+	if refused := refuseHostReads(ctx, h.logger, authConfig, req.ModelParams, nil); refused != nil {
+		return nil, refused
 	}
 	if authType, _ := authConfig["type"].(string); authType == "" {
 		return nil, &ValidationError{Message: "authConfig.type is required", Field: "authConfig"}
@@ -107,8 +129,7 @@ func (h *modelConfigHandler) buildProbeConfig(ctx context.Context, req *ModelCon
 		raw["api_base"] = req.APIBase
 	}
 	platpkg.WriteAuthConfigToRaw(raw, authConfig)
-	maps.Copy(raw, req.ModelParams)
-	samapp.WithModelParams(raw, req.ModelParams)
+	platpkg.WriteModelParamsToRaw(raw, req.ModelParams)
 	return &probeConfig{raw: raw, modelParams: req.ModelParams, provider: req.Provider, modelType: modelType}, nil
 }
 
@@ -133,7 +154,7 @@ func buildRawConfigForProbe(mc *store.ModelConfiguration, providerOverride, mode
 		raw["api_base"] = apiBase
 	}
 	platpkg.WriteAuthConfigToRaw(raw, auth)
-	maps.Copy(raw, params)
+	platpkg.WriteModelParamsToRaw(raw, params)
 	if mc.MaxInputTokens != nil {
 		raw["max_input_tokens"] = *mc.MaxInputTokens
 	}

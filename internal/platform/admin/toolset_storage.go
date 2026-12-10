@@ -40,13 +40,6 @@ func (s *toolsetStorage) get(ctx context.Context, key string) (io.ReadCloser, er
 	return rc, nil
 }
 
-func (s *toolsetStorage) delete(ctx context.Context, key string) error {
-	if err := s.store.Delete(ctx, key); err != nil {
-		return fmt.Errorf("toolset delete %s: %w", key, err)
-	}
-	return nil
-}
-
 func packageKey(namespace, packageName string) string {
 	if namespace != "" {
 		return fmt.Sprintf("%s/str-runtime/toolsets/%s/package.zip", namespace, packageName)

@@ -25,14 +25,14 @@ func isUnfinishedExecution(exec *store.ScheduledTaskExecution) bool {
 
 func limitError(limit entrypoint.TaskLimit, value int) *scheduledTaskFieldError {
 	if err := limit.Check(value); err != nil {
-		return badRequest(err.Error())
+		return badField(limit.Field, err.Error())
 	}
 	return nil
 }
 
 func validateTaskMessage(raw json.RawMessage) *scheduledTaskFieldError {
 	if err := entrypoint.ValidateTaskMessage(raw); err != nil {
-		return badRequest(err.Error())
+		return badField("taskMessage", err.Error())
 	}
 	return nil
 }
@@ -43,7 +43,7 @@ func validateTaskMetadata(raw json.RawMessage) *scheduledTaskFieldError {
 	}
 	var meta map[string]any
 	if json.Unmarshal(raw, &meta) != nil {
-		return badRequest("taskMetadata must be an object or null")
+		return badField("taskMetadata", "taskMetadata must be an object or null")
 	}
 	return nil
 }

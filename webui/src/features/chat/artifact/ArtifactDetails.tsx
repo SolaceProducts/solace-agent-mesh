@@ -4,7 +4,7 @@
 // included in the LICENSE file.
 
 import React, { useContext, useMemo, useState } from "react";
-import { Download, Info, Trash } from "lucide-react";
+import { Download, Info, Maximize2, Trash } from "lucide-react";
 
 import { ChatContext } from "@/providers/contexts/ChatContext";
 
@@ -19,6 +19,7 @@ interface ArtifactDetailsProps {
     isExpanded?: boolean;
     onDelete?: () => void;
     onDownload?: (artifact: ArtifactInfo) => Promise<void>;
+    onOpenFullPage?: () => void;
     setIsExpanded?: (expanded: boolean) => void;
     badge?: {
         label: string;
@@ -28,7 +29,7 @@ interface ArtifactDetailsProps {
     } | null;
 }
 
-export const ArtifactDetails: React.FC<ArtifactDetailsProps> = ({ artifactInfo, isPreview = false, isExpanded = false, onDelete, onDownload, setIsExpanded, badge }) => {
+export const ArtifactDetails: React.FC<ArtifactDetailsProps> = ({ artifactInfo, isPreview = false, isExpanded = false, onDelete, onDownload, onOpenFullPage, setIsExpanded, badge }) => {
     const ctx = useContext(ChatContext);
     const versions = useMemo(() => ctx?.previewedArtifactAvailableVersions ?? [], [ctx?.previewedArtifactAvailableVersions]);
     const currentPreviewedVersionNumber = ctx?.currentPreviewedVersionNumber;
@@ -85,6 +86,20 @@ export const ArtifactDetails: React.FC<ArtifactDetailsProps> = ({ artifactInfo, 
                         tooltip={isExpanded ? "Collapse Details" : "Expand Details"}
                     >
                         <Info />
+                    </Button>
+                )}
+                {onOpenFullPage && (
+                    <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={e => {
+                            e.stopPropagation();
+                            e.preventDefault();
+                            onOpenFullPage();
+                        }}
+                        tooltip="Open full page"
+                    >
+                        <Maximize2 />
                     </Button>
                 )}
                 {onDownload && (

@@ -87,6 +87,7 @@ func (w *Worker) publishSkillInit(ctx context.Context, skill *SkillEntry) {
 		ResourceCount:    skill.ResourceCount,
 		ReferenceCount:   skill.ReferenceCount,
 		AssetCount:       skill.AssetCount,
+		ContentHash:      w.loadedSkillHash(skill.Name),
 	}
 
 	if skill.BundledToolManifest != nil {
@@ -264,18 +265,7 @@ func (w *Worker) reconcileSkillChanges(ctx context.Context) bool {
 	if len(changed) > 0 {
 		w.publishSkillInitsForNames(ctx, changed)
 	}
-	for name := range diff.Removed {
-		w.publishSkillRemoved(ctx, name)
-	}
 	return true
-}
-
-func (w *Worker) publishSkillRemoved(ctx context.Context, skillName string) {
-	params := remotetool.SkillRemovedParams{SkillName: skillName}
-	topic := remotetool.SkillRemovedTopic(w.cfg.Namespace, skillName)
-	if w.publishNotification(ctx, topic, remotetool.MethodSkillRemoved, params, "skill removed", "skill", skillName) {
-		w.logger.Info("published skill removed", "skill", skillName, "topic", topic)
-	}
 }
 
 func (w *Worker) registerBundledSkillTools(ctx context.Context) {
@@ -315,9 +305,9 @@ func (w *Worker) registerBundledSkillToolsForSkills(ctx context.Context, skillNa
 		}
 
 		if entry.ToolDir != "" {
-			if err := SetupToolDirWithOptions(ctx, w.runner, entry.ToolDir, entry.isOurs(), w.logger); err != nil {
+			if err := SetupToolDirWithOptions(ctx, w.runner, entry.ToolDir, entry.logsInFull(), w.logger); err != nil {
 				w.logger.Warn("bundled tool setup failed",
-					append(failureLogAttrs(entry.isOurs(), err), append(dirLogAttrs(entry.isOurs(), entry.ToolDir, "toolDir"), "tool", name)...)...)
+					append(failureLogAttrs(entry.logsInFull(), err), append(dirLogAttrs(entry.logsInFull(), entry.ToolDir, "toolDir"), "tool", name)...)...)
 			}
 		}
 
@@ -326,7 +316,7 @@ func (w *Worker) registerBundledSkillToolsForSkills(ctx context.Context, skillNa
 				entry.Executable = resolved
 			} else {
 				w.logger.Warn("bundled tool executable not resolved",
-					append(failureLogAttrs(entry.isOurs(), err), append(dirLogAttrs(entry.isOurs(), entry.Executable, "executable"), "tool", name)...)...)
+					append(failureLogAttrs(entry.logsInFull(), err), append(dirLogAttrs(entry.logsInFull(), entry.Executable, "executable"), "tool", name)...)...)
 			}
 		}
 
@@ -334,7 +324,7 @@ func (w *Worker) registerBundledSkillToolsForSkills(ctx context.Context, skillNa
 			errMsg := classifyUnavailableExecutable(entry.Executable)
 			w.logger.Warn("bundled skill tool executable unavailable; failing discovery",
 				"tool", name, "executable", entry.Executable, "reason", errMsg)
-			w.publishFailedDiscoveryForTool(name, errMsg)
+			w.publishFailedDiscoveryForTool(name, remotetool.BundleKindSkill, entry.ownerSkill, errMsg)
 			continue
 		}
 
@@ -342,7 +332,7 @@ func (w *Worker) registerBundledSkillToolsForSkills(ctx context.Context, skillNa
 			if compatErr := hostExecCompatError(entry.Executable); compatErr != nil {
 				w.logger.Warn("schema discovery failed for bundled skill tool; failing discovery",
 					"tool", name, "executable", entry.Executable, "error", compatErr)
-				w.publishFailedDiscoveryForTool(name, compatErr.Error())
+				w.publishFailedDiscoveryForTool(name, remotetool.BundleKindSkill, entry.ownerSkill, compatErr.Error())
 				continue
 			}
 			discovered, err := probeSchema(w.runner, entry.Executable, entry.ToolDir, PythonPathFor(entry.ToolDir), nil, "--schema")
@@ -355,8 +345,8 @@ func (w *Worker) registerBundledSkillToolsForSkills(ctx context.Context, skillNa
 			} else {
 				err = explainDiscoveryError(entry.Executable, err)
 				w.logger.Warn("schema discovery failed for bundled skill tool; failing discovery",
-					"tool", name, "executable", entry.Executable, "error", err)
-				w.publishFailedDiscoveryForTool(name, err.Error())
+					append(failureLogAttrs(entry.logsInFull(), err), "tool", name, "executable", entry.Executable)...)
+				w.publishFailedDiscoveryForTool(name, remotetool.BundleKindSkill, entry.ownerSkill, err.Error())
 				continue
 			}
 		}
@@ -534,4 +524,27 @@ func skillOwnerFromToolName(toolName string) string {
 		return ""
 	}
 	return toolName[:idx]
+}
+
+func (w *Worker) skillToolsComplete(skillName string) bool {
+	if w.skillRegistry == nil || w.manifest == nil {
+		return false
+	}
+	skill := w.skillRegistry.GetSkill(skillName)
+	if skill == nil {
+		return false
+	}
+	for toolName := range skill.BundledToolManifest {
+		if w.manifest.GetTool(skillName+SkillToolSep+toolName) == nil {
+			return false
+		}
+	}
+	return true
+}
+
+func (w *Worker) loadedSkillHash(skillName string) string {
+	if w.cfg.SkillsDir == "" {
+		return ""
+	}
+	return skillruntime.BundleHash(filepath.Join(w.cfg.SkillsDir, skillName))
 }

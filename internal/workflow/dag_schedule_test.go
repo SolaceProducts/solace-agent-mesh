@@ -16,6 +16,7 @@ import (
 )
 
 func TestDAGExecutor_PublishScheduleRequest(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	brk := broker.NewDevBroker()
 	if err := brk.Connect(ctx); err != nil {

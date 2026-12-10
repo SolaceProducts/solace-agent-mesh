@@ -32,6 +32,35 @@ starts one run per model, and those runs share a runGroupId.`,
 			"CreatedBy":         {Doc: "CreatedBy identifies the user who triggered the run: their email, or their user ID when no email is known."},
 			"CreatedTime":       {Doc: "CreatedTime is when the run was triggered."},
 			"CompletedTime":     {Doc: "CompletedTime is when the run reached completed, completed_with_warnings, failed, or cancelled. Null while it has not."},
+			"Cost":              {Doc: "Cost is the estimated cost of the run, without its evaluators' calls. Null when the caller does not hold the *:*:read_usage scope, when the deployment does not track spend, or when the lookup failed."},
+		},
+	}
+}
+
+func (RunCost) APIDoc() apidoc.Doc {
+	return apidoc.Doc{
+		Type: `RunCost is the estimated cost of evaluation runs: what the agent or workflow
+under evaluation spent answering, including the agents it delegated to, from the
+spend the deployment recorded for their trials and the prices set on the models
+that served them. What the evaluators spent scoring the answers is not included.
+It is an estimate: what you are billed depends on your provider agreement.
+Amounts are decimal strings with 10 fractional digits, in the operator's pricing
+currency.
+
+Only trials sent under a recorded trace are counted, so a trial that was never
+sent is not, and neither are the trials of a run recorded before Agent Mesh began
+recording traces. Only priced trials are added up: a trial is priced once its
+spend is recorded and every call it made has a price; the evaluators' calls do
+not affect it. When pricedTrials is less than trials, total covers pricedTrials
+trials, not all of them. A trial can be counted here while its own result's cost
+is still null, because a result's cost follows stricter rules; see RunResult.cost.
+Spend is recorded asynchronously, and a trial that was stopped can still be
+making calls, so total can rise after the run ends. It falls back once the
+recorded spend expires.`,
+		Fields: map[string]apidoc.Field{
+			"Total":        {Doc: "Total is what the priced trials spent answering, or null when no trial is priced."},
+			"Trials":       {Doc: "Trials is how many trials were sent under a recorded trace."},
+			"PricedTrials": {Doc: "PricedTrials is how many of those trials are priced and added up."},
 		},
 	}
 }

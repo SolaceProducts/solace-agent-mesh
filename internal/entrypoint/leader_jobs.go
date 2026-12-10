@@ -11,9 +11,11 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/SolaceProducts/solace-agent-mesh/internal/auth"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/dbutil"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/store"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/leader"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/volume"
 )
 
 const (
@@ -27,6 +29,10 @@ const (
 	schedulerOverdueAfter = 2 * time.Minute
 
 	mcpOAuthExpiryEvery = time.Minute
+
+	chatOAuthExpiryEvery = time.Minute
+
+	volumeSweepEvery = time.Hour
 )
 
 var _ leader.JobSource = (*GatewayExecutor)(nil)
@@ -38,13 +44,49 @@ func (e *GatewayExecutor) LeaderJobs() []leader.Job {
 		mg.core.UseLeaderIngress()
 	}
 	e.mu.RUnlock()
-	return []leader.Job{
+	return append([]leader.Job{
 		{Name: leader.JobGatewayDataRetention, Every: e.retentionEvery(), OverdueAfter: retentionOverdueAfter, Run: e.sweepRetention()},
+		{Name: leader.JobGatewayVolumeSweep, Every: volumeSweepEvery, Run: e.sweepVolumes},
 		{Name: leader.JobGatewayTaskRecordCleanup, Every: taskRecordSweepInterval, Run: e.forEachRunning((*GatewayCore).cleanUpTaskRecords)},
 		{Name: leader.JobGatewayAsyncIndexes, Every: asyncIndexBuildEvery, OverdueAfter: leader.NeverOverdue, Run: e.asyncIndexBuilder()},
 		{Name: leader.JobGatewayLeaderIngress, Every: leaderIngressTick, Run: e.runLeaderIngress},
 		{Name: leader.JobGatewayScheduler, Every: schedulerTick, OverdueAfter: schedulerOverdueAfter, Run: e.forEachRunning((*GatewayCore).runScheduler)},
 		{Name: leader.JobGatewayMCPOAuthExpiry, Every: mcpOAuthExpiryEvery, Run: e.forEachRunning((*GatewayCore).deleteExpiredMCPOAuth)},
+		{Name: leader.JobGatewayChatOAuthExpiry, Every: chatOAuthExpiryEvery, Run: e.forEachRunning((*GatewayCore).deleteExpiredChatOAuth)},
+	}, e.withheldJobs()...)
+}
+
+func (e *GatewayExecutor) sweepVolumes(ctx context.Context, _ leader.Term) error {
+	var errs []error
+	swept := map[volume.Service]bool{}
+	for _, g := range e.running() {
+		volSvc := g.Services().Volumes()
+		if volSvc == nil || swept[volSvc] {
+			continue
+		}
+		swept[volSvc] = true
+		removed, err := volSvc.CleanupExpired(ctx)
+		auditExpiredVolumes(ctx, g.Services().AuditLogger(), removed)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("remove expired and deleted volumes: %w", err))
+		}
+		if _, err := volSvc.RefreshAllSizes(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("refresh volume sizes: %w", err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func auditExpiredVolumes(ctx context.Context, audit auth.AuditLogger, removed []*volume.Volume) {
+	for _, v := range removed {
+		audit.LogVolumeChange(ctx, auth.VolumeChangeEvent{
+			Actor:       auth.VolumeExpirySweepActor,
+			VolumeID:    v.ID,
+			Action:      auth.VolumeChangeExpire,
+			OwnerID:     v.UserID,
+			CreatorType: string(v.CreatorType),
+			CreatorName: v.CreatorName,
+		})
 	}
 }
 
@@ -167,6 +209,13 @@ func (g *GatewayCore) cleanUpTaskRecords(ctx context.Context) error {
 	}
 	errs = append(errs, g.pruneInbound(ctx))
 	return errors.Join(errs...)
+}
+
+func (g *GatewayCore) deleteExpiredChatOAuth(ctx context.Context) error {
+	if g.db == nil {
+		return nil
+	}
+	return store.NewChatOAuthRepo(g.db).DeleteExpired(ctx, time.Now().UnixMilli())
 }
 
 func (g *GatewayCore) deleteExpiredMCPOAuth(ctx context.Context) error {

@@ -192,6 +192,41 @@ func TestProjectRepo_ListAccessible(t *testing.T) {
 	}
 }
 
+func TestProjectRepo_ListAccessiblePage_CountsOwnAndSharedAcrossPages(t *testing.T) {
+	db := newTestDB(t)
+	repo := NewProjectRepo(db)
+	ctx := context.Background()
+
+	const shared = "30000000-0000-0000-0000-000000000003"
+	for _, p := range []*Project{
+		{ID: "30000000-0000-0000-0000-000000000001", Name: "Project 1", UserID: "u1"},
+		{ID: "30000000-0000-0000-0000-000000000002", Name: "Project 2", UserID: "u1"},
+		{ID: shared, Name: "Project 3", UserID: "u2"},
+		{ID: "30000000-0000-0000-0000-000000000004", Name: "Project 4", UserID: "u2"},
+	} {
+		if err := repo.Create(ctx, p); err != nil {
+			t.Fatalf("Create(%s) = %v", p.ID, err)
+		}
+	}
+
+	seen := map[string]bool{}
+	for offset := 0; offset < 4; offset += 2 {
+		page, total, err := repo.ListAccessiblePage(ctx, "u1", []string{shared}, 2, offset)
+		if err != nil {
+			t.Fatalf("ListAccessiblePage(offset %d) = %v", offset, err)
+		}
+		if total != 3 {
+			t.Errorf("offset %d: total = %d, want 3 (two own, one shared)", offset, total)
+		}
+		for _, p := range page {
+			seen[p.ID] = true
+		}
+	}
+	if len(seen) != 3 || seen["30000000-0000-0000-0000-000000000004"] {
+		t.Errorf("pages held %v, want u1's two projects and the shared one only", seen)
+	}
+}
+
 func TestProjectRepo_ListAccessible_EmptySharedIDs(t *testing.T) {
 	db := newTestDB(t)
 	repo := NewProjectRepo(db)

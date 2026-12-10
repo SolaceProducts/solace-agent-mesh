@@ -271,10 +271,7 @@ func (a *HTTPSSEAdapter) callerMayReadFromEventLog(w http.ResponseWriter, r *htt
 	}
 	owner, err := a.eventOwners.Owner(r.Context(), taskID)
 	if err != nil {
-		if !clientGone(err) {
-			a.logger.Error("event log owner lookup failed", "taskID", taskID, "error", err)
-		}
-		writeError(w, http.StatusInternalServerError, errInternal)
+		writeInternalError(w, a.logger, errInternal, "event log owner lookup failed", err, "taskID", taskID)
 		return false
 	}
 	if owner == "" {

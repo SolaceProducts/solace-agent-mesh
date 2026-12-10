@@ -247,7 +247,9 @@ func (a *SlackGatewayAdapter) handleCommand(channelID, threadTS, userID, teamID,
 func (a *SlackGatewayAdapter) cmdHelp(channelID, threadTS, userID, teamID string) {
 	caller := a.emailCache.ResolveIdentity(userID, teamID)
 	var agents []string
-	for _, card := range a.core.AgentRegistry().List() {
+	cards := a.core.AgentRegistry().List()
+	a.core.PrepareAgentAccessChecks(a.ctx, caller, entrypoint.CardNames(cards))
+	for _, card := range cards {
 		if a2a.IsEphemeralCard(card) {
 			continue
 		}

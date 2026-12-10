@@ -190,6 +190,22 @@ func (c *Composer) YAMLState() YAMLState { return c.yaml }
 func (c *Composer) Rebuild(ctx context.Context) error {
 	c.rebuildMu.Lock()
 	defer c.rebuildMu.Unlock()
+	state, db, err := c.composeAndStore(ctx)
+	if err != nil {
+		return err
+	}
+	c.reportRebuilt(state, db)
+	return nil
+}
+
+func (c *Composer) Refresh(ctx context.Context) error {
+	c.rebuildMu.Lock()
+	defer c.rebuildMu.Unlock()
+	_, _, err := c.composeAndStore(ctx)
+	return err
+}
+
+func (c *Composer) composeAndStore(ctx context.Context) (*composedState, *DBState, error) {
 	var db *DBState
 	if c.source != nil {
 		snapCtx, cancel := context.WithTimeout(ctx, c.snapshotTimeout)
@@ -197,7 +213,7 @@ func (c *Composer) Rebuild(ctx context.Context) error {
 		db, err = c.source.Snapshot(snapCtx)
 		cancel()
 		if err != nil {
-			return fmt.Errorf("composer: snapshot db: %w", err)
+			return nil, nil, fmt.Errorf("composer: snapshot db: %w", err)
 		}
 	}
 	if db == nil {
@@ -206,9 +222,13 @@ func (c *Composer) Rebuild(ctx context.Context) error {
 
 	state, err := compose(c.yaml, db)
 	if err != nil {
-		return fmt.Errorf("composer: compose: %w", err)
+		return nil, nil, fmt.Errorf("composer: compose: %w", err)
 	}
 	c.state.Store(state)
+	return state, db, nil
+}
+
+func (c *Composer) reportRebuilt(state *composedState, db *DBState) {
 	for _, name := range state.collisions {
 		c.logger.Warn(msgRoleNameCollision, "role", name)
 	}
@@ -242,7 +262,6 @@ func (c *Composer) Rebuild(ctx context.Context) error {
 		"inertClaimMappings", len(state.inertClaimMappings),
 		"claimMappingsInheritingSentinel", state.mappingsInheritingSentinel,
 	)
-	return nil
 }
 
 func shadowedReservedSubs(directBySubject map[string][]string) []string {
@@ -262,6 +281,13 @@ const (
 	SourceYAML    = "yaml"
 	SourceDefault = "default"
 )
+
+func (c *Composer) yamlAssignment(state *composedState, userID string) (UserAssignment, bool) {
+	if IsLiveAgentPrincipal(userID) {
+		return UserAssignment{}, false
+	}
+	return state.emailFold.ResolveBare(c.yaml.Users.Users, userID)
+}
 
 type RoleAssignment struct {
 	RoleID string
@@ -291,7 +317,7 @@ func (c *Composer) ResolveRoleAssignments(userID, gatewayID string, gatewayConte
 		}
 	}
 
-	if assignment, ok := state.emailFold.ResolveBare(c.yaml.Users.Users, userID); ok {
+	if assignment, ok := c.yamlAssignment(state, userID); ok {
 		for _, name := range assignment.Roles {
 			emit(SourceYAML, state.resolveBareName(name))
 		}
@@ -342,7 +368,7 @@ func (c *Composer) Lookup(userID, gatewayID string, gatewayContext map[string]an
 		}
 	}
 
-	if assignment, ok := state.emailFold.ResolveBare(c.yaml.Users.Users, userID); ok {
+	if assignment, ok := c.yamlAssignment(state, userID); ok {
 		for _, name := range assignment.Roles {
 			add(state.resolveBareName(name))
 		}
@@ -495,6 +521,26 @@ func claimsAsMap(claims map[string]any) map[string][]string {
 	return out
 }
 
+func indexDirectGrants(grants []DBUserRole, roleKeyByID map[string]string) (byUser, bySubject map[string][]string) {
+	byUser = make(map[string][]string, len(grants))
+	bySubject = make(map[string][]string)
+	for _, ur := range grants {
+		key, ok := roleKeyByID[ur.RoleID]
+		if !ok {
+			continue
+		}
+		byUser[ur.UserID] = append(byUser[ur.UserID], key)
+		if resolvesBySubject(ur) {
+			bySubject[ur.SubjectValue] = append(bySubject[ur.SubjectValue], key)
+		}
+	}
+	return byUser, bySubject
+}
+
+func resolvesBySubject(ur DBUserRole) bool {
+	return ur.SubjectType == subjectTypeSub && IsSystemPrincipal(ur.SubjectValue) && !IsLiveAgentPrincipal(ur.SubjectValue)
+}
+
 func compose(yaml YAMLState, db *DBState) (*composedState, error) {
 	merged := RolesConfig{Roles: make(map[string]RoleDefinition)}
 	displayName := make(map[string]string)
@@ -603,18 +649,7 @@ func compose(yaml YAMLState, db *DBState) (*composedState, error) {
 		return nil, err
 	}
 
-	directByUser := make(map[string][]string, len(db.UserRoles))
-	directBySubject := make(map[string][]string)
-	for _, ur := range db.UserRoles {
-		key, ok := roleKeyByID[ur.RoleID]
-		if !ok {
-			continue
-		}
-		directByUser[ur.UserID] = append(directByUser[ur.UserID], key)
-		if ur.SubjectType == subjectTypeSub && IsSystemPrincipal(ur.SubjectValue) {
-			directBySubject[ur.SubjectValue] = append(directBySubject[ur.SubjectValue], key)
-		}
-	}
+	directByUser, directBySubject := indexDirectGrants(db.UserRoles, roleKeyByID)
 
 	claimMap := buildClaimLookup(yaml, db, roleKeyByID, bareNameToKey)
 

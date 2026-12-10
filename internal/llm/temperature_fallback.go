@@ -59,7 +59,7 @@ func ChatCompletionWithTemperatureFallback(
 		if llmErr, ok := errors.AsType[*Error](err); ok && llmErr.IsTemperatureUnsupportedError() {
 			rejected := *req.Temperature
 			if logger != nil {
-				logger.Warn("model rejected an explicit temperature; omitting it",
+				logger.WarnContext(ctx, "model rejected an explicit temperature; omitting it",
 					"policyKey", memoKey, "temperature", rejected)
 			}
 			policy.Mark(memoKey)

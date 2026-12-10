@@ -4,7 +4,9 @@
 // included in the LICENSE file.
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- fixtures intentionally cast partial Connector shapes through any. */
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { mcpOAuthApi } from "@/api/mcp-oauth/versioned";
 
 import { type Connector, ConnectorType } from "@/types";
 
@@ -74,6 +76,7 @@ describe("validateConnector (no-network paths)", () => {
     it("returns immediate success + nextStep 'save' for MCP when not on the validation step", async () => {
         const connector = {
             type: ConnectorType.Mcp,
+            subtype: "remote",
             values: { server_url: "https://mcp.example.com" },
         } as unknown as Connector;
         const result = await validateConnector(connector, false);
@@ -103,5 +106,29 @@ describe("validateConnector (no-network paths)", () => {
     it("returns success for connector types that have no special validation", async () => {
         const result = await validateConnector({ type: ConnectorType.Sql, values: {} } as unknown as Connector, true);
         expect(result).toEqual({ success: true });
+    });
+
+    describe("MCP subtypes", () => {
+        afterEach(() => vi.restoreAllMocks());
+
+        it("discovers a remote MCP connector's tools on the validation step", async () => {
+            const discover = vi.spyOn(mcpOAuthApi, "discoverWithAuth").mockResolvedValue({ tools: [{ name: "create_issue", description: "" }] } as any);
+            const connector = { type: ConnectorType.Mcp, subtype: "remote", values: { server_url: "https://mcp.example.com/mcp", connection_type: "streamable-http", auth_type: "none" } } as unknown as Connector;
+
+            const result = await validateConnector(connector, true);
+
+            expect(discover).toHaveBeenCalledOnce();
+            expect(result).toMatchObject({ success: true, nextStep: "tools" });
+        });
+
+        it("never discovers tools for an AWS Context connector, even on the validation step", async () => {
+            const discover = vi.spyOn(mcpOAuthApi, "discoverWithAuth");
+            const connector = { type: ConnectorType.Mcp, subtype: "aws_context", values: { region: "us-east-1", agent_context_id: "ctx-1", auth_type: "workload_identity" } } as unknown as Connector;
+
+            const result = await validateConnector(connector, true);
+
+            expect(discover).not.toHaveBeenCalled();
+            expect(result).toEqual({ success: true });
+        });
     });
 });

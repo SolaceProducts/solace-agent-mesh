@@ -12,6 +12,7 @@ import (
 )
 
 func TestWorkflowInstanceActiveTaskCounts(t *testing.T) {
+	t.Parallel()
 	w := &WorkflowInstance{executions: map[string]*WorkflowExecution{
 		"e1": {Context: &WorkflowExecutionContext{UserProps: a2a.UserProperties{Trigger: a2a.TriggerInteractive}}},
 		"e2": {Context: &WorkflowExecutionContext{UserProps: a2a.UserProperties{Trigger: a2a.TriggerScheduled}}},

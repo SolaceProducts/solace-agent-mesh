@@ -18,12 +18,18 @@ import (
 )
 
 type scheduledTaskFieldError struct {
-	code    int
-	message string
+	code          int
+	field         string
+	message       string
+	publicMessage string
 }
 
 func badRequest(msg string) *scheduledTaskFieldError {
 	return &scheduledTaskFieldError{code: http.StatusBadRequest, message: msg}
+}
+
+func badField(field, msg string) *scheduledTaskFieldError {
+	return &scheduledTaskFieldError{code: http.StatusBadRequest, field: field, message: msg}
 }
 
 type stringUpdateField struct {
@@ -114,15 +120,16 @@ func applyStringFields(raw map[string]json.RawMessage, fields map[string]any) (b
 		}
 		var value string
 		if err := json.Unmarshal(r, &value); err != nil {
-			return false, badRequest(fmt.Sprintf("%s must be a string", f.key))
+			return false, badField(f.key, fmt.Sprintf("%s must be a string", f.key))
 		}
 		value = strings.TrimSpace(value)
 		if value == "" {
-			return false, badRequest(fmt.Sprintf("%s must not be empty", f.key))
+			return false, badField(f.key, fmt.Sprintf("%s must not be empty", f.key))
 		}
 		if f.normalize != nil {
 			normalized, err := f.normalize(value)
 			if err != nil {
+				err.field = f.key
 				return false, err
 			}
 			value = normalized
@@ -140,7 +147,7 @@ func applyDescriptionField(raw map[string]json.RawMessage, fields map[string]any
 	}
 	var v *string
 	if json.Unmarshal(r, &v) != nil {
-		return badRequest("description must be a string or null")
+		return badField("description", "description must be a string or null")
 	}
 	if v == nil {
 		fields["description"] = nil
@@ -188,7 +195,7 @@ func applyIntFields(raw map[string]json.RawMessage, fields map[string]any) *sche
 		}
 		var v *int
 		if err := json.Unmarshal(r, &v); err != nil || v == nil {
-			return badRequest(fmt.Sprintf("%s must be an integer", f.limit.Field))
+			return badField(f.limit.Field, fmt.Sprintf("%s must be an integer", f.limit.Field))
 		}
 		if err := limitError(f.limit, *v); err != nil {
 			return err
@@ -205,7 +212,7 @@ func applyEnabledField(raw map[string]json.RawMessage, fields map[string]any) *s
 	}
 	var v *bool
 	if err := json.Unmarshal(r, &v); err != nil || v == nil {
-		return badRequest("enabled must be a boolean")
+		return badField("enabled", "enabled must be a boolean")
 	}
 	fields["enabled"] = dbutil.BoolToInt(*v)
 	return nil
@@ -222,7 +229,9 @@ func applyNotificationConfigField(raw map[string]json.RawMessage, fields map[str
 		return nil
 	}
 	if err := entrypoint.ValidateNotificationConfig(ncStr); err != nil {
-		return badRequest("invalid notificationConfig: " + err.Error())
+		bad := badField("notificationConfig", "invalid notificationConfig: "+err.Error())
+		bad.publicMessage = "notificationConfig is not valid"
+		return bad
 	}
 	fields["notification_config"] = &ncStr
 	return nil

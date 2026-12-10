@@ -7,6 +7,7 @@ package agent
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -67,7 +68,7 @@ func TestBothRecordingSitesBoundTheMessage(t *testing.T) {
 			t.Fatalf("register: %v", err)
 		}
 
-		agent.adoptCheckpointedTask(ctx, &pending, "sub-2", tool.OK(huge), agent.logger)
+		agent.adoptCheckpointedTask(ctx, &pending, "sub-2", tool.OK(huge), agent.logger, slog.LevelWarn)
 
 		assertBoundedRecord(ctx, t, store, taskID, "the orphan-adoption recording site")
 	})

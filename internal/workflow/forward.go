@@ -114,7 +114,9 @@ func (w *WorkflowInstance) forwardSubTaskStatus(ctx context.Context, msg *broker
 		return
 	}
 	if sigType == string(a2a.SignalUserInputRequest) {
-		w.recordNodeQuestion(msg.Payload, subTaskID)
+		if requestID, asker := w.recordNodeQuestion(msg.Payload, subTaskID); asker != nil {
+			asker.Executor.storeOpenQuestion(requestID, subTaskID)
+		}
 	}
 
 	pubCtx, cancel := context.WithTimeout(ctx, statusForwardTimeout)

@@ -2,7 +2,7 @@
 
 Turns Solace broker messages into agent or workflow tasks, and optionally publishes the results back to the mesh. This is the **trigger half** of "listen → filter → store": the entrypoint fires the task, optionally after a rule's `eventFilter` has dropped the messages not worth a task; branching logic and multi-step processing belong in a workflow (`sam-author-agent`), which an event rule can target directly. The reverse direction — an *agent* sending requests onto the mesh as a tool — is the `event_mesh` **connector** (`sam-connectors`).
 
-Field names below are real keys for recognition; full YAML belongs to `sam-declarative-config` (or pull a UI-created entrypoint). In the builder UI, event rules have a dedicated editor, not a generic form.
+Field names below are real keys for recognition; full YAML belongs to `sam-declarative-config` (or pull a UI-created entrypoint). In the builder UI, an event mesh entrypoint is a three-step form (Event Broker Credentials, Event Rules, Summary; the save and deploy buttons are on the Summary), and event rules have a dedicated editor on the second step (a rule list beside an inline form), not a generic form.
 
 ## Broker connection
 

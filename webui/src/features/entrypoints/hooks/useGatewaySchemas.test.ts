@@ -7,7 +7,7 @@ import { describe, expect, test } from "vitest";
 
 import type { GatewayFieldSchema, GatewaySchema } from "@/types/models";
 
-import { createFullGatewaySchemaValidator } from "./useGatewaySchemas";
+import { createFullGatewaySchemaValidator, withoutRunAsFields } from "./useGatewaySchemas";
 
 const buildSchema = (fields: Record<string, GatewayFieldSchema>, isEditMode: boolean = false) => {
     const schema: GatewaySchema = {
@@ -453,6 +453,46 @@ describe("createFullGatewaySchemaValidator — event_rules preserve authored fie
         }
     });
 
+    test("accepts a Quick Build rule that has no message format and no outputs, as the server does", () => {
+        const validator = buildSchema({ rules: rulesField }, true);
+        const quickBuildRule = {
+            name: "inbound_email_handler",
+            subscriptions: [{ topic: "acme/email/inbound/>" }],
+            targetAgent: "EmailTriageAgent",
+            promptTemplate: "{payload}",
+        };
+
+        expectValid(validator, fullEnvelope({ rules: [quickBuildRule] }));
+    });
+
+    test("leaves a message format outside the dialog's json and text, such as xml, for the server to judge", () => {
+        const validator = buildSchema({ rules: rulesField });
+
+        expectValid(validator, fullEnvelope({ rules: [{ ...validRule, messageFormat: "xml" }] }));
+    });
+
+    test("keeps output, rule and subscription keys the form does not render, such as a Quick Build custom reply", () => {
+        const validator = buildSchema({ rules: rulesField }, true);
+        const successOutput = { enabled: true, topic: "acme/email/triaged", topicType: "static", responseType: "custom", customExpression: "input.payload:data[0]", format: "json", deliveryMode: "persistent" };
+        const rule = { ...validRule, successOutput, subscriptions: [{ topic: "orders/created", qos: 1 }], futureRuleKey: "kept" };
+
+        const result = validator.safeParse(fullEnvelope({ rules: [rule] }));
+
+        expect(result.success).toBe(true);
+        if (result.success) {
+            const parsed = (result.data as { values: { rules: Record<string, unknown>[] } }).values.rules[0];
+            expect(parsed.successOutput).toEqual(successOutput);
+            expect(parsed.subscriptions).toEqual([{ topic: "orders/created", qos: 1 }]);
+            expect(parsed.futureRuleKey).toBe("kept");
+        }
+    });
+
+    test("still rejects an output without its enabled flag", () => {
+        const validator = buildSchema({ rules: rulesField });
+
+        expectInvalidWithIssue(validator, fullEnvelope({ rules: [{ ...validRule, successOutput: { topic: "orders/done" } }] }), "successOutput.enabled", "");
+    });
+
     test("retains a rule's eventFilter through the submit parse", () => {
         const eventFilter = {
             function: "equal",
@@ -468,5 +508,27 @@ describe("createFullGatewaySchemaValidator — event_rules preserve authored fie
             expect(values.rules[0].eventFilter).toEqual(eventFilter);
             expect(values.rules[1]).not.toHaveProperty("eventFilter");
         }
+    });
+});
+
+describe("withoutRunAsFields", () => {
+    const schemaWithRunAs = (type: string, runAsKey: string): GatewaySchema =>
+        ({
+            type,
+            name: type,
+            description: "",
+            requiredEnvVars: [],
+            schema: {
+                endpoint_path: { type: "string", label: "Endpoint Path" } as GatewayFieldSchema,
+                [runAsKey]: { type: "system_user_select", label: "Run As Service Account" } as GatewayFieldSchema,
+            },
+        }) as GatewaySchema;
+
+    test("drops the Run As field from an entrypoint type", () => {
+        expect(Object.keys(withoutRunAsFields(schemaWithRunAs("webhook", "runAs")).schema)).toEqual(["endpoint_path"]);
+    });
+
+    test("keeps WhatsApp's Run As field, which its service-account sender mode needs", () => {
+        expect(Object.keys(withoutRunAsFields(schemaWithRunAs("whatsapp", "run_as")).schema)).toEqual(["endpoint_path", "run_as"]);
     });
 });

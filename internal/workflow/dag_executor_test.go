@@ -18,6 +18,7 @@ import (
 )
 
 func TestWorkflowDisplayName(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name        string
 		cfg         *WorkflowConfig
@@ -45,6 +46,7 @@ func TestWorkflowDisplayName(t *testing.T) {
 }
 
 func TestCalculateBackoff_NilStrategy(t *testing.T) {
+	t.Parallel()
 	if d := calculateBackoff(0, nil); d != 1*time.Second {
 		t.Errorf("attempt 0: got %v, want 1s", d)
 	}
@@ -57,6 +59,7 @@ func TestCalculateBackoff_NilStrategy(t *testing.T) {
 }
 
 func TestCalculateBackoff_CustomStrategy(t *testing.T) {
+	t.Parallel()
 	bs := &BackoffStrategy{
 		Duration:    500 * time.Millisecond,
 		Factor:      3.0,
@@ -83,6 +86,7 @@ func TestCalculateBackoff_CustomStrategy(t *testing.T) {
 }
 
 func TestCalculateBackoff_NoMaxDuration(t *testing.T) {
+	t.Parallel()
 	bs := &BackoffStrategy{
 		Duration: 1 * time.Second,
 		Factor:   2.0,
@@ -94,6 +98,7 @@ func TestCalculateBackoff_NoMaxDuration(t *testing.T) {
 }
 
 func TestShouldRetryNode_NoStrategy(t *testing.T) {
+	t.Parallel()
 	e := &DAGExecutor{
 		cfg:   &WorkflowConfig{},
 		dag:   &DependencyGraph{Nodes: map[string]*NodeConfig{"n1": {ID: "n1"}}},
@@ -105,6 +110,7 @@ func TestShouldRetryNode_NoStrategy(t *testing.T) {
 }
 
 func TestShouldRetryNode_WorkflowLevel(t *testing.T) {
+	t.Parallel()
 	e := &DAGExecutor{
 		cfg: &WorkflowConfig{
 			RetryStrategy: &RetryStrategy{Limit: 2},
@@ -129,6 +135,7 @@ func TestShouldRetryNode_WorkflowLevel(t *testing.T) {
 }
 
 func TestShouldRetryNode_NodeLevelOverridesWorkflow(t *testing.T) {
+	t.Parallel()
 	e := &DAGExecutor{
 		cfg: &WorkflowConfig{
 			RetryStrategy: &RetryStrategy{Limit: 5},
@@ -150,6 +157,7 @@ func TestShouldRetryNode_NodeLevelOverridesWorkflow(t *testing.T) {
 }
 
 func TestShouldRetryNode_PolicyGating(t *testing.T) {
+	t.Parallel()
 	makeExec := func(policy string) *DAGExecutor {
 		return &DAGExecutor{
 			cfg: &WorkflowConfig{
@@ -192,6 +200,7 @@ func TestShouldRetryNode_PolicyGating(t *testing.T) {
 }
 
 func TestTotalRetryCount(t *testing.T) {
+	t.Parallel()
 	e := &DAGExecutor{
 		state: NewExecutionState("wf", "exec1"),
 	}
@@ -209,6 +218,7 @@ func TestTotalRetryCount(t *testing.T) {
 }
 
 func TestGetInheritedBranch_NoDeps(t *testing.T) {
+	t.Parallel()
 	e := &DAGExecutor{
 		dag: &DependencyGraph{
 			Nodes: map[string]*NodeConfig{
@@ -224,6 +234,7 @@ func TestGetInheritedBranch_NoDeps(t *testing.T) {
 }
 
 func TestGetInheritedBranch_SingleDepSameBranch(t *testing.T) {
+	t.Parallel()
 	e := &DAGExecutor{
 		dag: &DependencyGraph{
 			Nodes: map[string]*NodeConfig{
@@ -250,6 +261,7 @@ func TestGetInheritedBranch_SingleDepSameBranch(t *testing.T) {
 }
 
 func TestGetInheritedBranch_MultipleDeps_DifferentBranches(t *testing.T) {
+	t.Parallel()
 	e := &DAGExecutor{
 		dag: &DependencyGraph{
 			Nodes: map[string]*NodeConfig{
@@ -271,6 +283,7 @@ func TestGetInheritedBranch_MultipleDeps_DifferentBranches(t *testing.T) {
 }
 
 func TestGetInheritedBranch_SkippedDepsIgnored(t *testing.T) {
+	t.Parallel()
 	e := &DAGExecutor{
 		dag: &DependencyGraph{
 			Nodes: map[string]*NodeConfig{
@@ -296,6 +309,7 @@ func TestGetInheritedBranch_SkippedDepsIgnored(t *testing.T) {
 }
 
 func TestExitHandlerNodeSelection(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		onExit  *ExitHandler
@@ -377,6 +391,7 @@ func finalResponseText(t *testing.T, brk *capturingBroker) string {
 }
 
 func TestPublishFinalSuccess_UsesDisplayNameInCompletionText(t *testing.T) {
+	t.Parallel()
 	e, brk := newPublishFinalTestExecutor(t)
 	e.publishFinalSuccess()
 
@@ -390,6 +405,7 @@ func TestPublishFinalSuccess_UsesDisplayNameInCompletionText(t *testing.T) {
 }
 
 func TestPublishFinalSuccess_UsesDisplayNameInArtifactDescription(t *testing.T) {
+	t.Parallel()
 	e, brk := newPublishFinalTestExecutor(t)
 	art := &artifact.ScopedService{Inner: memory.New(), Scope: "namespace", Namespace: "ns"}
 	e.instance.svc = &capturingServices{brk: brk, art: art}
@@ -418,6 +434,7 @@ func TestPublishFinalSuccess_UsesDisplayNameInArtifactDescription(t *testing.T) 
 }
 
 func TestPublishFinalFailure_UsesDisplayNameInCompletionText(t *testing.T) {
+	t.Parallel()
 	e, brk := newPublishFinalTestExecutor(t)
 	e.state.PendingErrorMsg = "boom"
 	e.publishFinalFailure()
@@ -432,6 +449,7 @@ func TestPublishFinalFailure_UsesDisplayNameInCompletionText(t *testing.T) {
 }
 
 func TestPublishFinalCancelled_UsesDisplayNameInCompletionText(t *testing.T) {
+	t.Parallel()
 	e, brk := newPublishFinalTestExecutor(t)
 	e.publishFinalCancelled()
 

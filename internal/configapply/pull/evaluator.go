@@ -26,6 +26,10 @@ func pullEvaluators(ctx context.Context, c *reconcile.Client, opts Options, res 
 	}
 
 	nameByID := evaluatorNamesByID(rows)
+	modelRefs, err := modelRefNamer(ctx, c, "evaluators", res)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	var entries []fileEntry
 	var names []string
@@ -37,6 +41,7 @@ func pullEvaluators(ctx context.Context, c *reconcile.Client, opts Options, res 
 		if err != nil {
 			return nil, nil, err
 		}
+		namedModel := nameEvaluatorModel(spec, modelRefs)
 		name, _ := takeString(spec, "name")
 		if name == "" {
 			name = row.Name
@@ -46,6 +51,7 @@ func pullEvaluators(ctx context.Context, c *reconcile.Client, opts Options, res 
 			res.drop("evaluator %q: name is not a safe file name", name)
 			continue
 		}
+		modelRefs.noteUse("evaluator", row.Name, namedModel, res)
 		description, _ := takeString(spec, "description")
 
 		doc := resourceDoc{
@@ -64,6 +70,7 @@ func pullEvaluators(ctx context.Context, c *reconcile.Client, opts Options, res 
 		})
 		names = append(names, name)
 	}
+	modelRefs.warnOfModelsLeftOut(res)
 	return entries, names, nil
 }
 
@@ -84,6 +91,16 @@ func evaluatorSpec(row wire.EvaluatorResponse, nameByID map[string]string) (map[
 		return nil, err
 	}
 	return spec, nil
+}
+
+func nameEvaluatorModel(spec map[string]any, modelRefs *pulledModelRefs) string {
+	ref, ok := spec["model"].(string)
+	if !ok {
+		return ""
+	}
+	named := modelRefs.Name(ref)
+	spec["model"] = named
+	return named
 }
 
 func nameEscalationTarget(spec map[string]any, evaluator string, nameByID map[string]string) error {

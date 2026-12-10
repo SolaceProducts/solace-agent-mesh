@@ -83,7 +83,7 @@ function rateMessageId(rateKey: RateKey): string {
 const INPUT_HINT_CACHE_INCLUDED = "Tokens sent to the model, including cached tokens";
 const INPUT_HINT_NO_CACHE = "Tokens sent to the model";
 
-export const ModelPricingFields = ({ offersCacheRates = true }: Readonly<{ offersCacheRates?: boolean }>) => {
+export const ModelPricingFields = ({ offersCacheRates = true, children }: Readonly<{ offersCacheRates?: boolean; children?: React.ReactNode }>) => {
     const {
         control,
         formState: { errors },
@@ -118,6 +118,8 @@ export const ModelPricingFields = ({ offersCacheRates = true }: Readonly<{ offer
                 <PageLabel>Pricing</PageLabel>
                 <p>What this model costs, in {PRICE_CURRENCY}. Leave input and output blank to leave the model unpriced; enter 0 in both for a model that costs nothing.</p>
             </div>
+
+            {children}
 
             {offersCacheRates ? (
                 <>

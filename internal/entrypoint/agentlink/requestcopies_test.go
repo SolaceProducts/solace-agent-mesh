@@ -13,6 +13,7 @@ import (
 func nothingSettled(string) bool { return false }
 
 func TestTheTwoCopiesOfARequestMatchInEitherOrder(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	a, b := copyKeyOf([]byte("a")), copyKeyOf([]byte("b"))
 	rc := newRequestCopies(maxTrackedCopies)
@@ -30,6 +31,7 @@ func TestTheTwoCopiesOfARequestMatchInEitherOrder(t *testing.T) {
 }
 
 func TestEachCopyOfIdenticalRequestsNeedsATakeOfItsOwn(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	a := copyKeyOf([]byte("a"))
 	rc := newRequestCopies(maxTrackedCopies)
@@ -46,6 +48,7 @@ func TestEachCopyOfIdenticalRequestsNeedsATakeOfItsOwn(t *testing.T) {
 }
 
 func TestARequestGivenBackWaitsUntilItIsTakenAgain(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	a := copyKeyOf([]byte("a"))
 	rc := newRequestCopies(maxTrackedCopies)
@@ -64,6 +67,7 @@ func TestARequestGivenBackWaitsUntilItIsTakenAgain(t *testing.T) {
 }
 
 func TestARedeliveredTakeIsNotKeptToMatchACopyStillToCome(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	a := copyKeyOf([]byte("a"))
 	rc := newRequestCopies(maxTrackedCopies)
@@ -74,6 +78,7 @@ func TestARedeliveredTakeIsNotKeptToMatchACopyStillToCome(t *testing.T) {
 }
 
 func TestATakeKeptPastTheMatchWindowLetsItsLateCopyCountAsWaiting(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	a := copyKeyOf([]byte("a"))
 	rc := newRequestCopies(maxTrackedCopies)
@@ -86,6 +91,7 @@ func TestATakeKeptPastTheMatchWindowLetsItsLateCopyCountAsWaiting(t *testing.T) 
 }
 
 func TestARequestWaitingPastItsAgeStillCountsAsWorkLeftBehind(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	a := copyKeyOf([]byte("a"))
 	rc := newRequestCopies(maxTrackedCopies)
@@ -105,6 +111,7 @@ func TestARequestWaitingPastItsAgeStillCountsAsWorkLeftBehind(t *testing.T) {
 }
 
 func TestAtTheLimitTheOldestTakeIsLetGoAndItsLateCopyCountsAsWaiting(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	keys := []copyKey{copyKeyOf([]byte("a")), copyKeyOf([]byte("b")), copyKeyOf([]byte("c"))}
 	rc := newRequestCopies(2)
@@ -123,6 +130,7 @@ func TestAtTheLimitTheOldestTakeIsLetGoAndItsLateCopyCountsAsWaiting(t *testing.
 }
 
 func TestAtTheLimitAWaitingCopyLetGoStillCountsAsWorkLeftBehind(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	keys := []copyKey{copyKeyOf([]byte("a")), copyKeyOf([]byte("b")), copyKeyOf([]byte("c"))}
 	rc := newRequestCopies(2)
@@ -140,6 +148,7 @@ func TestAtTheLimitAWaitingCopyLetGoStillCountsAsWorkLeftBehind(t *testing.T) {
 }
 
 func TestACancelIsWorkLeftBehindOnlyUntilItsEffectIsHad(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	rc := newRequestCopies(maxTrackedCopies)
 	rc.seen(copyKeyOf([]byte("cancel T1")), "T1", now)
@@ -156,6 +165,7 @@ func TestACancelIsWorkLeftBehindOnlyUntilItsEffectIsHad(t *testing.T) {
 }
 
 func TestADecisionKeepsTheTakesWaitingForTheirCopies(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	a := copyKeyOf([]byte("a"))
 	rc := newRequestCopies(maxTrackedCopies)
@@ -167,6 +177,7 @@ func TestADecisionKeepsTheTakesWaitingForTheirCopies(t *testing.T) {
 }
 
 func TestTheWakeWatcherReadsTheTaskACancelNames(t *testing.T) {
+	t.Parallel()
 	if got := cancelTarget(cancelRequest("T1")); got != "T1" {
 		t.Fatalf("cancel names %q", got)
 	}

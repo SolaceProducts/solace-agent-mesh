@@ -36,6 +36,7 @@ func parseHintedAgentNode(t *testing.T, id, instanceName string) *NodeConfig {
 }
 
 func TestDispatch_ColdCacheUsesDeployTimeAgentInstanceName(t *testing.T) {
+	t.Parallel()
 	wantTopic := a2a.AgentRequestTopic("test-ns", hintInstanceName)
 	literalTopic := a2a.AgentRequestTopic("test-ns", hintDisplayName)
 
@@ -85,6 +86,7 @@ func TestDispatch_ColdCacheUsesDeployTimeAgentInstanceName(t *testing.T) {
 }
 
 func TestDispatchAgentNode_LiveCardWinsOverStaleInstanceName(t *testing.T) {
+	t.Parallel()
 	const liveBrokerName = "agent_0199aaaa_bbbb_7ccc_8ddd_eeeeffff0000"
 	node := parseHintedAgentNode(t, "write_up", hintInstanceName)
 	cfg := &WorkflowConfig{Name: "AccountHealthOne", Namespace: "test-ns", Nodes: []*NodeConfig{node}}
@@ -103,6 +105,7 @@ func TestDispatchAgentNode_LiveCardWinsOverStaleInstanceName(t *testing.T) {
 }
 
 func TestParseNodeConfig_AgentInstanceNameKeepsOnlyAgentKind(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, value, want string
 	}{

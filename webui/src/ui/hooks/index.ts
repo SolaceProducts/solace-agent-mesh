@@ -8,3 +8,4 @@ export { useClickOutside } from "./useClickOutside";
 export { useEscapeKey } from "./useEscapeKey";
 export { usePopoverPosition } from "./usePopoverPosition";
 export { useResizable } from "./useResizable";
+export { useWheelScroll } from "./useWheelScroll";

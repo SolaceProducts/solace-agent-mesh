@@ -83,8 +83,13 @@ type Adapter struct {
 	leaseSettle      time.Duration
 	startWakeRetry   time.Duration
 	settleWait       time.Duration
+	firstCardsWait   time.Duration
+	nameOwnerCheck   time.Duration
+	firstCardsWaited chan struct{}
+	firstCardsOnce   sync.Once
 	invocations      *structured.Handler
 	unknownDigest    [32]byte
+	refusals         refusalRecorder
 
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -118,6 +123,9 @@ func New(raw map[string]any) (*Adapter, error) {
 		leaseSettle:      defaultLeaseSettle,
 		startWakeRetry:   wakeInterval,
 		settleWait:       defaultSettleWait,
+		firstCardsWait:   waitForAnswersToTheGatewaysCardRequest,
+		nameOwnerCheck:   nameOwnerCheckInterval,
+		firstCardsWaited: make(chan struct{}),
 	}
 	a.upgrader = websocket.Upgrader{
 		Subprotocols:    []string{subprotocol},
@@ -172,6 +180,7 @@ func (a *Adapter) Start(_ context.Context) error {
 	if !a.started.CompareAndSwap(false, true) {
 		return errRestartInPlace
 	}
+	a.goRun(a.waitForTheFirstCards)
 	if a.cfg.PlatformManaged {
 		a.startEachAgentAlone()
 	} else if err := a.startEveryAgent(); err != nil {
@@ -180,6 +189,7 @@ func (a *Adapter) Start(_ context.Context) error {
 	}
 	a.warnOfIgnoredProxy()
 	a.goRun(a.sweep)
+	a.goRun(a.watchNameOwners)
 	if a.cfg.PlatformManaged {
 		a.goRun(a.retryFailedStarts)
 	}
@@ -247,6 +257,9 @@ func (a *Adapter) Stop(ctx context.Context) error {
 	case <-ctx.Done():
 		a.logger.Warn("agent link stopped before its work drained", "openTasks", a.openTasks())
 	}
+	for _, s := range agents {
+		s.reportScopeRefusalsLeftUnrecorded()
+	}
 	return nil
 }
 
@@ -313,10 +326,7 @@ const maxLoggedAddress = 256
 const refusedTooManyConnections = "too many connections"
 
 func (a *Adapter) warnRefused(r *http.Request, agentName, reason string, more ...any) {
-	peer := r.RemoteAddr
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		peer = host
-	}
+	peer := peerAddress(r)
 	client := peer
 	if first, _, _ := strings.Cut(r.Header.Get("X-Forwarded-For"), ","); strings.TrimSpace(first) != "" {
 		client = strings.TrimSpace(first)
@@ -371,9 +381,10 @@ func (a *Adapter) sweep(ctx context.Context) {
 }
 
 func (a *Adapter) sweepOnce(now time.Time) {
+	a.reportUnrecordedRefusals(a.ctx, a.refusals.endedWindow(now))
 	for _, s := range a.roster.all() {
 		s.sweep(now)
-		s.warnOfSharedName()
+		s.yieldsItsName()
 		s.goRun(s.recheckStopLease)
 	}
 }
@@ -388,6 +399,9 @@ func (a *Adapter) OnAgentDiscovered(card *a2a.AgentCard) {
 func (a *Adapter) OnAgentRemoved(name string) { a.peerChanged(name) }
 
 func (a *Adapter) peerChanged(name string) {
+	if s := a.agent(name); s != nil {
+		s.yieldsItsName()
+	}
 	for _, s := range a.roster.all() {
 		if s.cfg.allowsPeer(name) {
 			s.pushPeers()
@@ -447,12 +461,14 @@ func (a *Adapter) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s == nil || token == "" || !matched {
-		claimed := name
+		claimed, configured := name, noConfiguredAgent
 		if !agentNamePattern.MatchString(claimed) {
 			claimed = "(invalid name)"
 		}
-		a.auditConnect(r.Context(), claimed, false, "invalid agent credentials")
-		a.warnRefused(r, claimed, "invalid credentials")
+		if s != nil {
+			configured = s.cfg.Name
+		}
+		a.recordInvalidCredentials(r, claimed, configured)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -486,6 +502,7 @@ func (a *Adapter) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := newConn(a, s, ws)
+	yielding := s.yieldsItsName()
 	if !s.work.enter() {
 		closeNow(ws, websocket.CloseServiceRestart, closedForRedeploy)
 		return
@@ -507,6 +524,9 @@ func (a *Adapter) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.auditConnect(r.Context(), name, true, "")
+	if yielding {
+		c.sendError(errCodeForbidden, msgNameInUse, "")
+	}
 	a.logger.Debug("agent connected", "agentName", name, "connectionID", c.id)
 	go c.writeLoop()
 	s.relistOnConnect(s.ctx)

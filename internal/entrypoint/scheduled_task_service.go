@@ -59,6 +59,7 @@ type ScheduledTaskService struct {
 	userNotifier UserNotifier
 	logger       *slog.Logger
 	sendBudget   time.Duration
+	finishBudget time.Duration
 
 	scheduleRequestHandler func(context.Context, *broker.Message)
 	quietStoreTimeout      time.Duration

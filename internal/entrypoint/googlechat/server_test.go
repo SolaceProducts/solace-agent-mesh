@@ -96,7 +96,7 @@ func TestEventsHandler_BadBodyAndSpoolDown(t *testing.T) {
 	}
 	a.spool.down.Store(true)
 	if code := postEvent(t, a, "good-token", dmEventJSON); code != http.StatusServiceUnavailable {
-		t.Errorf("spool down = %d, want 503 so Chat redelivers", code)
+		t.Errorf("spool down = %d, want 503 so Chat shows the app as not responding", code)
 	}
 }
 

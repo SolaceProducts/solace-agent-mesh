@@ -9,7 +9,7 @@ const PATTERNS: ReadonlyArray<readonly [FreeModelErrorKind, RegExp]> = [
     ["terms", /accept the free model's terms/i],
     ["sign_in", /the sign-in this model uses has expired/i],
     ["paused", /the free model is paused/i],
-    ["allowance", /model's allowance is used up/i],
+    ["allowance", /credits for the trial are used up/i],
 ];
 
 export function freeModelErrorKind(message: string): FreeModelErrorKind | null {

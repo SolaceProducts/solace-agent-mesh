@@ -308,12 +308,9 @@ func (s *TestAgentService) lookupComponent(ctx context.Context, name, requestedK
 		}
 		return componentLookup{kind: ComponentKindSkill, instanceName: ""}, nil
 	case ComponentKindA2AAgent:
-		a, _, _, _, _, err := s.agentRepo.GetByName(ctx, name)
+		a, err := s.visibleAgentNamed(ctx, name, "remote agent")
 		if err != nil {
-			return componentLookup{}, fmt.Errorf("look up remote agent: %w", err)
-		}
-		if a == nil {
-			return componentLookup{}, &NotFoundError{Resource: "remote agent", ID: name}
+			return componentLookup{}, err
 		}
 		if a.IsEphemeral {
 			return componentLookup{}, &ValidationError{Message: fmt.Sprintf("cannot create a test agent that wraps another ephemeral agent: %q", name)}
@@ -342,12 +339,9 @@ func (s *TestAgentService) lookupComponent(ctx context.Context, name, requestedK
 	if requestedKind == ComponentKindWorkflow {
 		return componentLookup{}, &NotFoundError{Resource: "workflow", ID: name}
 	}
-	a, _, _, _, _, err := s.agentRepo.GetByName(ctx, name)
+	a, err := s.visibleAgentNamed(ctx, name, "component")
 	if err != nil {
-		return componentLookup{}, fmt.Errorf("look up agent: %w", err)
-	}
-	if a == nil {
-		return componentLookup{}, &NotFoundError{Resource: "component", ID: name}
+		return componentLookup{}, err
 	}
 	if a.IsEphemeral {
 		return componentLookup{}, &ValidationError{Message: fmt.Sprintf("cannot create a test agent that wraps another ephemeral agent: %q", name)}
@@ -356,6 +350,24 @@ func (s *TestAgentService) lookupComponent(ctx context.Context, name, requestedK
 		kind:         ComponentKindAgent,
 		instanceName: AgentInstanceName(a),
 	}, nil
+}
+
+func (s *TestAgentService) visibleAgentNamed(ctx context.Context, name, resource string) (*store.Agent, error) {
+	a, _, _, _, _, err := s.agentRepo.GetByName(ctx, name)
+	if err != nil {
+		return nil, fmt.Errorf("look up %s: %w", resource, err)
+	}
+	if a == nil {
+		return nil, &NotFoundError{Resource: resource, ID: name}
+	}
+	visible, err := mayReadAgent(ctx, s.agentRepo.DB(), a.ID, agentViewerOf(ctx))
+	if err != nil {
+		return nil, err
+	}
+	if !visible {
+		return nil, &NotFoundError{Resource: resource, ID: name}
+	}
+	return a, nil
 }
 
 func skillRefsToJSON(names []string) (string, error) {

@@ -11,4 +11,5 @@ export const modelKeys = {
     azureWorkloadIdentity: () => [...modelKeys.all, "azureWorkloadIdentity"] as const,
     detail: (id: string) => [...modelKeys.all, "detail", id] as const,
     supportedModels: (params: unknown) => [...modelKeys.all, "supported", params] as const,
+    catalogEntry: (params: unknown) => [...modelKeys.all, "catalogEntry", params] as const,
 };

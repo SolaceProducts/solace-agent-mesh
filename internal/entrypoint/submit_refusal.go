@@ -26,6 +26,8 @@ func SubmitFailureReason(err error) string {
 	switch {
 	case IsAuthorizationDenial(err):
 		return taxonomy.RejectForbidden
+	case IsAccessUnconfirmed(err):
+		return taxonomy.RejectAccessUnconfirmed
 	case IsBudgetRefusal(err):
 		return taxonomy.RejectBudgetExhausted
 	case IsBudgetUnconfirmed(err):
@@ -40,6 +42,10 @@ var ErrAgentNotAvailable = errors.New("agent not available")
 
 func IsAgentNotAvailable(err error) bool {
 	return errors.Is(err, ErrAgentNotAvailable)
+}
+
+func IsAccessUnconfirmed(err error) bool {
+	return errors.Is(err, ErrAgentAccessUnconfirmed)
 }
 
 func IsBudgetRefusal(err error) bool {
@@ -85,6 +91,10 @@ func LogSubmitFailure(logger *slog.Logger, faultLevel slog.Level, err error, arg
 	}
 	if IsAgentNotAvailable(err) {
 		logger.Debug("task refused: its agent is not deployed", append(args, "error", err)...)
+		return
+	}
+	if IsAccessUnconfirmed(err) {
+		logger.Debug("task refused: the caller's access to the agent could not be confirmed yet", append(args, "error", err)...)
 		return
 	}
 	logger.Log(context.Background(), faultLevel, "failed to submit task", append(args, "error", err)...)

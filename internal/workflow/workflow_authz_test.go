@@ -129,6 +129,7 @@ func assertDAGDispatched(t *testing.T, msgs []capturedMessage) {
 }
 
 func TestHandleTaskRequest_DirectPublishDeniesWithoutWorkflowScope(t *testing.T) {
+	t.Parallel()
 	const replyTo = "test/reply/topic"
 	brk := &capturingBroker{}
 	w := newAuthzWorkflowInstance(t, authzWorkflowCard, &stubServices{
@@ -145,6 +146,7 @@ func TestHandleTaskRequest_DirectPublishDeniesWithoutWorkflowScope(t *testing.T)
 }
 
 func TestHandleTaskRequest_DirectPublishAllowsWithWorkflowScope(t *testing.T) {
+	t.Parallel()
 	const replyTo = "test/reply/topic"
 	brk := &capturingBroker{}
 	w := newAuthzWorkflowInstance(t, authzWorkflowCard, &stubServices{
@@ -161,6 +163,7 @@ func TestHandleTaskRequest_DirectPublishAllowsWithWorkflowScope(t *testing.T) {
 }
 
 func TestHandleTaskRequest_PeerDelegationSkipsGate(t *testing.T) {
+	t.Parallel()
 	const replyTo = "test/reply/topic"
 	brk := &capturingBroker{}
 	w := newAuthzWorkflowInstance(t, authzWorkflowCard, &stubServices{
@@ -182,6 +185,7 @@ func TestHandleTaskRequest_PeerDelegationSkipsGate(t *testing.T) {
 }
 
 func TestHandleTaskRequest_CommunityModePermissive(t *testing.T) {
+	t.Parallel()
 	const replyTo = "test/reply/topic"
 	brk := &capturingBroker{}
 	w := newAuthzWorkflowInstance(t, authzWorkflowCard, &stubServices{brk: brk})
@@ -194,6 +198,7 @@ func TestHandleTaskRequest_CommunityModePermissive(t *testing.T) {
 }
 
 func TestHandleTaskRequest_PlainNamedWorkflowUsesWorkflowScope(t *testing.T) {
+	t.Parallel()
 	const (
 		replyTo = "test/reply/topic"
 		wfName  = "orders_wf"
@@ -225,6 +230,7 @@ func TestHandleTaskRequest_PlainNamedWorkflowUsesWorkflowScope(t *testing.T) {
 }
 
 func TestHandleTaskRequest_NestedWorkflowHopCarriesDelegation(t *testing.T) {
+	t.Parallel()
 	const (
 		replyTo = "test/reply/topic"
 		childWF = "child_wf"

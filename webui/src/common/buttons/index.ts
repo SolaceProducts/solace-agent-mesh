@@ -5,5 +5,6 @@
 
 export * from "./CopyButton";
 export * from "./MorePopoverButton";
+export * from "./NewSessionButton";
 export * from "./PinButton";
 export * from "./ViewWorkflowButton";

@@ -16,10 +16,11 @@ type EvalFileDeletes struct {
 	RunIDs         []string
 	TrialSnapshots []EvalTrialSnapshot
 	ExampleFiles   []EvalExampleFile
+	AgentSessions  []EvalAgentSession
 }
 
 func (d EvalFileDeletes) Empty() bool {
-	return len(d.RunIDs) == 0 && len(d.TrialSnapshots) == 0 && len(d.ExampleFiles) == 0
+	return len(d.RunIDs) == 0 && len(d.TrialSnapshots) == 0 && len(d.ExampleFiles) == 0 && len(d.AgentSessions) == 0
 }
 
 type EvalTrialSnapshot struct {
@@ -32,6 +33,12 @@ type EvalTrialSnapshot struct {
 type EvalExampleFile struct {
 	SessionID string `db:"artifact_session_id"`
 	Filename  string `db:"filename"`
+}
+
+type EvalAgentSession struct {
+	AgentName string
+	UserID    string
+	SessionID string
 }
 
 type EvalFileDeleteEvent func(EvalFileDeletes) (*OutboxEvent, error)
@@ -95,7 +102,7 @@ func writeFileDeleteEvent(ctx context.Context, tx *dbutil.Tx, deletes EvalFileDe
 	if event == nil {
 		return nil
 	}
-	if err := (&OutboxRepo{}).CreateInTx(ctx, tx, event); err != nil {
+	if err := (&OutboxRepo{}).ScheduleInTx(ctx, tx, event); err != nil {
 		return fmt.Errorf("write file delete event: %w", err)
 	}
 	return nil

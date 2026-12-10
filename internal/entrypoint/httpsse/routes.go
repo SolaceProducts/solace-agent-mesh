@@ -48,6 +48,8 @@ const publicReasonFeedbackItemScoped = "feedback item: caller's own row, or a ro
 
 const publicReasonFeedbackRollupScoped = "feedback rollups: every count restricted per kind to the caller's agent/workflow read_feedback reach; no self-scope fallback; enforced in handler"
 
+const publicReasonDirectoryOpenToSignedIn = "directory search deliberately open to every authenticated caller; the identity service decides which profile fields exist"
+
 const publicReasonGetNoScopeDeclared = "read route; no route-level scope declared"
 
 const allowNonJSONMultipart = "accepts multipart/form-data or form-encoded body"
@@ -72,10 +74,22 @@ func (a *HTTPSSEAdapter) wireRoute(mux *http.ServeMux, r RouteRegistration, hand
 	if r.Scope != "" {
 		h = scoped(r.Scope, handler)
 	}
-	if httputil.IsStateChangingMethod(r.Method) && r.AllowNonJSON == "" {
-		h = httputil.RequireJSONMiddleware(h)
+	if httputil.IsStateChangingMethod(r.Method) {
+		if r.AllowNonJSON == "" {
+			h = httputil.RequireJSONMiddleware(h)
+		} else {
+			h = httputil.NonJSONOriginGuard(a.allowsOrigin)(h)
+		}
 	}
 	mux.Handle(r.Method+" "+r.Path, h)
+}
+
+func (a *HTTPSSEAdapter) allowsOrigin(origin string) bool {
+	return a.originAllowed != nil && a.originAllowed(origin)
+}
+
+func (a *HTTPSSEAdapter) allowsBearerOrigin(origin string) bool {
+	return a.allowsOrigin(origin) || (a.chatOriginAllowed != nil && a.chatOriginAllowed(origin))
 }
 
 func (a *HTTPSSEAdapter) apiKeyRoutes() map[string]bool {

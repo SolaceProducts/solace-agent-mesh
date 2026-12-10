@@ -238,7 +238,7 @@ func (c *contextLimitOnceLLM) ChatCompletionStream(ctx context.Context, req *llm
 func seedSiblingHistory(t *testing.T, agent *Agent, siblingTaskID string) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := agent.getOrCreateSession(ctx, concurrentUser.UserID, concurrentCtxID, ""); err != nil {
+	if _, err := agent.getOrCreateSession(ctx, concurrentUser.UserID, concurrentCtxID, "", false); err != nil {
 		t.Fatalf("create session: %v", err)
 	}
 	if err := agent.svc.Sessions().AppendMessages(ctx, agent.cfg.Name, concurrentUser.UserID, concurrentCtxID, []session.Message{

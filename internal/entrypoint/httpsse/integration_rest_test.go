@@ -308,6 +308,7 @@ func validSpeechBlock() map[string]any {
 }
 
 func TestIntegration_ConfigFrontendSettings(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		config map[string]any
@@ -409,6 +410,7 @@ func TestIntegration_VoiceShippedDefaultIgnoresConfiguredSpeech(t *testing.T) {
 }
 
 func TestIntegration_VoiceFlagGatesConfiguredSpeech(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name         string
 		voice        bool
@@ -430,6 +432,7 @@ func TestIntegration_VoiceFlagGatesConfiguredSpeech(t *testing.T) {
 }
 
 func TestIntegration_GenerateTitleStatus(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name, session, body string
 		wantStatus          int
@@ -582,6 +585,7 @@ func decodeDataArray(t *testing.T, resp *http.Response) []map[string]any {
 }
 
 func TestIntegration_SessionAndTaskRouteStatus(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name, method, path, body string
 		wantStatus               int
@@ -1074,6 +1078,7 @@ func TestIntegration_ArtifactLifecycle(t *testing.T) {
 }
 
 func TestIntegration_FeedbackList(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name, query string
 		wantCount   int
@@ -1253,6 +1258,7 @@ func storedPromptVersions(t *testing.T, gw *testGateway, groupID string) []strin
 }
 
 func TestIntegration_PromptGroupCreateAccepted(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		body string
@@ -1303,6 +1309,7 @@ func TestIntegration_PromptGroupCreateAccepted(t *testing.T) {
 }
 
 func TestIntegration_PromptGroupCreateRejected(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name        string
 		body        string
@@ -1330,6 +1337,7 @@ func TestIntegration_PromptGroupCreateRejected(t *testing.T) {
 }
 
 func TestIntegration_PromptGroupUpdateAccepted(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		body       string
@@ -1391,6 +1399,7 @@ func TestIntegration_PromptGroupUpdateAccepted(t *testing.T) {
 }
 
 func TestIntegration_PromptGroupUpdateRejected(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name        string
 		body        string
@@ -1435,6 +1444,7 @@ func TestIntegration_PromptGroupPinToggles(t *testing.T) {
 }
 
 func TestIntegration_PromptUnknownIDIsNotFound(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name, method, path, body, wantMessage string
 	}{
@@ -1460,6 +1470,7 @@ func TestIntegration_PromptUnknownIDIsNotFound(t *testing.T) {
 }
 
 func TestIntegration_PromptVersionCreate(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		text     string
@@ -1516,6 +1527,7 @@ func TestIntegration_PromptVersionUpdate(t *testing.T) {
 }
 
 func TestIntegration_PromptTextRejected(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name, method, path, body, wantMessage string
 	}{
@@ -1560,6 +1572,7 @@ func TestIntegration_PromptMakeProduction(t *testing.T) {
 }
 
 func TestIntegration_PromptDelete(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name            string
 		extraVersions   []string
@@ -1650,6 +1663,7 @@ func TestIntegration_PromptGroupDelete(t *testing.T) {
 }
 
 func TestIntegration_PromptGroupList(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name      string
 		path      string
@@ -1768,6 +1782,7 @@ func TestIntegration_PromptGroupExportWithoutProductionPrompt(t *testing.T) {
 }
 
 func TestIntegration_PromptImportAccepted(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name         string
 		promptData   string
@@ -1847,6 +1862,7 @@ func TestIntegration_PromptImportAccepted(t *testing.T) {
 }
 
 func TestIntegration_PromptImportRejected(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name, body, wantMessage string
 	}{
@@ -1977,6 +1993,7 @@ func assertErrorMessage(t *testing.T, resp *http.Response, wantStatus int, wantM
 }
 
 func TestIntegration_ProjectCreateAccepted(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name        string
 		contentType string
@@ -2052,6 +2069,7 @@ func TestIntegration_ProjectCreateAccepted(t *testing.T) {
 }
 
 func TestIntegration_ProjectCreateRejected(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name        string
 		contentType string
@@ -2085,6 +2103,7 @@ func TestIntegration_ProjectCreateRejected(t *testing.T) {
 }
 
 func TestIntegration_ProjectUpdateAccepted(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		body       string
@@ -2152,6 +2171,7 @@ func TestIntegration_ProjectUpdateAccepted(t *testing.T) {
 }
 
 func TestIntegration_ProjectUpdateRejected(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name        string
 		body        string
@@ -2181,6 +2201,7 @@ func TestIntegration_ProjectUpdateRejected(t *testing.T) {
 }
 
 func TestIntegration_ProjectWrongBodyTypeIsRejected(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name, method, path string
 	}{
@@ -2225,6 +2246,7 @@ func TestIntegration_ProjectLimitsAdvertisedInConfig(t *testing.T) {
 }
 
 func TestIntegration_ProjectUnknownIDIsNotFound(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name, method, suffix, body string
 	}{
@@ -2244,6 +2266,7 @@ func TestIntegration_ProjectUnknownIDIsNotFound(t *testing.T) {
 }
 
 func TestIntegration_ProjectArtifactCount(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name          string
 		artifacts     []string
@@ -2400,6 +2423,7 @@ func decodeWithoutErrorID(t *testing.T, body string) any {
 }
 
 func TestIntegration_ProjectArtifactUpload(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name         string
 		files        []uploadFile
@@ -2480,6 +2504,7 @@ func TestIntegration_ProjectArtifactUploadRequiresMultipart(t *testing.T) {
 }
 
 func TestIntegration_ProjectArtifactUpdateMetadata(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name            string
 		filename        string
@@ -2549,6 +2574,7 @@ func TestIntegration_ProjectArtifactUpdateMetadataRequiresJSON(t *testing.T) {
 }
 
 func TestIntegration_ProjectArtifactDelete(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name         string
 		filename     string
@@ -2693,6 +2719,7 @@ func projectArtifactNames(t *testing.T, gw *testGateway, projectID string) []str
 const bareImportedProject = `{"name":"Imported","description":null,"systemPrompt":null,"defaultAgentId":null,"updatedAt":null,` + ownedByDevUser + `}`
 
 func TestIntegration_ProjectImportAccepted(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name          string
 		file          string
@@ -2801,6 +2828,7 @@ func TestIntegration_ProjectImportAccepted(t *testing.T) {
 }
 
 func TestIntegration_ProjectImportRejected(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name        string
 		fileField   string
@@ -2838,6 +2866,7 @@ func TestIntegration_ProjectImportRejected(t *testing.T) {
 }
 
 func TestIntegration_ProjectImportRejectsInvalidOptions(t *testing.T) {
+	t.Parallel()
 	tests := []struct{ name, options string }{
 		{name: "malformed options", options: `{not json`},
 		{name: "unknown options field", options: `{"customName":"X","bogusField":true}`},
@@ -3036,6 +3065,7 @@ func stripVolumeClockFields(t *testing.T, v map[string]any) time.Duration {
 }
 
 func TestIntegration_VolumeRoutesGatedOffByDefault(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name, method, path, body string
 	}{
@@ -3056,9 +3086,10 @@ func TestIntegration_VolumeRoutesGatedOffByDefault(t *testing.T) {
 }
 
 const managedVolumeOfDevUser = `"userId":"sam_dev_user","createdBy":"sam_dev_user","updatedBy":"sam_dev_user",` +
-	`"creatorType":"human","creatorName":"sam_dev_user","sizeBytes":0,"writeLock":null,"kind":"managed"`
+	`"creatorType":"human","creatorName":"sam_dev_user","sizeBytes":0,"writeLock":null,"kind":"managed","browsable":false`
 
 func TestIntegration_VolumeCreate(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		body       string
@@ -3097,6 +3128,7 @@ func TestIntegration_VolumeCreate(t *testing.T) {
 }
 
 func TestIntegration_VolumeCreateRejected(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name              string
 		body              string
@@ -3163,6 +3195,7 @@ func TestIntegration_VolumeCreatedIsListedAndReadable(t *testing.T) {
 }
 
 func TestIntegration_VolumeList(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name      string
 		query     string
@@ -3209,6 +3242,7 @@ func TestIntegration_VolumeList(t *testing.T) {
 }
 
 func TestIntegration_VolumeListPagination(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		query    string
@@ -3285,6 +3319,7 @@ func TestIntegration_VolumeOfAnotherUserIsNotFound(t *testing.T) {
 }
 
 func TestIntegration_VolumeUnknownIDIsNotFound(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name, method string
 	}{
@@ -3294,7 +3329,7 @@ func TestIntegration_VolumeUnknownIDIsNotFound(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			gw, _ := newTestGatewayWithVolumes(t)
-			resp := gw.send(t, tc.method, "/api/v1/volumes/"+idgen.New(), "")
+			resp := gw.send(t, tc.method, "/api/v1/volumes/vol-"+idgen.New(), "")
 			if resp.StatusCode != http.StatusNotFound {
 				t.Fatalf("status %d, want 404; body: %s", resp.StatusCode, bodyString(t, resp))
 			}

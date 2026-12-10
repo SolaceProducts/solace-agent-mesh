@@ -344,8 +344,8 @@ describe("NotificationsBell", () => {
         fireEvent.click(await screen.findByRole("button", { name: /notifications/i }));
         fireEvent.click(await screen.findByRole("button", { name: "View Chat" }));
 
-        await waitFor(() => expect(mockSwitch).toHaveBeenCalledWith("sess-7"));
-        expect(mockNavigate).toHaveBeenCalledWith("/chat");
+        await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("/chat/sess-7"));
+        expect(mockSwitch).not.toHaveBeenCalled();
         await act(() => new Promise(resolve => setTimeout(resolve, 0)));
         expect(mockPost).not.toHaveBeenCalledWith("/api/v1/notify/inbox/s1/read");
     });
@@ -416,7 +416,7 @@ describe("NotificationsBell", () => {
         mockGet.mockImplementation((url: string) => {
             if (url.includes("/notify/preferences/categories")) {
                 return Promise.resolve({
-                    data: [{ category: "scheduled_task", label: "Scheduled task results", enabled: true }],
+                    data: [{ category: "scheduled_task", label: "Scheduled task results", enabled: true, alwaysInInbox: false }],
                     meta: { pagination: { pageNumber: 1, pageSize: 50, totalPages: 1, count: 1, nextPage: null } },
                 });
             }

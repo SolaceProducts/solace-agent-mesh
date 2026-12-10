@@ -7,11 +7,14 @@ import { Calendar, MessageCircle, Plus } from "lucide-react";
 
 import { useProjectSessions } from "@/api/projects/hooks";
 
+import { useChatSessionHref } from "@/providers/chat/useChatSessionNavigation";
+
 import { formatTimestamp } from "@/utils/format";
 
 import { Spinner } from "@/ui/spinner";
 import type { Project } from "@/types/projects";
 
+import { ChatRowLink } from "@/common";
 import { Button } from "@/ui";
 
 interface ProjectChatsSectionProps {
@@ -23,13 +26,15 @@ interface ProjectChatsSectionProps {
 
 export const ProjectChatsSection = ({ project, onChatClick, onStartNewChat, isDisabled = false }: ProjectChatsSectionProps) => {
     const { data: sessions = [], isLoading, error } = useProjectSessions(project.id);
+    const sessionHref = useChatSessionHref();
+    const headerButtonVariant = sessions.length > 0 ? "default" : "outline";
 
     return (
         <div className="px-6 py-4">
             <div className="mb-3 flex items-center justify-between">
                 <h3 className="text-sm font-semibold text-(--primary-text-wMain)">Chats</h3>
                 {onStartNewChat && (
-                    <Button onClick={onStartNewChat} size="sm" testid="startNewChatButton" disabled={isDisabled}>
+                    <Button onClick={onStartNewChat} variant={headerButtonVariant} size="sm" testid="startNewChatButton" disabled={isDisabled}>
                         <Plus className="mr-2 h-4 w-4" />
                         New Chat
                     </Button>
@@ -51,7 +56,7 @@ export const ProjectChatsSection = ({ project, onChatClick, onStartNewChat, isDi
                     {onStartNewChat && (
                         <Button onClick={onStartNewChat} size="sm" testid="startNewChatButtonNoChats" disabled={isDisabled}>
                             <Plus className="mr-2 h-4 w-4" />
-                            Start New Chat
+                            New Chat
                         </Button>
                     )}
                 </div>
@@ -60,19 +65,7 @@ export const ProjectChatsSection = ({ project, onChatClick, onStartNewChat, isDi
             {!isLoading && !error && sessions.length > 0 && (
                 <div className="space-y-2">
                     {sessions.map(session => (
-                        <div
-                            key={session.id}
-                            className="cursor-pointer rounded-md border p-3 shadow-sm transition-colors hover:bg-(--secondary-w20)"
-                            onClick={() => onChatClick(session.id, session.agentId)}
-                            role="button"
-                            tabIndex={0}
-                            onKeyDown={e => {
-                                if (e.key === "Enter" || e.key === " ") {
-                                    e.preventDefault();
-                                    onChatClick(session.id, session.agentId);
-                                }
-                            }}
-                        >
+                        <ChatRowLink key={session.id} to={sessionHref(session)} onActivate={() => onChatClick(session.id, session.agentId)} className="cursor-pointer rounded-md border p-3 shadow-sm transition-colors hover:bg-(--secondary-w20)">
                             <div className="flex items-start justify-between gap-2">
                                 <div className="min-w-0 flex-1">
                                     <p className="truncate text-sm font-medium text-(--primary-text-wMain)">{session.name || `Chat ${session.id.substring(0, 8)}`}</p>
@@ -82,7 +75,7 @@ export const ProjectChatsSection = ({ project, onChatClick, onStartNewChat, isDi
                                     </div>
                                 </div>
                             </div>
-                        </div>
+                        </ChatRowLink>
                     ))}
                 </div>
             )}

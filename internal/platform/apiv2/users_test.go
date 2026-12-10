@@ -23,6 +23,7 @@ import (
 
 type userSeed struct {
 	sub, displayName, email, userName string
+	provisionedVia                    string
 	groups                            []string
 	claims                            []store.UserIdentityClaim
 }
@@ -32,7 +33,8 @@ func (a *entrypointAPI) seedUser(seed userSeed) string {
 	u := &store.User{
 		Issuer: "https://idp.example.com", Sub: seed.sub, OIDCProvider: "okta", Source: "{}",
 		DisplayName: NullIfZero(seed.displayName), Email: NullIfZero(seed.email), UserName: NullIfZero(seed.userName),
-		CreatedBy: "test", UpdatedBy: "test",
+		ProvisionedVia: seed.provisionedVia,
+		CreatedBy:      "test", UpdatedBy: "test",
 	}
 	write := store.IdentityClaimWrite{Replace: len(seed.claims) > 0, Claims: seed.claims}
 	if err := store.NewUsersRepo(a.core.DB()).UpsertUserWithClaims(a.t.Context(), u, seed.groups, write); err != nil {
@@ -92,7 +94,7 @@ func TestUsers_ListAndGet(t *testing.T) {
 	aliceID := api.seedUser(userSeed{sub: "u-alice", displayName: "Zq Alice", email: "alice@zq.example.com", groups: []string{"eng", "support"}})
 	api.seedUser(userSeed{sub: "u-bob", displayName: "Zq Bob", email: "bob@zq.example.com", userName: "bobby"})
 	api.seedUser(userSeed{sub: "u-carol", displayName: "Zq Carol", email: "carol@zq.example.com"})
-	systemID := api.createSystemUser("zq-bot", builtinRoleID).ID
+	systemID := api.createSystemUser("list-bot", builtinRoleID).ID
 	api.forgetLastLogin(systemID)
 
 	rec := api.call(http.MethodGet, "/users/"+aliceID, nil)
@@ -100,6 +102,9 @@ func TestUsers_ListAndGet(t *testing.T) {
 	alice := decodeData[User](t, rec)
 	if alice.ID != aliceID || alice.Type != "user" || alice.ProvisionedVia != "jit" || !alice.Active {
 		t.Errorf("alice = %+v", alice)
+	}
+	if v, ok := rawData(t, rec)["origin"]; !ok || v != nil {
+		t.Errorf("origin of a person = %v (present %v), want null", v, ok)
 	}
 	if alice.DisplayName == nil || *alice.DisplayName != "Zq Alice" || alice.Email == nil || *alice.Email != "alice@zq.example.com" {
 		t.Errorf("alice names = %v %v", alice.DisplayName, alice.Email)
@@ -138,6 +143,15 @@ func TestUsers_ListAndGet(t *testing.T) {
 	if system.ProvisionedVia != "system" || system.LastLoginTime != 0 {
 		t.Errorf("system user = %+v", system)
 	}
+	if system.Origin == nil || *system.Origin != "custom" {
+		t.Errorf("origin of a created system user = %v, want custom", system.Origin)
+	}
+	rec = api.call(http.MethodGet, "/users/"+rbac.DefaultSystemUserID, nil)
+	expectStatus(t, rec, http.StatusOK)
+	if builtIn := decodeData[User](t, rec); builtIn.Origin == nil || *builtIn.Origin != "builtin" {
+		t.Errorf("origin of the default system user = %v, want builtin", builtIn.Origin)
+	}
+	rec = api.call(http.MethodGet, "/users/"+systemID, nil)
 	if v, ok := rawData(t, rec)["lastLoginTime"]; !ok || v != nil {
 		t.Errorf("lastLoginTime of a user who never signed in = %v (present %v), want null", v, ok)
 	}
@@ -183,6 +197,65 @@ func TestUsers_ListAndGet(t *testing.T) {
 	expectDetail(t, api.call(http.MethodGet, "/users?roleId=sam_manager", nil), http.StatusBadRequest, "roleId")
 	expectStatus(t, api.call(http.MethodGet, "/users/"+missingID, nil), http.StatusNotFound)
 	expectDetail(t, api.call(http.MethodGet, "/users/not-a-uuid", nil), http.StatusBadRequest, "id")
+}
+
+func TestUsers_FiltersByProvisionedVia(t *testing.T) {
+	api := newRBACAPI(t)
+	aliceID := api.seedUser(userSeed{sub: "u-alice-0001", displayName: "Zq Alice", email: "alice@zq.example.com"})
+	expectStatus(t, api.replaceUserRoleGrants(aliceID, builtinRoleID), http.StatusOK)
+	scimID := api.seedUser(userSeed{sub: "u-sam-0002", displayName: "Zq Sam", email: "sam@zq.example.com", provisionedVia: "scim"})
+	systemID := api.createSystemUser("zq-bot", builtinRoleID).ID
+
+	listed := func(query string) map[string]string {
+		t.Helper()
+		rec := api.call(http.MethodGet, "/users?pageSize=100&"+query, nil)
+		expectStatus(t, rec, http.StatusOK)
+		viaByID := map[string]string{}
+		for _, u := range decodeList[User](t, rec).Data {
+			viaByID[u.ID] = u.ProvisionedVia
+		}
+		return viaByID
+	}
+	expectSplit := func(query string, wantServiceAccounts bool, keptID, droppedID string) {
+		t.Helper()
+		got := listed(query)
+		if _, ok := got[keptID]; !ok {
+			t.Errorf("%s: %s missing from %v", query, keptID, got)
+		}
+		if _, ok := got[droppedID]; ok {
+			t.Errorf("%s: %s listed, want it filtered out", query, droppedID)
+		}
+		for id, via := range got {
+			if wantServiceAccounts != (via == rbac.ProvisionedViaSystem) {
+				t.Errorf("%s: user %s provisioned via %s", query, id, via)
+			}
+		}
+	}
+
+	expectSplit("provisionedVia=system", true, systemID, aliceID)
+	expectSplit("provisionedVia=jit,scim", false, aliceID, systemID)
+	expectSplit("provisionedVia=jit,scim", false, scimID, systemID)
+	expectSplit("provisionedVia=jit", false, aliceID, scimID)
+	expectSplit("provisionedVia=scim", false, scimID, aliceID)
+	expectSplit("provisionedVia=system&roleId="+builtinRoleID, true, systemID, aliceID)
+	expectSplit("provisionedVia=jit,%20scim&roleId="+builtinRoleID, false, aliceID, systemID)
+
+	if got := listed("provisionedVia="); len(got) < 2 {
+		t.Errorf("empty provisionedVia = %v, want every user", got)
+	}
+	expectDetail(t, api.call(http.MethodGet, "/users?provisionedVia=sso", nil), http.StatusUnprocessableEntity, "provisionedVia")
+	expectDetail(t, api.call(http.MethodGet, "/users?provisionedVia=,", nil), http.StatusUnprocessableEntity, "provisionedVia")
+
+	for _, query := range []string{"search=zq-bo", "search=ZQ-BOT&roleId=" + builtinRoleID} {
+		if got := listed(query); len(got) != 1 || got[systemID] == "" {
+			t.Errorf("%s = %v, want only the system user found by its name", query, got)
+		}
+	}
+	for _, query := range []string{"search=0001", "search=0001&roleId=" + builtinRoleID} {
+		if got := listed(query); len(got) != 0 {
+			t.Errorf("%s = %v, want a person's sub left unsearched", query, got)
+		}
+	}
 }
 
 func (a *entrypointAPI) setUserTimes(userID string, lastLogin, created, updated int64) {

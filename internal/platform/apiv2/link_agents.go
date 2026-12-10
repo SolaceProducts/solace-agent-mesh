@@ -18,29 +18,30 @@ import (
 const linkAgentType = "linkAgent"
 
 type LinkAgent struct {
-	ID               string             `json:"id" example:"0190f5ec-6f7a-7b8c-ad0e-8a9b0c1d2e3f"`
-	Type             string             `json:"type" example:"linkAgent"`
-	Name             string             `json:"name" example:"Claims Desk"`
-	InstanceName     string             `json:"instanceName" example:"agent_0190f5ec_6f7a_7b8c_ad0e_8a9b0c1d2e3f"`
-	Description      *string            `json:"description" example:"Answers claims questions for the partner."`
-	EntrypointID     string             `json:"entrypointId" example:"0190f5e8-3d4e-7f5a-8b6c-7d8e9f0a1b2c"`
-	ConnectURL       *string            `json:"connectUrl" example:"wss://gw-abc12345.sam.example.com/v1/connect"`
-	ConnectPath      string             `json:"connectPath" example:"/gw/partner-link/v1/connect"`
-	TokenPrefix      *string            `json:"tokenPrefix" example:"Ab3dE-ex"`
-	Enabled          bool               `json:"enabled" example:"true"`
-	Owner            *string            `json:"owner" example:"alice@example.com"`
-	Team             *string            `json:"team" example:"Claims Operations"`
-	Peers            []string           `json:"peers" example:"[\"agent_0190f5ec_6f7a_7b8c_ad0e_8a9b0c1d2e40\"]"`
-	ShareUserProfile bool               `json:"shareUserProfile" example:"false"`
-	Wake             *LinkAgentWake     `json:"wake"`
-	DeploymentStatus string             `json:"deploymentStatus" example:"deployed"`
-	SyncStatus       *string            `json:"syncStatus" example:"in_sync"`
-	RuntimeStatus    RuntimeStatus      `json:"runtimeStatus"`
-	Deployed         *DeployedLinkAgent `json:"deployed"`
-	CreatedBy        string             `json:"createdBy" example:"alice@example.com"`
-	UpdatedBy        string             `json:"updatedBy" example:"alice@example.com"`
-	CreatedTime      Instant            `json:"createdTime" example:"\"2026-01-02T03:04:05.678Z\""`
-	UpdatedTime      Instant            `json:"updatedTime" example:"\"2026-01-03T10:15:30.000Z\""`
+	ID                string             `json:"id" example:"0190f5ec-6f7a-7b8c-ad0e-8a9b0c1d2e3f"`
+	Type              string             `json:"type" example:"linkAgent"`
+	Name              string             `json:"name" example:"Claims Desk"`
+	InstanceName      string             `json:"instanceName" example:"agent_0190f5ec_6f7a_7b8c_ad0e_8a9b0c1d2e3f"`
+	Description       *string            `json:"description" example:"Answers claims questions for the partner."`
+	EntrypointID      string             `json:"entrypointId" example:"0190f5e8-3d4e-7f5a-8b6c-7d8e9f0a1b2c"`
+	ConnectURL        *string            `json:"connectUrl" example:"wss://gw-abc12345.sam.example.com/v1/connect"`
+	ConnectPath       string             `json:"connectPath" example:"/gw/partner-link/v1/connect"`
+	TokenPrefix       *string            `json:"tokenPrefix" example:"Ab3dE-ex"`
+	Enabled           bool               `json:"enabled" example:"true"`
+	Owner             *string            `json:"owner" example:"alice@example.com"`
+	Team              *string            `json:"team" example:"Claims Operations"`
+	Peers             []string           `json:"peers" example:"[\"agent_0190f5ec_6f7a_7b8c_ad0e_8a9b0c1d2e40\"]"`
+	ShareUserProfile  bool               `json:"shareUserProfile" example:"false"`
+	Wake              *LinkAgentWake     `json:"wake"`
+	AllowedToolScopes []string           `json:"allowedToolScopes" example:"[\"tool:claims_*:invoke\"]"`
+	DeploymentStatus  string             `json:"deploymentStatus" example:"deployed"`
+	SyncStatus        *string            `json:"syncStatus" example:"in_sync"`
+	RuntimeStatus     RuntimeStatus      `json:"runtimeStatus"`
+	Deployed          *DeployedLinkAgent `json:"deployed"`
+	CreatedBy         string             `json:"createdBy" example:"alice@example.com"`
+	UpdatedBy         string             `json:"updatedBy" example:"alice@example.com"`
+	CreatedTime       Instant            `json:"createdTime" example:"\"2026-01-02T03:04:05.678Z\""`
+	UpdatedTime       Instant            `json:"updatedTime" example:"\"2026-01-03T10:15:30.000Z\""`
 }
 
 type LinkAgentWithToken struct {
@@ -60,6 +61,7 @@ type LinkAgentWithToken struct {
 	Peers             []string           `json:"peers" example:"[\"agent_0190f5ec_6f7a_7b8c_ad0e_8a9b0c1d2e40\"]"`
 	ShareUserProfile  bool               `json:"shareUserProfile" example:"false"`
 	Wake              *LinkAgentWake     `json:"wake"`
+	AllowedToolScopes []string           `json:"allowedToolScopes" example:"[\"tool:claims_*:invoke\"]"`
 	DeploymentStatus  string             `json:"deploymentStatus" example:"not_deployed"`
 	SyncStatus        *string            `json:"syncStatus" example:"out_of_sync"`
 	RuntimeStatus     RuntimeStatus      `json:"runtimeStatus"`
@@ -88,18 +90,19 @@ type LinkAgentWake struct {
 }
 
 type DeployedLinkAgent struct {
-	Name             string                 `json:"name" example:"Claims Desk"`
-	Description      *string                `json:"description" example:"Answers claims questions for the partner."`
-	EntrypointID     string                 `json:"entrypointId" example:"0190f5e8-3d4e-7f5a-8b6c-7d8e9f0a1b2c"`
-	TokenPrefix      *string                `json:"tokenPrefix" example:"Ab3dE-ex"`
-	Enabled          bool                   `json:"enabled" example:"true"`
-	Owner            *string                `json:"owner" example:"alice@example.com"`
-	Team             *string                `json:"team" example:"Claims Operations"`
-	Peers            []string               `json:"peers" example:"[\"agent_0190f5ec_6f7a_7b8c_ad0e_8a9b0c1d2e40\"]"`
-	ShareUserProfile bool                   `json:"shareUserProfile" example:"false"`
-	Wake             *DeployedLinkAgentWake `json:"wake"`
-	DeployedTime     Instant                `json:"deployedTime" example:"\"2026-01-03T10:16:00.000Z\""`
-	DeployedBy       string                 `json:"deployedBy" example:"alice@example.com"`
+	Name              string                 `json:"name" example:"Claims Desk"`
+	Description       *string                `json:"description" example:"Answers claims questions for the partner."`
+	EntrypointID      string                 `json:"entrypointId" example:"0190f5e8-3d4e-7f5a-8b6c-7d8e9f0a1b2c"`
+	TokenPrefix       *string                `json:"tokenPrefix" example:"Ab3dE-ex"`
+	Enabled           bool                   `json:"enabled" example:"true"`
+	Owner             *string                `json:"owner" example:"alice@example.com"`
+	Team              *string                `json:"team" example:"Claims Operations"`
+	Peers             []string               `json:"peers" example:"[\"agent_0190f5ec_6f7a_7b8c_ad0e_8a9b0c1d2e40\"]"`
+	ShareUserProfile  bool                   `json:"shareUserProfile" example:"false"`
+	Wake              *DeployedLinkAgentWake `json:"wake"`
+	AllowedToolScopes []string               `json:"allowedToolScopes" example:"[\"tool:claims_*:invoke\"]"`
+	DeployedTime      Instant                `json:"deployedTime" example:"\"2026-01-03T10:16:00.000Z\""`
+	DeployedBy        string                 `json:"deployedBy" example:"alice@example.com"`
 }
 
 type DeployedLinkAgentWake struct {
@@ -124,30 +127,32 @@ type LinkAgentWakeRequest struct {
 }
 
 type CreateLinkAgentRequest struct {
-	Name             string                `json:"name" validate:"required,min=3,max=40,safename" example:"Claims Desk"`
-	Description      string                `json:"description" validate:"omitempty,safetext" example:"Answers claims questions for the partner."`
-	EntrypointID     string                `json:"entrypointId" validate:"required,uuid" example:"0190f5e8-3d4e-7f5a-8b6c-7d8e9f0a1b2c"`
-	TokenSHA256      string                `json:"tokenSha256" validate:"omitempty,max=64" example:"54439c4b18692a66a4f04d4974367ba3cbfad68dc358e5e3c16e7c76ca35df3e"`
-	Enabled          *bool                 `json:"enabled" example:"true"`
-	Owner            string                `json:"owner" validate:"omitempty,max=256" example:"alice@example.com"`
-	Team             string                `json:"team" validate:"omitempty,max=256" example:"Claims Operations"`
-	Peers            []string              `json:"peers" validate:"omitempty,max=64" example:"[\"agent_0190f5ec_6f7a_7b8c_ad0e_8a9b0c1d2e40\"]"`
-	ShareUserProfile bool                  `json:"shareUserProfile" example:"false"`
-	Wake             *LinkAgentWakeRequest `json:"wake"`
+	Name              string                `json:"name" validate:"required,min=3,max=40,safename" example:"Claims Desk"`
+	Description       string                `json:"description" validate:"omitempty,safetext" example:"Answers claims questions for the partner."`
+	EntrypointID      string                `json:"entrypointId" validate:"required,uuid" example:"0190f5e8-3d4e-7f5a-8b6c-7d8e9f0a1b2c"`
+	TokenSHA256       string                `json:"tokenSha256" validate:"omitempty,max=64" example:"54439c4b18692a66a4f04d4974367ba3cbfad68dc358e5e3c16e7c76ca35df3e"`
+	Enabled           *bool                 `json:"enabled" example:"true"`
+	Owner             string                `json:"owner" validate:"omitempty,max=256" example:"alice@example.com"`
+	Team              string                `json:"team" validate:"omitempty,max=256" example:"Claims Operations"`
+	Peers             []string              `json:"peers" validate:"omitempty,max=64" example:"[\"agent_0190f5ec_6f7a_7b8c_ad0e_8a9b0c1d2e40\"]"`
+	ShareUserProfile  bool                  `json:"shareUserProfile" example:"false"`
+	Wake              *LinkAgentWakeRequest `json:"wake"`
+	AllowedToolScopes []string              `json:"allowedToolScopes" validate:"omitempty,max=64" example:"[\"tool:claims_*:invoke\"]"`
 }
 
 type UpdateLinkAgentRequest struct {
-	ID               string                `path:"id" json:"-" example:"0190f5ec-6f7a-7b8c-ad0e-8a9b0c1d2e3f"`
-	Name             string                `json:"name" validate:"required,min=3,max=40,safename" example:"Claims Desk"`
-	Description      string                `json:"description" validate:"omitempty,safetext" example:"Answers claims questions for the partner."`
-	EntrypointID     string                `json:"entrypointId" validate:"required,uuid" example:"0190f5e8-3d4e-7f5a-8b6c-7d8e9f0a1b2c"`
-	TokenSHA256      string                `json:"tokenSha256" validate:"omitempty,max=64" example:"54439c4b18692a66a4f04d4974367ba3cbfad68dc358e5e3c16e7c76ca35df3e"`
-	Enabled          *bool                 `json:"enabled" example:"true"`
-	Owner            string                `json:"owner" validate:"omitempty,max=256" example:"alice@example.com"`
-	Team             string                `json:"team" validate:"omitempty,max=256" example:"Claims Operations"`
-	Peers            []string              `json:"peers" validate:"omitempty,max=64" example:"[\"agent_0190f5ec_6f7a_7b8c_ad0e_8a9b0c1d2e40\"]"`
-	ShareUserProfile bool                  `json:"shareUserProfile" example:"false"`
-	Wake             *LinkAgentWakeRequest `json:"wake"`
+	ID                string                `path:"id" json:"-" example:"0190f5ec-6f7a-7b8c-ad0e-8a9b0c1d2e3f"`
+	Name              string                `json:"name" validate:"required,min=3,max=40,safename" example:"Claims Desk"`
+	Description       string                `json:"description" validate:"omitempty,safetext" example:"Answers claims questions for the partner."`
+	EntrypointID      string                `json:"entrypointId" validate:"required,uuid" example:"0190f5e8-3d4e-7f5a-8b6c-7d8e9f0a1b2c"`
+	TokenSHA256       string                `json:"tokenSha256" validate:"omitempty,max=64" example:"54439c4b18692a66a4f04d4974367ba3cbfad68dc358e5e3c16e7c76ca35df3e"`
+	Enabled           *bool                 `json:"enabled" example:"true"`
+	Owner             string                `json:"owner" validate:"omitempty,max=256" example:"alice@example.com"`
+	Team              string                `json:"team" validate:"omitempty,max=256" example:"Claims Operations"`
+	Peers             []string              `json:"peers" validate:"omitempty,max=64" example:"[\"agent_0190f5ec_6f7a_7b8c_ad0e_8a9b0c1d2e40\"]"`
+	ShareUserProfile  bool                  `json:"shareUserProfile" example:"false"`
+	Wake              *LinkAgentWakeRequest `json:"wake"`
+	AllowedToolScopes []string              `json:"allowedToolScopes" validate:"omitempty,max=64" example:"[\"tool:claims_*:invoke\"]"`
 }
 
 type LinkAgentSecretsDiffRequest struct {
@@ -232,16 +237,17 @@ func (h *linkAgentHandler) list(ctx context.Context, req listLinkAgentsRequest) 
 
 func (h *linkAgentHandler) create(ctx context.Context, req CreateLinkAgentRequest) (LinkAgentWithToken, error) {
 	resp, token, err := h.svc.Create(ctx, entplatform.CreateLinkAgentRequest{
-		Name:             req.Name,
-		Description:      req.Description,
-		EntrypointID:     req.EntrypointID,
-		TokenSHA256:      req.TokenSHA256,
-		Enabled:          req.Enabled,
-		Owner:            req.Owner,
-		Team:             req.Team,
-		Peers:            req.Peers,
-		ShareUserProfile: req.ShareUserProfile,
-		Wake:             req.Wake.toService(),
+		Name:              req.Name,
+		Description:       req.Description,
+		EntrypointID:      req.EntrypointID,
+		TokenSHA256:       req.TokenSHA256,
+		Enabled:           req.Enabled,
+		Owner:             req.Owner,
+		Team:              req.Team,
+		Peers:             req.Peers,
+		ShareUserProfile:  req.ShareUserProfile,
+		Wake:              req.Wake.toService(),
+		AllowedToolScopes: req.AllowedToolScopes,
 	}, entplatform.UserIDFromContext(ctx))
 	if err != nil {
 		return LinkAgentWithToken{}, err
@@ -275,16 +281,17 @@ func (h *linkAgentHandler) get(ctx context.Context, req IDRequest) (LinkAgent, e
 
 func (h *linkAgentHandler) update(ctx context.Context, req UpdateLinkAgentRequest) (LinkAgent, error) {
 	resp, err := h.svc.Replace(ctx, req.ID, entplatform.UpdateLinkAgentRequest{
-		Name:             req.Name,
-		Description:      req.Description,
-		EntrypointID:     req.EntrypointID,
-		TokenSHA256:      req.TokenSHA256,
-		Enabled:          req.Enabled,
-		Owner:            req.Owner,
-		Team:             req.Team,
-		Peers:            req.Peers,
-		ShareUserProfile: req.ShareUserProfile,
-		Wake:             req.Wake.toService(),
+		Name:              req.Name,
+		Description:       req.Description,
+		EntrypointID:      req.EntrypointID,
+		TokenSHA256:       req.TokenSHA256,
+		Enabled:           req.Enabled,
+		Owner:             req.Owner,
+		Team:              req.Team,
+		Peers:             req.Peers,
+		ShareUserProfile:  req.ShareUserProfile,
+		Wake:              req.Wake.toService(),
+		AllowedToolScopes: req.AllowedToolScopes,
 	}, entplatform.UserIDFromContext(ctx), entplatform.ScopesFromContext(ctx))
 	if err != nil {
 		return LinkAgent{}, err
@@ -319,29 +326,30 @@ func (h *linkAgentHandler) rotateToken(ctx context.Context, req IDRequest) (Link
 
 func toLinkAgent(resp *entplatform.LinkAgentResponse) LinkAgent {
 	return LinkAgent{
-		ID:               resp.ID,
-		Type:             linkAgentType,
-		Name:             resp.Name,
-		InstanceName:     resp.InstanceName,
-		Description:      NullIfZero(resp.Description),
-		EntrypointID:     resp.EntrypointID,
-		ConnectURL:       NullIfZero(resp.ConnectURL),
-		ConnectPath:      resp.ConnectPath,
-		TokenPrefix:      NullIfZero(resp.TokenPrefix),
-		Enabled:          resp.Enabled,
-		Owner:            NullIfZero(resp.Owner),
-		Team:             NullIfZero(resp.Team),
-		Peers:            nonNilList(resp.Peers),
-		ShareUserProfile: resp.ShareUserProfile,
-		Wake:             toLinkAgentWake(resp.Wake),
-		DeploymentStatus: resp.DeploymentStatus,
-		SyncStatus:       resp.SyncStatus,
-		RuntimeStatus:    toRuntimeStatus(resp.RuntimeStatus),
-		Deployed:         toDeployedLinkAgent(resp.Deployed),
-		CreatedBy:        resp.CreatedBy,
-		UpdatedBy:        resp.UpdatedBy,
-		CreatedTime:      Instant(resp.CreatedTime),
-		UpdatedTime:      Instant(resp.UpdatedTime),
+		ID:                resp.ID,
+		Type:              linkAgentType,
+		Name:              resp.Name,
+		InstanceName:      resp.InstanceName,
+		Description:       NullIfZero(resp.Description),
+		EntrypointID:      resp.EntrypointID,
+		ConnectURL:        NullIfZero(resp.ConnectURL),
+		ConnectPath:       resp.ConnectPath,
+		TokenPrefix:       NullIfZero(resp.TokenPrefix),
+		Enabled:           resp.Enabled,
+		Owner:             NullIfZero(resp.Owner),
+		Team:              NullIfZero(resp.Team),
+		Peers:             nonNilList(resp.Peers),
+		ShareUserProfile:  resp.ShareUserProfile,
+		Wake:              toLinkAgentWake(resp.Wake),
+		AllowedToolScopes: nonNilList(resp.AllowedToolScopes),
+		DeploymentStatus:  resp.DeploymentStatus,
+		SyncStatus:        resp.SyncStatus,
+		RuntimeStatus:     toRuntimeStatus(resp.RuntimeStatus),
+		Deployed:          toDeployedLinkAgent(resp.Deployed),
+		CreatedBy:         resp.CreatedBy,
+		UpdatedBy:         resp.UpdatedBy,
+		CreatedTime:       Instant(resp.CreatedTime),
+		UpdatedTime:       Instant(resp.UpdatedTime),
 	}
 }
 
@@ -370,6 +378,7 @@ func toLinkAgentWithToken(resp *entplatform.LinkAgentResponse, token string, dep
 		Peers:             a.Peers,
 		ShareUserProfile:  a.ShareUserProfile,
 		Wake:              a.Wake,
+		AllowedToolScopes: a.AllowedToolScopes,
 		DeploymentStatus:  a.DeploymentStatus,
 		SyncStatus:        a.SyncStatus,
 		RuntimeStatus:     a.RuntimeStatus,
@@ -406,17 +415,18 @@ func toDeployedLinkAgent(d *entplatform.DeployedLinkAgentInfo) *DeployedLinkAgen
 		return nil
 	}
 	out := &DeployedLinkAgent{
-		Name:             d.Name,
-		Description:      NullIfZero(d.Description),
-		EntrypointID:     d.EntrypointID,
-		TokenPrefix:      NullIfZero(d.TokenPrefix),
-		Enabled:          d.Enabled,
-		Owner:            NullIfZero(d.Owner),
-		Team:             NullIfZero(d.Team),
-		Peers:            nonNilList(d.Peers),
-		ShareUserProfile: d.ShareUserProfile,
-		DeployedTime:     Instant(d.DeployedAt),
-		DeployedBy:       d.DeployedBy,
+		Name:              d.Name,
+		Description:       NullIfZero(d.Description),
+		EntrypointID:      d.EntrypointID,
+		TokenPrefix:       NullIfZero(d.TokenPrefix),
+		Enabled:           d.Enabled,
+		Owner:             NullIfZero(d.Owner),
+		Team:              NullIfZero(d.Team),
+		Peers:             nonNilList(d.Peers),
+		ShareUserProfile:  d.ShareUserProfile,
+		AllowedToolScopes: nonNilList(d.AllowedToolScopes),
+		DeployedTime:      Instant(d.DeployedAt),
+		DeployedBy:        d.DeployedBy,
 	}
 	if w := d.Wake; w != nil {
 		out.Wake = &DeployedLinkAgentWake{

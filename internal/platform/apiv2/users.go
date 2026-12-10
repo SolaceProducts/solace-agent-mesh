@@ -7,7 +7,9 @@ package apiv2
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/apicontract"
@@ -32,6 +34,7 @@ type User struct {
 	Sub                   *string        `json:"sub" example:"00u1abcd2EFGH3ijk4l5"`
 	OIDCProvider          *string        `json:"oidcProvider" example:"okta"`
 	ProvisionedVia        string         `json:"provisionedVia" example:"jit"`
+	Origin                *string        `json:"origin" example:"custom"`
 	Active                bool           `json:"active" example:"true"`
 	Groups                []string       `json:"groups" example:"[\"engineering\",\"support\"]"`
 	Roles                 []UserRole     `json:"roles"`
@@ -76,14 +79,15 @@ type UserIdentityClaim struct {
 }
 
 type listUsersRequest struct {
-	Page         Page      `json:"-"`
-	Sort         SortOrder `sort:"displayName,email,lastLoginTime,createdTime,updatedTime" json:"-"`
-	Search       string    `query:"search" json:"-" example:"jane"`
-	RoleID       string    `query:"roleId" json:"-" example:"0190f5ec-6f7a-7b8c-ad0e-8a9b0c1d2e40"`
-	Group        string    `query:"group" json:"-" example:"engineering"`
-	OIDCProvider string    `query:"oidcProvider" json:"-" example:"okta"`
-	BudgetID     string    `query:"budgetId" json:"-" example:"0190f5ec-6f7a-7b8c-ad0e-8a9b0c1d2e50"`
-	Expand       string    `query:"expand" json:"-" example:"budget"`
+	Page           Page      `json:"-"`
+	Sort           SortOrder `sort:"displayName,email,lastLoginTime,createdTime,updatedTime" json:"-"`
+	Search         string    `query:"search" json:"-" example:"jane"`
+	RoleID         string    `query:"roleId" json:"-" example:"0190f5ec-6f7a-7b8c-ad0e-8a9b0c1d2e40"`
+	Group          string    `query:"group" json:"-" example:"engineering"`
+	OIDCProvider   string    `query:"oidcProvider" json:"-" example:"okta"`
+	BudgetID       string    `query:"budgetId" json:"-" example:"0190f5ec-6f7a-7b8c-ad0e-8a9b0c1d2e50"`
+	ProvisionedVia string    `query:"provisionedVia" json:"-" example:"jit,scim"`
+	Expand         string    `query:"expand" json:"-" example:"budget"`
 }
 
 type getUserRequest struct {
@@ -170,6 +174,10 @@ func (h *userHandler) list(ctx context.Context, req listUsersRequest) (List[User
 			return List[User]{}, err
 		}
 	}
+	provisionedVia, err := parseProvisionedVia(req.ProvisionedVia)
+	if err != nil {
+		return List[User]{}, err
+	}
 	expand, err := h.parseExpand(ctx, req.Expand)
 	if err != nil {
 		return List[User]{}, err
@@ -179,16 +187,17 @@ func (h *userHandler) list(ctx context.Context, req listUsersRequest) (List[User
 		sortDir = "desc"
 	}
 	resp, err := h.svc.List(ctx, entplatform.UserListQuery{
-		PageNumber:   req.Page.Number,
-		PageSize:     req.Page.Size,
-		SortBy:       usersSortFields[req.Sort.Field],
-		SortOrder:    sortDir,
-		Search:       strings.TrimSpace(req.Search),
-		Group:        req.Group,
-		OIDCProvider: req.OIDCProvider,
-		RoleID:       h.roles.V1RoleID(req.RoleID),
-		BudgetID:     req.BudgetID,
-		ExpandBudget: expand,
+		PageNumber:     req.Page.Number,
+		PageSize:       req.Page.Size,
+		SortBy:         usersSortFields[req.Sort.Field],
+		SortOrder:      sortDir,
+		Search:         strings.TrimSpace(req.Search),
+		Group:          req.Group,
+		OIDCProvider:   req.OIDCProvider,
+		RoleID:         h.roles.V1RoleID(req.RoleID),
+		BudgetID:       req.BudgetID,
+		ExpandBudget:   expand,
+		ProvisionedVia: provisionedVia,
 	})
 	if err != nil {
 		return List[User]{}, err
@@ -229,6 +238,28 @@ func (h *userHandler) replaceRoleGrants(ctx context.Context, req ReplaceUserRole
 		return UserRoleGrants{}, rbacError(err)
 	}
 	return toUserRoleGrants(resp), nil
+}
+
+var userProvisionedVias = []string{rbac.ProvisionedViaJIT, rbac.ProvisionedViaSCIM, rbac.ProvisionedViaSystem}
+
+func parseProvisionedVia(raw string) ([]string, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	var vias []string
+	for via := range strings.SplitSeq(raw, ",") {
+		if via = strings.TrimSpace(via); via == "" {
+			continue
+		}
+		if !slices.Contains(userProvisionedVias, via) {
+			return nil, QueryError(http.StatusUnprocessableEntity, "provisionedVia", fmt.Sprintf("%q is not one of: %s", via, strings.Join(userProvisionedVias, ", ")))
+		}
+		vias = append(vias, via)
+	}
+	if len(vias) == 0 {
+		return nil, QueryError(http.StatusUnprocessableEntity, "provisionedVia", "must not be empty")
+	}
+	return vias, nil
 }
 
 func (h *userHandler) parseExpand(ctx context.Context, expand string) (bool, error) {
@@ -292,6 +323,7 @@ func (h *userHandler) toUser(u *entplatform.UserResponse) User {
 		Sub:                   NullIfZero(u.Sub),
 		OIDCProvider:          NullIfZero(u.OIDCProvider),
 		ProvisionedVia:        u.ProvisionedVia,
+		Origin:                NullIfZero(entplatform.UserOrigin(u.ProvisionedVia, u.Sub)),
 		Active:                u.Active,
 		Groups:                nonNilList(u.Groups),
 		Roles:                 roles,

@@ -19,6 +19,7 @@ import (
 )
 
 func TestDispatchToolNode_CancelPublishesSTRCancel(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		withExit bool
@@ -161,6 +162,7 @@ func assertToolNodeCancelPublishesSTRCancel(t *testing.T, withExit bool) {
 }
 
 func TestDispatchToolBranch_CancelPublishesSTRCancel(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		nodes []*NodeConfig

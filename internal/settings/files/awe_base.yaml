@@ -78,8 +78,8 @@ session_service:
 # ONE volume service at startup and reuses it for every hosted agent, including
 # those deployed later via the control plane (whose own volume_service block is
 # never re-read) — so the backend must be configured here, not per agent. Only
-# honored when the `volumes` feature flag is enabled (SAM_FEATURE_VOLUMES); the
-# Helm chart mounts the shared volume PVC at this path when volumes are enabled.
+# honored when the `volumes` feature flag is enabled (SAM_FEATURE_VOLUMES).
+volume_service_type: ${SAM_VOLUME_SERVICE_TYPE, filesystem}
 volume_root: ${SAM_VOLUME_ROOT, /app/data/volumes}
 
 # Database holding the volume list (owners, sizes, sessions). It must be the
@@ -87,6 +87,12 @@ volume_root: ${SAM_VOLUME_ROOT, /app/data/volumes}
 # pod reads and writes one list. Empty keeps it in a SQLite file under
 # volume_root, which is safe only when every process runs on one host.
 volume_database_url: ${SAM_VOLUME_DATABASE_URL:-${DATABASE_URL:-}}
+
+artifact_service:
+  type: ${OBJECT_STORAGE_TYPE, filesystem}
+  bucket_name: ${ARTIFACT_BUCKET_NAME}
+  endpoint_url: ${S3_ENDPOINT_URL}
+  base_path: ${SAM_DATA_DIR, ./sam-data}
 
 # Top-level broker. On cluster, Helm provides SOLACE_BROKER_URL + credentials
 # and SOLACE_DEV_MODE is unset (default false) → a real Solace connection.

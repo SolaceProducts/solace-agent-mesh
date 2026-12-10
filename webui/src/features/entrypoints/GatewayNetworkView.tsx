@@ -9,6 +9,7 @@ import { getSectionTitle, PageLabel, PageSection } from "@/common/layout";
 
 import { MessageBanner } from "@/common";
 import type { GatewayNetworkingDetails } from "@/types";
+import { DOC_LINKS } from "@/utils";
 
 import { GatewayApiPathList } from "./common";
 import { TeamsWebhookUrlSection } from "./TeamsWebhookUrlSection";
@@ -18,6 +19,7 @@ import { WHATSAPP_CONFIG_DOCS_URL } from "./utils/whatsapp";
 const CONFIG_DOCS: Record<string, { url: string; label: string }> = {
     teams: { url: TEAMS_CONFIG_DOCS_URL, label: "Learn about Teams configuration" },
     whatsapp: { url: WHATSAPP_CONFIG_DOCS_URL, label: "Learn more about WhatsApp configuration" },
+    google_chat: { url: DOC_LINKS.buildingEntrypointsGoogleChat, label: "Learn about Google Chat configuration" },
 };
 
 interface NetworkingInfo {

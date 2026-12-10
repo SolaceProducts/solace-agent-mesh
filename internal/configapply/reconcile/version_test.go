@@ -44,6 +44,21 @@ func TestEvaluateVersionCompat(t *testing.T) {
 		{name: "at floor with patch lag is silent", client: "main-v2.65.0", pv: gatewayPV("main-v2.65.8", "main-v2.65.0"), want: CompatOK},
 		{name: "floor beats minor when below", client: "main-v2.64.0", pv: gatewayPV("main-v2.65.8", "main-v2.65.0"), want: CompatFatal, msgPart: "min v2.65.0"},
 		{name: "git describe ahead suffix normalizes", client: "main-v2.65.8-5-gabc123", pv: gatewayPV("main-v2.65.8", ""), want: CompatOK},
+		{name: "v2 client on v10 server at same release is silent", client: "main-v2.642.2", pv: gatewayPV("main-v10.0.642.2", "v2.561.0"), want: CompatOK},
+		{name: "v2 client on v10 server at later release warns", client: "main-v2.641.0", pv: gatewayPV("main-v10.0.642.2", "v2.561.0"), want: CompatWarn},
+		{name: "v10 release behind warns", client: "main-v10.0.642.2", pv: gatewayPV("main-v10.0.643.1", ""), want: CompatWarn},
+		{name: "v10 client newer is silent", client: "main-v10.0.643.1", pv: gatewayPV("main-v10.0.642.2", ""), want: CompatOK},
+		{name: "v10 build number behind is silent", client: "main-v10.0.642.2", pv: gatewayPV("main-v10.0.642.5", ""), want: CompatOK},
+		{name: "v10 client on v2 server is silent", client: "main-v10.0.642.2", pv: gatewayPV("main-v2.642.2", ""), want: CompatOK},
+		{name: "old v2 client below floor on v10 server is fatal", client: "main-v2.500.0", pv: gatewayPV("main-v10.0.642.2", "v2.561.0"), want: CompatFatal, msgPart: "min v2.561.0"},
+		{name: "v1 client on v10 server is fatal", client: "main-v1.99.9", pv: gatewayPV("main-v10.0.642.2", ""), want: CompatFatal, msgPart: "major version behind"},
+		{name: "v3 client on v10 server is fatal", client: "main-v3.0.0", pv: gatewayPV("main-v10.0.642.2", ""), want: CompatFatal, msgPart: "major version behind"},
+		{name: "v10 warning shows the full version", client: "main-v10.0.642.2", pv: gatewayPV("main-v10.0.643.1", ""), want: CompatWarn, msgPart: "(v10.0.642.2) is behind the platform (v10.0.643.1)"},
+		{name: "v10.0 client on v10.1 server is fatal", client: "main-v10.0.700.1", pv: gatewayPV("main-v10.1.701.1", ""), want: CompatFatal, msgPart: "(v10.0.700.1) is from an older release line than the platform (v10.1.701.1)"},
+		{name: "v10.0 client on v10.1 server is fatal at a higher release", client: "main-v10.0.800.1", pv: gatewayPV("main-v10.1.5.1", ""), want: CompatFatal, msgPart: "older release line"},
+		{name: "v2 client on v10.1 server is fatal", client: "main-v2.700.0", pv: gatewayPV("main-v10.1.701.1", "v2.561.0"), want: CompatFatal, msgPart: "older release line"},
+		{name: "v10.1 release behind warns", client: "main-v10.1.701.1", pv: gatewayPV("main-v10.1.702.1", ""), want: CompatWarn},
+		{name: "v10.1 client on v10.0 server is silent", client: "main-v10.1.701.1", pv: gatewayPV("main-v10.0.700.1", ""), want: CompatOK},
 		{name: "no gateway product skips", client: "main-v2.0.0", pv: &PlatformVersion{Products: []ProductVersion{{ID: "sam-str-go", Version: "main-v1.0.0"}}}, want: CompatOK},
 	}
 	for _, tc := range tests {
@@ -78,6 +93,8 @@ func TestNormalizeSemver(t *testing.T) {
 		{"2.65.8", "", false},
 		{"192.168.1.1", "", false},
 		{"str-v1.16.2", "v1.16.2", true},
+		{"main-v10.0.642.2", "v10.0.642", true},
+		{"main-v10.0.642.2-3-gabc123", "v10.0.642", true},
 	}
 	for _, tc := range tests {
 		got, ok := normalizeSemver(tc.in)

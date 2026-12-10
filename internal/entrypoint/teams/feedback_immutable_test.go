@@ -61,7 +61,7 @@ func TestB10_TeamsFeedbackRatingThenDetailsOnce(t *testing.T) {
 		})
 	}
 
-	fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), "*", 0, 0, taskID, "", "", 10, 0)
+	fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), store.FeedbackFilter{UserID: "*", TaskID: taskID}, 10, 0)
 	if err != nil || len(fbs) != 1 {
 		t.Fatalf("search: %v rows=%d", err, len(fbs))
 	}
@@ -141,7 +141,7 @@ func TestB10_TeamsConflictingSubmitSendsNoticeAndKeepsTheStoredRating(t *testing
 			t.Errorf("a thank-you was sent alongside the conflict notice: %+v", c)
 		}
 	}
-	fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), "*", 0, 0, taskID, "", "", 10, 0)
+	fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), store.FeedbackFilter{UserID: "*", TaskID: taskID}, 10, 0)
 	if err != nil || len(fbs) != 1 || fbs[0].Rating != "up" {
 		t.Fatalf("stored feedback = %+v (err %v), want the first rating kept", fbs, err)
 	}

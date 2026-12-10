@@ -50,7 +50,7 @@ export function GrantCard({ label, description, allOf, showTraces, grants, onGra
                     )}
                 </span>
                 {!disabled && (
-                    <Button variant="ghost" size="icon" tooltip="Remove" onClick={onRemove}>
+                    <Button type="button" variant="ghost" size="icon" tooltip="Remove" onClick={onRemove}>
                         <X />
                     </Button>
                 )}

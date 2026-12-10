@@ -285,6 +285,22 @@ func (r *AgentRegistry) RuntimeProblems(name string) []Problem {
 	return unionProblems(r.cards.Instances(name))
 }
 
+const (
+	LinkAgentNameInUseProblemID = "agent_link:name_in_use"
+	linkAgentNameInUseDetail    = "Another agent on the mesh publishes this link agent's name, so the link agent is delivered no tasks. Rename or remove the other agent."
+)
+
+func (r *AgentRegistry) LinkAgentRuntimeProblems(name string) []Problem {
+	instances := r.cards.Instances(name)
+	problems := unionProblems(instances)
+	own := a2a.LinkAgentInstanceID(name)
+	publishedByItsEntrypoint := slices.ContainsFunc(instances, func(inst discovery.Instance) bool { return inst.ID == own })
+	if len(instances) > 0 && !publishedByItsEntrypoint {
+		problems = append(problems, Problem{ID: LinkAgentNameInUseProblemID, Severity: health.Degraded.String(), Detail: linkAgentNameInUseDetail})
+	}
+	return problems
+}
+
 func unionProblems(instances []discovery.Instance) []Problem {
 	var out []Problem
 	seen := map[string]int{}

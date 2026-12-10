@@ -16,6 +16,7 @@ import { Button, Input, useClickOutside } from "@/ui";
 import { cn, formatRelativeTime } from "@/utils";
 
 import { ProjectBadge } from "../file/ProjectBadge";
+import { ScheduleBadge } from "../sessionHeader/ScheduleBadge";
 
 import { isSessionInTab, isSessionUserVisible, type Tab } from "./recentChatsPageUtils";
 
@@ -166,7 +167,8 @@ export const SessionSearch = ({ onSessionSelect, projectId, agentId, activeTab }
                                     <div className="truncate font-medium">{session.name || "Untitled Session"}</div>
                                     <div className="text-xs text-(--secondary-text-wMain)">Last message {formatRelativeTime(session.updatedAt)}</div>
                                 </div>
-                                {session.project?.name && <ProjectBadge text={session.project.name} />}
+                                {session.scheduledTaskId && <ScheduleBadge text={session.scheduledTaskName} scheduledTaskId={session.scheduledTaskId} className="max-w-1/2 sm:max-w-1/2" />}
+                                {session.project?.name && <ProjectBadge text={session.project.name} className="max-w-1/2 sm:max-w-1/2" />}
                             </div>
                         </button>
                     ))}

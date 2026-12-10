@@ -70,7 +70,7 @@ func (a *SlackGatewayAdapter) showPromptOutcome(d a2a.NotifyDeliver) {
 		if outcome.Retryable {
 			a.hilDedup.Delete(approverClickKey(d.RequestID, card.UserID))
 		}
-		a.postHILEphemeral(card.ChannelID, card.UserID, d.RequestID, outcome.Refusal)
+		a.postHILEphemeral(card.ChannelID, card.UserID, d.RequestID, slackEscaper.Replace(outcome.Refusal))
 	}
 	if outcome.Text == "" || card.TS == "" || len(card.Blocks) == 0 {
 		return

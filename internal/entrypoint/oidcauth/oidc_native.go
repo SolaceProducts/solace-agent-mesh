@@ -292,7 +292,7 @@ func (c *NativeOIDCClient) RefreshToken(ctx context.Context, refreshToken string
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("refresh token: status %d", resp.StatusCode)
+		return nil, &refreshStatusError{status: resp.StatusCode, grantInvalid: idpReportsInvalidGrant(body)}
 	}
 
 	var tokenResp TokenResponse
@@ -300,6 +300,25 @@ func (c *NativeOIDCClient) RefreshToken(ctx context.Context, refreshToken string
 		return nil, fmt.Errorf("parse refresh response: %w", err)
 	}
 	return &tokenResp, nil
+}
+
+type refreshStatusError struct {
+	status       int
+	grantInvalid bool
+}
+
+func (e *refreshStatusError) Error() string { return fmt.Sprintf("refresh token: status %d", e.status) }
+
+func idpReportsInvalidGrant(body []byte) bool {
+	var oauthErr struct {
+		Error string `json:"error"`
+	}
+	return json.Unmarshal(body, &oauthErr) == nil && oauthErr.Error == "invalid_grant"
+}
+
+func refreshWasRefusedByIDP(err error) bool {
+	var statusErr *refreshStatusError
+	return errors.As(err, &statusErr) && statusErr.grantInvalid
 }
 
 var errInvalidUserInfoResponse = errors.New("invalid userinfo response")

@@ -242,6 +242,7 @@ func planAgents(ctx context.Context, differ SecretDiffer, desired []resolve.Reso
 			}
 		}
 		hashClone.SkillConfigs = normalizeSkillBindingsForHash(hashClone.SkillConfigs)
+		hashClone.ModelProvider = modelRefsForHash(hooks, create.ModelProvider)
 		entries = append(entries, generic.DesiredEntry{
 			Name:       r.Name,
 			Source:     r.SourceFile,
@@ -259,6 +260,7 @@ func planAgents(ctx context.Context, differ SecretDiffer, desired []resolve.Reso
 		clone.ConnectorIDs = sortedCopy(a.ConnectorIDs)
 		clone.ToolsetConfigs = stripToolsetBindingSecrets(a.ToolsetConfigs, a.ToolsetConfigs)
 		clone.SkillConfigs = normalizeSkillBindingsForHash(stripSkillBindingSecrets(a.SkillConfigs, a.SkillConfigs))
+		clone.ModelProvider = modelRefsForHash(hooks, a.ModelProvider)
 		actualVals = append(actualVals, reflect.ValueOf(clone))
 	}
 	gp, err := generic.Plan(entries, actualVals, k)
@@ -266,10 +268,39 @@ func planAgents(ctx context.Context, differ SecretDiffer, desired []resolve.Reso
 		return nil, err
 	}
 	plan := convertAgentPlan(gp, live)
+	restoreStoredModelRefs(plan, actualByName)
 	if err := reclassifyAgentRotations(ctx, differ, plan, live, actualByName); err != nil {
 		return nil, err
 	}
+	keepStoredFormOfSameModels(plan, actualByName, hooks)
 	return plan, nil
+}
+
+func keepStoredFormOfSameModels(plan *agentKindPlan, actualByName map[string]wire.AgentResponse, hooks translate.AgentHooks) {
+	for i := range plan.Updates {
+		op := &plan.Updates[i]
+		stored := actualByName[op.Name].ModelProvider
+		if slices.Equal(modelRefsForHash(hooks, op.Update.ModelProvider), modelRefsForHash(hooks, stored)) {
+			op.Update.ModelProvider = stored
+		}
+	}
+}
+
+func restoreStoredModelRefs(plan *agentKindPlan, actualByName map[string]wire.AgentResponse) {
+	for _, ops := range [][]agentOp{plan.Updates, plan.Unchanged} {
+		for _, op := range ops {
+			if op.Actual != nil {
+				op.Actual.ModelProvider = actualByName[op.Name].ModelProvider
+			}
+		}
+	}
+}
+
+func modelRefsForHash(hooks translate.AgentHooks, refs []string) []string {
+	if hooks.NameModelRefs == nil {
+		return refs
+	}
+	return hooks.NameModelRefs(refs)
 }
 
 func applySkillRefPrecedence(create *wire.CreateAgentRequest) {
@@ -604,7 +635,7 @@ func applyAgents(ctx context.Context, c *Client, plan *agentKindPlan, opts Apply
 			outcome.Skipped = append(outcome.Skipped, agentOpResult{Op: op, Verb: "delete"})
 			continue
 		}
-		err := c.callResource(ctx, agentsResource, http.MethodDelete, "/"+url.PathEscape(op.ID), nil, nil)
+		err := c.deleteOnDeployClient(ctx, agentsResource, op.ID)
 		res := agentOpResult{Op: op, Verb: "delete", Err: err}
 		if err != nil {
 			outcome.Failures = append(outcome.Failures, res)

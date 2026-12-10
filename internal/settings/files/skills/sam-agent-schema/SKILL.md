@@ -659,9 +659,12 @@ volumes:
     provision: auto_create        # static | auto_create | prompt_user
     volume_id: "vol-123"          # For static provisioning
     ttl: "24h"                    # Auto-delete after duration
+    lifetime: run                 # auto_create only: one volume per workflow run
+    prompt_message: "Pick a volume" # For prompt_user: text above the picker
+    allow_exec: false             # Whether tools may run programs stored on the volume
 ```
 
-Volumes are bound to tools via `volume_bindings` in the tool config. This is an advanced feature for tools that need filesystem access beyond artifacts. The Builder does not save `volumes` or `networks`: they are set with `sam config apply`, and a save that states them keeps the stored value and warns.
+Volumes are bound to tools via `volume_bindings` in the tool config. They need the `volumes` feature flag on the AWE and the STR: with it off, slots bind nothing and the tool runs without a volume. An `auto_create` slot with `lifetime: run` gives one volume per user, workflow run and slot, shared by every agent node of the run, and expires after its `ttl`; outside a workflow run it acts as a plain `auto_create` slot. This is an advanced feature for tools that need filesystem access beyond artifacts. The Builder does not save `volumes` or `networks`: they are set with `sam config apply`, and a save that states them keeps the stored value and warns.
 
 ---
 

@@ -30,6 +30,7 @@ func hardeningTestRunner(t *testing.T) *SandboxRunner {
 		freshProc: true,
 	}
 	r.cfg.setDefaults()
+	withSecretMountRoots(t, nil)
 	return r
 }
 
@@ -128,6 +129,34 @@ func TestBuildBwrapCommand_HidesOtherVolumesInBuiltinModeToo(t *testing.T) {
 	}
 	if findFlagPair(cmd.Args, "--tmpfs", root) < 0 {
 		t.Errorf("the builtin-mode volume store's root is not masked; args=%v", cmd.Args)
+	}
+}
+
+func TestInit_WithTheVolumesFlagOffTheSandboxStillMasksTheVolumeRoot(t *testing.T) {
+	t.Parallel()
+	if volumesFeatureEnabled() {
+		t.Skip("SAM_FEATURE_VOLUMES is on in this environment")
+	}
+	root := filepath.Join(t.TempDir(), "volumes")
+	if underAnyPrefix(root, []string{"/tmp"}) {
+		t.Skip("the test's temp dir is under /tmp, which the sandbox already hides")
+	}
+	store, err := volume.NewFilesystemStore(root, slog.Default())
+	if err != nil {
+		t.Fatalf("volume.NewFilesystemStore(%q): %v", root, err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	w := newClassWorker(t, newTestBroker(t), WorkerConfig{WorkerID: "volumes-off-worker", VolumeService: store})
+	runner := hardeningTestRunner(t)
+	runner.volumeSvc = w.runner.volumeSvc
+
+	cmd, err := runner.buildBwrapCommand(context.Background(), &ManifestEntry{ToolName: "test-tool", SandboxProfile: "standard"},
+		[]string{"/tmp/args.json"}, "/tmp/work", nil, "", slog.Default())
+	if err != nil {
+		t.Fatalf("buildBwrapCommand: %v", err)
+	}
+	if findFlagPair(cmd.Args, "--tmpfs", root) < 0 {
+		t.Errorf("buildBwrapCommand after Init with the volumes flag off: volume root %q is not masked; args=%v", root, cmd.Args)
 	}
 }
 

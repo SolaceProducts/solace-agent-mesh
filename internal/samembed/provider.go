@@ -392,13 +392,25 @@ func (p *provider) ConfigurePlatformAuth(appConfig map[string]any, logger *slog.
 	SeedPlatformAuthzDefaults(&authzCfg, appConfig)
 	authzSvc, err := oidcauth.NewAuthorizationService(authzCfg, "platform", logger)
 	if err != nil {
-		logger.Warn("failed to create platform authorization service, falling back to dev middleware", "error", err)
-		return auth.DevMiddleware()
+		logger.Error("failed to create platform authorization service; platform auth is enabled, so every platform API request is refused until the authorization config is fixed", "error", err)
+		return denyAllPlatformMiddleware()
 	}
 
 	logger.Info("platform auth middleware enabled")
 	return entplatform.NewAuthMiddleware(
 		p.ec.TrustManager.Authenticator(), authzSvc, p.sharedKeyAuthority(), logger)
+}
+
+func denyAllPlatformMiddleware() func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if auth.ShouldSkipAuth(r) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			auth.WriteError(w, http.StatusServiceUnavailable, auth.ErrorServerConfiguration, "Platform authorization is misconfigured")
+		})
+	}
 }
 
 func (p *provider) WrapPlatformCore(core *platform.PlatformCore, logger *slog.Logger) runtime.Component {

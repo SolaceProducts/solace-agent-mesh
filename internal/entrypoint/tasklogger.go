@@ -843,6 +843,7 @@ func (s *TaskLoggerService) processRequestEvent(ctx context.Context, evt TaskLog
 		AgentName:                  nilIfEmpty(agentName),
 		HandlerName:                nilIfEmpty(handlerName),
 		HandlerType:                nilIfEmpty(handlerType),
+		TraceID:                    nilIfEmpty(evt.TraceID),
 		TriggerKind:                nilIfEmpty(evt.Trigger),
 		Channel:                    nilIfEmpty(evt.Origin.Channel),
 		EntrypointID:               nilIfEmpty(evt.Origin.EntrypointUUID),
@@ -937,6 +938,7 @@ func (s *TaskLoggerService) ensureTaskRow(ctx context.Context, evt TaskLogEvent,
 			ExecutionMode:      "foreground",
 			LastActivityTime:   &now,
 			SessionID:          nilIfEmpty(evt.SessionID),
+			TraceID:            nilIfEmpty(evt.TraceID),
 			InitialRequestText: &placeholder,
 		}
 		if err := s.taskRepo.Create(ctx, task); err != nil {

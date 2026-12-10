@@ -53,6 +53,7 @@ func webRequestLikeTool() *schemaTool {
 }
 
 func TestUndeclaredToolArgs(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		tl    tool.Tool
@@ -107,6 +108,7 @@ func TestUndeclaredToolArgs(t *testing.T) {
 }
 
 func TestDeclaredToolArgs_SortedForTheErrorMessage(t *testing.T) {
+	t.Parallel()
 	got := declaredToolArgs(webRequestLikeTool())
 	want := []string{"method", "output_artifact_filename", "url"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
@@ -118,6 +120,7 @@ func TestDeclaredToolArgs_SortedForTheErrorMessage(t *testing.T) {
 }
 
 func TestDispatchToolNode_UndeclaredArgOnBuiltin_FailsNode(t *testing.T) {
+	t.Parallel()
 	node := &NodeConfig{
 		ID:       "fetch_image",
 		Type:     "tool",
@@ -165,6 +168,7 @@ func TestDispatchToolNode_UndeclaredArgOnBuiltin_FailsNode(t *testing.T) {
 }
 
 func TestDispatchToolNode_UndeclaredArgOnDiscoveredSchema_DoesNotFailNode(t *testing.T) {
+	t.Parallel()
 	node := &NodeConfig{
 		ID:       "detect",
 		Type:     "tool",
@@ -207,6 +211,7 @@ func TestDispatchToolNode_UndeclaredArgOnDiscoveredSchema_DoesNotFailNode(t *tes
 }
 
 func TestDispatchToolNode_ImplicitInputPassthrough_DoesNotFailNode(t *testing.T) {
+	t.Parallel()
 	fetch := &NodeConfig{ID: "fetch", Type: "tool", ToolName: "web_request",
 		Input: map[string]any{"url": "https://x"}}
 	consume := &NodeConfig{ID: "consume", Type: "tool", ToolName: "web_request",
@@ -264,6 +269,7 @@ func (t *recordingSchemaTool) Execute(context.Context, map[string]any, *tool.Con
 }
 
 func TestInvokeToolNode_IterationPaths_CatchUndeclaredArg(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		routing NodeCompletion
@@ -313,6 +319,7 @@ func TestInvokeToolNode_IterationPaths_CatchUndeclaredArg(t *testing.T) {
 }
 
 func TestInvokeToolNode_IterationPath_AcceptsDeclaredArgs(t *testing.T) {
+	t.Parallel()
 	node := &NodeConfig{
 		ID:       "fetch_each",
 		Type:     "tool",
@@ -349,6 +356,7 @@ func TestInvokeToolNode_IterationPath_AcceptsDeclaredArgs(t *testing.T) {
 }
 
 func TestArgCheck_ThroughAdvance_DoesNotDeadlock(t *testing.T) {
+	t.Parallel()
 	node := &NodeConfig{
 		ID:       "fetch_image",
 		Type:     "tool",
@@ -399,6 +407,7 @@ func TestArgCheck_ThroughAdvance_DoesNotDeadlock(t *testing.T) {
 }
 
 func TestPermissiveToolValidation_DowngradesTheArgCheck(t *testing.T) {
+	t.Parallel()
 	node := &NodeConfig{
 		ID:       "fetch_image",
 		Type:     "tool",
@@ -442,6 +451,7 @@ func TestPermissiveToolValidation_DowngradesTheArgCheck(t *testing.T) {
 }
 
 func TestDispatchToolNode_OperatorInputPassthrough_DoesNotFailNode(t *testing.T) {
+	t.Parallel()
 	fetch := &NodeConfig{ID: "fetch", Type: "tool", ToolName: "web_request",
 		Input: map[string]any{"url": "https://example.com"}}
 	consume := &NodeConfig{
@@ -486,6 +496,7 @@ func TestDispatchToolNode_OperatorInputPassthrough_DoesNotFailNode(t *testing.T)
 }
 
 func TestDispatchToolNode_OperatorExemptionDoesNotCoverPlainInput(t *testing.T) {
+	t.Parallel()
 	node := &NodeConfig{
 		ID: "consume", Type: "tool", ToolName: "web_request",
 		Input: map[string]any{"url": "https://example.com", "output_filename": "x"},
@@ -516,6 +527,7 @@ func TestDispatchToolNode_OperatorExemptionDoesNotCoverPlainInput(t *testing.T) 
 }
 
 func TestUndeclaredToolArgs_EmptySchemaTierIsProvenanceGated(t *testing.T) {
+	t.Parallel()
 	authoredNoParams := &schemaTool{name: "list_artifacts", authored: true, props: map[string]any{}}
 	discoveredNoParams := &schemaTool{name: "mcp_thing", props: map[string]any{}}
 	input := map[string]any{"filter": "*.png"}
@@ -529,6 +541,7 @@ func TestUndeclaredToolArgs_EmptySchemaTierIsProvenanceGated(t *testing.T) {
 }
 
 func TestUndeclaredToolArgs_RawSchemaIsNotEnforced(t *testing.T) {
+	t.Parallel()
 	raw := &rawSchemaTool{schemaTool: schemaTool{name: "passthrough", authored: true}}
 	input := map[string]any{"anything": 1, "at_all": 2}
 

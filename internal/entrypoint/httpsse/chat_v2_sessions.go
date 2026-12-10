@@ -63,6 +63,7 @@ func chatSessionOf(s SessionResponse, row *store.Session) chatv2.Session {
 		ScheduledTaskID:          s.ScheduledTaskID,
 		ScheduledTaskName:        s.ScheduledTaskName,
 		IsEphemeralTest:          s.IsEphemeralTest,
+		ShareScope:               s.ShareScope,
 		CreatedBy:                s.CreatedBy,
 	}
 	if s.Project != nil {

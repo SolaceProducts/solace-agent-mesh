@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/features"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/runas"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 
 	_ "github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/googlechat"
@@ -93,7 +94,7 @@ func TestCreate_RejectsGoogleChatWhenFlagOff(t *testing.T) {
 		Name:        "blocked-google-chat",
 		Type:        "google_chat",
 		Values:      map[string]any{"delivery": "pubsub", "pubsub_subscription": "projects/p/subscriptions/s"},
-	}, "test-user")
+	}, runas.PlatformCaller("test-user"))
 	verr, ok := errors.AsType[*ValidationError](err)
 	if !ok {
 		t.Fatalf("expected *ValidationError, got %T: %v", err, err)
@@ -114,7 +115,7 @@ func TestCreate_AllowsGoogleChatWhenFlagOn(t *testing.T) {
 			"delivery": "pubsub", "pubsub_subscription": "projects/p/subscriptions/s",
 			"default_agent_name": "Orchestrator",
 		},
-	}, "test-user")
+	}, runas.PlatformCaller("test-user"))
 	if err != nil {
 		t.Fatalf("flag-on Create of a valid google_chat gateway should succeed, got: %v", err)
 	}
@@ -127,7 +128,7 @@ func TestCreate_GoogleChatRequiresObjectValues(t *testing.T) {
 		Description: "Google Chat gateway for fixture purposes",
 		Name:        "no-values-google-chat",
 		Type:        "google_chat",
-	}, "test-user")
+	}, runas.PlatformCaller("test-user"))
 	if _, ok := errors.AsType[*ValidationError](err); !ok {
 		t.Fatalf("Create without values must fail validation, got %T: %v", err, err)
 	}

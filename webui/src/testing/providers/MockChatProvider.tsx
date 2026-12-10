@@ -3,14 +3,14 @@
 // Use of this software is governed by the Business Source License (BUSL-1.1)
 // included in the LICENSE file.
 
-import React, { useState } from "react";
+import React, { useCallback, useState } from "react";
 import type { NavigateFunction, useLoaderData } from "react-router-dom";
 
 import { transformAgentCard } from "@/api/agent-cards";
 
 import { BuilderProvider } from "@/providers/BuilderProvider";
 import { ChatMessageDataProvider } from "@/providers/ChatMessageDataProvider";
-import { ChatContext, type ChatContextValue, defaultChatContextValue } from "@/providers/contexts/ChatContext";
+import { ChatContext, type ChatContextValue, defaultChatContextValue, type SidePanelTabId } from "@/providers/contexts/ChatContext";
 
 import { getAgentById, mockAgentCards, mockGatewaySchemas } from "../data";
 
@@ -61,12 +61,24 @@ interface MockChatProviderProps {
 
 export const MockChatProvider: React.FC<MockChatProviderProps> = ({ children, mockValues = {} }) => {
     const [isSidePanelCollapsed, setIsSidePanelCollapsed] = useState(mockValues.isSidePanelCollapsed ?? defaultMockChatContext.isSidePanelCollapsed);
+    const [activeSidePanelTab, setActiveSidePanelTabState] = useState(mockValues.activeSidePanelTab ?? defaultMockChatContext.activeSidePanelTab);
+    const injectedSetActiveSidePanelTab = mockValues.setActiveSidePanelTab;
+
+    const setActiveSidePanelTab = useCallback(
+        (tab: React.SetStateAction<SidePanelTabId>) => {
+            setActiveSidePanelTabState(tab);
+            injectedSetActiveSidePanelTab?.(tab);
+        },
+        [injectedSetActiveSidePanelTab]
+    );
 
     const contextValue: ChatContextValue = {
         ...defaultMockChatContext,
         ...mockValues,
         isSidePanelCollapsed,
         setIsSidePanelCollapsed,
+        activeSidePanelTab,
+        setActiveSidePanelTab,
     };
 
     return (

@@ -48,14 +48,8 @@ var scopeAllowlist = map[string]string{
 	"connector:*:*":        "documented wildcard grant, not a catalog entry: every verb in the connector CRUD family is a real enforced scope, so `connector:*:*` genuinely authorizes the whole family",
 	"agent_builder:*:*":    "same wildcard-grant rationale as connector:*:* — the agent_builder CRUD/deploy/test verbs are all enforced",
 	"workflow_builder:*:*": "same wildcard-grant rationale — the workflow_builder create/read/update/delete/deploy verbs are all enforced; used in the rbacRole worked example",
-	"budget:*:create":      budgetWriteScopeReason,
-	"budget:*:update":      budgetWriteScopeReason,
-	"budget:*:delete":      budgetWriteScopeReason,
-	"budget:*:assign":      budgetWriteScopeReason,
 	"budget:*:*":           "the grant the built-in sam_manager role holds; every budget verb it covers is enforced on the budget routes",
 }
-
-const budgetWriteScopeReason = "enforced on the budget routes but deliberately left out of the assignable catalog (unassignableScopes); the budget reference names them because applying budget files needs them"
 
 const scopeAuditIgnore = "<!-- scope-audit:ignore"
 

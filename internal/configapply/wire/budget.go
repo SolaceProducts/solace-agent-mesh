@@ -35,6 +35,7 @@ type BudgetResponse struct {
 	AssignedCount       int           `json:"assignedCount"`
 	HiddenAssignedCount int           `json:"hiddenAssignedCount"`
 	PendingCount        int           `json:"pendingCount"`
+	ManagedBy           *string       `json:"managedBy"`
 	CreatedBy           string        `json:"createdBy"`
 	CreatedTime         apiv2.Instant `json:"createdTime"`
 	UpdatedBy           string        `json:"updatedBy"`

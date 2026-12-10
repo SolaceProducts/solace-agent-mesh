@@ -813,6 +813,80 @@ func knownWorkflowConfig(name string) *workflow.WorkflowConfig {
 			},
 		}
 
+	case "ToolNodeImageWorkflow":
+		return &workflow.WorkflowConfig{
+			Name:        "ToolNodeImageWorkflow",
+			Namespace:   "test-ns",
+			Description: "Workflow whose tool node generates an image on a model configuration",
+			Version:     "1.0.0",
+			FailFast:    true,
+			Tools: []any{
+				map[string]any{
+					"tool_type":   "builtin",
+					"tool_name":   "create_image_from_description",
+					"tool_config": map[string]any{"model": "media-model"},
+				},
+			},
+			Nodes: []*workflow.NodeConfig{
+				{
+					ID:       "draw",
+					Type:     "tool",
+					ToolName: "create_image_from_description",
+					Input:    map[string]any{"image_description": "a red fox", "output_filename": "fox.png"},
+				},
+			},
+		}
+
+	case "ToolNodeDirectImageWorkflow":
+		return &workflow.WorkflowConfig{
+			Name:        "ToolNodeDirectImageWorkflow",
+			Namespace:   "test-ns",
+			Description: "Workflow whose tool node generates an image with the tool's own API key",
+			Version:     "1.0.0",
+			FailFast:    true,
+			Tools: []any{
+				map[string]any{
+					"tool_type": "builtin",
+					"tool_name": "create_image_from_description",
+					"tool_config": map[string]any{
+						"model": "dall-e-3", "api_key": "fake-api-key", "api_base": mockImageServerBase,
+					},
+				},
+			},
+			Nodes: []*workflow.NodeConfig{
+				{
+					ID:       "draw",
+					Type:     "tool",
+					ToolName: "create_image_from_description",
+					Input:    map[string]any{"image_description": "a red fox", "output_filename": "fox.png"},
+				},
+			},
+		}
+
+	case "ToolNodeTranscribeWorkflow":
+		return &workflow.WorkflowConfig{
+			Name:        "ToolNodeTranscribeWorkflow",
+			Namespace:   "test-ns",
+			Description: "Workflow whose tool node transcribes audio on a model configuration",
+			Version:     "1.0.0",
+			FailFast:    true,
+			Tools: []any{
+				map[string]any{
+					"tool_type":   "builtin",
+					"tool_name":   "transcribe_audio",
+					"tool_config": map[string]any{"model": "media-model"},
+				},
+			},
+			Nodes: []*workflow.NodeConfig{
+				{
+					ID:       "transcribe",
+					Type:     "tool",
+					ToolName: "transcribe_audio",
+					Input:    map[string]any{"input_audio": "test_audio.wav"},
+				},
+			},
+		}
+
 	case "ToolNodeCreatedArtifactWorkflow":
 		return &workflow.WorkflowConfig{
 			Name:        "ToolNodeCreatedArtifactWorkflow",
@@ -877,6 +951,47 @@ func knownWorkflowConfig(name string) *workflow.WorkflowConfig {
 			OutputMapping: map[string]any{
 				"unused": "{{missing.output.message}}",
 			},
+		}
+
+	case "TracingTestWorkflow":
+		return &workflow.WorkflowConfig{
+			Name:        "TracingTestWorkflow",
+			Namespace:   "test-ns",
+			Description: "One node of each traced kind: tool, decision, agent, map and loop",
+			Version:     "1.0.0",
+			FailFast:    true,
+			Tools: []any{
+				map[string]any{"tool_type": "builtin", "tool_name": "get_current_time"},
+			},
+			Decision: &workflow.DecisionProviderConfig{
+				Provider: workflow.DecisionProviderTypeSafe,
+				APIKey:   "test-key",
+				Model:    "jev-1.13.0",
+			},
+			Nodes: []*workflow.NodeConfig{
+				{ID: "clock", Type: "tool", ToolName: "get_current_time"},
+				{
+					ID:        "triage",
+					Type:      "decision",
+					DependsOn: []string{"clock"},
+					Input:     map[string]any{"ticket": "{{workflow.input.input_text}}"},
+					Questions: []decision.Question{{
+						Key:          "department",
+						Type:         decision.TypeChoice,
+						Instructions: "Which team owns `ticket`?",
+						Criteria: []decision.Criterion{
+							{Key: "billing", Description: "Payment issues"},
+							{Key: "technical", Description: "Bugs"},
+						},
+					}},
+				},
+				{ID: "step", Type: "agent", AgentName: "TestPeerAgentA", DependsOn: []string{"triage"}, Input: map[string]any{"task": "step"}},
+				{ID: "fan", Type: "map", TemplateNode: "each", ItemsExpression: []any{"x", "y"}, ConcurrencyLimit: 1, DependsOn: []string{"step"}},
+				{ID: "each", Type: "agent", AgentName: "TestPeerAgentA", Input: map[string]any{"item": "{{_map_item}}"}},
+				{ID: "again", Type: "loop", BodyNode: "body", Condition: "1 == 1", MaxIterations: 2, DependsOn: []string{"fan"}},
+				{ID: "body", Type: "agent", AgentName: "TestPeerAgentB", Input: map[string]any{"pass": "{{_loop_iteration}}"}},
+			},
+			OutputMapping: map[string]any{"done": "yes"},
 		}
 
 	case "ToolThenAgentWorkflow":

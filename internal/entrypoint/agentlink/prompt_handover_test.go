@@ -144,6 +144,7 @@ func TestAnAnswerToAPromptThatIsNotOpenOnATaskStillRunningHereIsDroppedWithAWarn
 }
 
 func TestAConnectionFlushedBeforeItIsClosedForTheHandoverDeliversEveryFrameQueuedOnIt(t *testing.T) {
+	t.Parallel()
 	const queued = outboxSize / 2
 	r, c := connectedRig(t, nil)
 	server := r.onlyServerConn()

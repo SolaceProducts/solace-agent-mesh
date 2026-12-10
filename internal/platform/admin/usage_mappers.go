@@ -36,7 +36,7 @@ var (
 	}
 )
 
-var spendReadRefusal = readRefusal{
+var spendReadRefusal = gateRefusal{
 	logMessage: "spend read refused",
 	message:    "Reading every user's usage requires the " + rbac.ScopeReadUsage + " scope",
 }

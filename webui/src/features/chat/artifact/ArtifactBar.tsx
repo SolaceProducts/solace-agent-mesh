@@ -198,7 +198,7 @@ export const ArtifactBar: React.FC<ArtifactBarProps> = ({
                         <div className="truncate text-sm leading-tight font-semibold" title={hasDescription ? description : filename}>
                             {primaryLabel}
                         </div>
-                        {source === "project" && sourceProjectName && <ProjectBadge text={sourceProjectName} className="max-w-90" />}
+                        {source === "project" && sourceProjectName && <ProjectBadge text={sourceProjectName} className="max-w-90 sm:max-w-90" />}
                     </div>
 
                     <div className="mt-1 flex items-center gap-2 text-xs leading-tight text-(--secondary-text-wMain)" title={hasDescription ? filename : statusDisplay.text}>

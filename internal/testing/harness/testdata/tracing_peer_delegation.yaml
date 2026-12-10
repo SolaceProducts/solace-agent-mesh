@@ -1,0 +1,65 @@
+test_case_id: "tracing_peer_delegation_001"
+description: "TestAgent delegates to TestPeerAgentB and answers once B replies. tracing_e2e_test.go submits this request through a real gateway and checks the spans it exports."
+tags: ["tracing", "peer"]
+skip_intermediate_events: true
+
+gateway_input:
+  target_agent_name: "TestAgent"
+  user_identity: "trace_user@example.com"
+  a2a_parts:
+    - type: "text"
+      text: "Ask TestPeerAgentB to greet."
+  external_context:
+    a2a_session_id: "session_tracing_peer_delegation_001"
+
+llm_interactions:
+  - step_id: "a_delegates"
+    static_response:
+      choices:
+        - message:
+            role: "assistant"
+            content: "Asking B."
+            tool_calls:
+              - id: "call_peer_b"
+                type: "function"
+                function:
+                  name: "peer_TestPeerAgentB"
+                  arguments: '{"task_description": "Greet"}'
+          finish_reason: "tool_calls"
+      usage: {prompt_tokens: 100, completion_tokens: 10, total_tokens: 110}
+
+  - step_id: "b_answers"
+    static_response:
+      choices:
+        - message:
+            role: "assistant"
+            content: "Hello from B."
+          finish_reason: "stop"
+      usage: {prompt_tokens: 50, completion_tokens: 5, total_tokens: 55}
+
+  - step_id: "a_finishes"
+    static_response:
+      choices:
+        - message:
+            role: "assistant"
+            content: "B said hello."
+          finish_reason: "stop"
+      usage: {prompt_tokens: 150, completion_tokens: 8, total_tokens: 158}
+
+expected_gateway_output:
+  - type: "final_response"
+    kind: task
+    id: '*'
+    contextId: '*'
+    status:
+      state: "completed"
+      message:
+        kind: message
+        messageId: '*'
+        role: agent
+        parts:
+          - type: "text"
+            text_contains:
+              - "B said hello."
+
+expected_artifacts: []

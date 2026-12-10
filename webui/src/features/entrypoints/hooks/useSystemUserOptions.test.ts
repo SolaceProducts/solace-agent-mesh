@@ -8,86 +8,86 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 
 describe("useSystemUserOptions", () => {
     let useSystemUserOptions: typeof import("@/features/entrypoints/hooks/useSystemUserOptions").useSystemUserOptions;
-    let pinRunAsValue: typeof import("@/features/entrypoints/hooks/useSystemUserOptions").pinRunAsValue;
-    let mockSystemUsers: { name: string; displayName?: string }[] | undefined | null;
+    let mockSystemUsers: { name: string; sub?: string; displayName?: string; isDefault?: boolean }[] | undefined | null;
     let mockIsError: boolean;
+    let mockIsSuccess: boolean;
+    const useRunAsAccounts = vi.fn();
 
     beforeEach(async () => {
         vi.resetModules();
         mockSystemUsers = [];
         mockIsError = false;
-        vi.doMock("@/api/rbac", () => ({
-            useSystemUsers: () => ({ data: mockSystemUsers, isError: mockIsError }),
-        }));
+        mockIsSuccess = true;
+        useRunAsAccounts.mockReset();
+        useRunAsAccounts.mockImplementation(() => ({ data: mockSystemUsers, isError: mockIsError, isSuccess: mockIsSuccess }));
+        vi.doMock("@/api/rbac", () => ({ useRunAsAccounts }));
         const mod = await import("@/features/entrypoints/hooks/useSystemUserOptions");
         useSystemUserOptions = mod.useSystemUserOptions;
-        pinRunAsValue = mod.pinRunAsValue;
     });
 
-    test("returns empty options while loading (undefined data)", () => {
+    test("returns no accounts while loading (undefined data)", () => {
         mockSystemUsers = undefined;
         const { result } = renderHook(() => useSystemUserOptions());
-        expect(result.current.options).toEqual([]);
+        expect(result.current.accounts).toEqual([]);
         expect(result.current.isError).toBe(false);
     });
 
     test("does not crash on a null data payload", () => {
         mockSystemUsers = null;
         const { result } = renderHook(() => useSystemUserOptions());
-        expect(result.current.options).toEqual([]);
+        expect(result.current.accounts).toEqual([]);
     });
 
-    test("prefers displayName, falling back to name", () => {
-        mockSystemUsers = [{ name: "helpdesk", displayName: "Helpdesk" }, { name: "bare" }];
+    test("lists accounts by their stored name with the display name alongside, the default first and the rest alphabetically by stored name", () => {
+        mockSystemUsers = [
+            { name: "zeta", displayName: "Aardvark" },
+            { name: "alpha", displayName: "Zulu" },
+            { name: "default", displayName: "Primary", isDefault: true },
+        ];
         const { result } = renderHook(() => useSystemUserOptions());
-        expect(result.current.options).toEqual([
-            { name: "bare", displayName: "bare" },
-            { name: "helpdesk", displayName: "Helpdesk" },
+        expect(result.current.accounts).toEqual([
+            { value: "default", displayName: "Primary" },
+            { value: "alpha", displayName: "Zulu" },
+            { value: "zeta", displayName: "Aardvark" },
         ]);
     });
 
-    test("always sorts the default system user first regardless of display name", () => {
-        mockSystemUsers = [
-            { name: "alpha", displayName: "Alpha" },
-            { name: "default", displayName: "Default" },
-        ];
-        const { result } = renderHook(() => useSystemUserOptions());
-        expect(result.current.options.map(o => o.name)).toEqual(["default", "alpha"]);
+    test("names the default account only when the listed accounts include it", () => {
+        mockSystemUsers = [{ name: "alpha", displayName: "Alpha" }];
+        const { result, rerender } = renderHook(() => useSystemUserOptions());
+        expect(result.current.defaultAccountName).toBeNull();
+        mockSystemUsers = [{ name: "default", displayName: "Default", isDefault: true }];
+        rerender();
+        expect(result.current.defaultAccountName).toBe("default");
     });
 
-    test("surfaces the fetch-error flag (empty options are then 'error', not 'none')", () => {
+    test("reports the list as loaded only once the query has succeeded", () => {
+        mockIsSuccess = false;
+        const { result, rerender } = renderHook(() => useSystemUserOptions());
+        expect(result.current.isLoaded).toBe(false);
+        mockIsSuccess = true;
+        rerender();
+        expect(result.current.isLoaded).toBe(true);
+    });
+
+    test("passes enabled through to the query so a form with no Run As field never fetches the list", () => {
+        renderHook(() => useSystemUserOptions({ enabled: false }));
+        expect(useRunAsAccounts).toHaveBeenCalledWith({ enabled: false });
+    });
+
+    test("surfaces the fetch-error flag (an empty list is then 'error', not 'none')", () => {
         mockSystemUsers = [];
         mockIsError = true;
         const { result } = renderHook(() => useSystemUserOptions());
-        expect(result.current.options).toEqual([]);
+        expect(result.current.accounts).toEqual([]);
         expect(result.current.isError).toBe(true);
     });
 
-    test("options stay referentially stable across re-renders", () => {
-        mockSystemUsers = [{ name: "default", displayName: "Default" }];
+    test("the account list stays referentially stable across re-renders", () => {
+        mockSystemUsers = [{ name: "default", displayName: "Default", isDefault: true }];
         const { result, rerender } = renderHook(() => useSystemUserOptions());
-        const first = result.current.options;
+        const first = result.current.accounts;
         rerender();
-        expect(result.current.options).toBe(first);
-    });
-
-    describe("pinRunAsValue", () => {
-        const options = [{ name: "default", displayName: "Default" }];
-
-        test("appends a configured value that isn't in the fetched list (403 / stale)", () => {
-            expect(pinRunAsValue(options, "helpdesk")).toEqual([
-                { name: "default", displayName: "Default" },
-                { name: "helpdesk", displayName: "helpdesk" },
-            ]);
-        });
-
-        test("leaves the list unchanged when the value already exists", () => {
-            expect(pinRunAsValue(options, "default")).toBe(options);
-        });
-
-        test("leaves a blank value alone (placeholder handles 'nothing selected')", () => {
-            expect(pinRunAsValue(options, "")).toBe(options);
-            expect(pinRunAsValue(options, undefined)).toBe(options);
-        });
+        expect(result.current.accounts).toBe(first);
     });
 });

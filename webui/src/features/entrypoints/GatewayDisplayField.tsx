@@ -65,12 +65,14 @@ interface GatewayDisplayFieldProps {
     fieldType?: string;
     options?: { value: string; label: string }[];
     itemKey?: string;
+    emptyLabel?: string;
     className?: string;
 }
 
-export const GatewayDisplayField = ({ label, value, fieldType = "text", options, itemKey, className }: GatewayDisplayFieldProps) => {
-    const displayValue = formatValue(value, fieldType, options, itemKey);
-    const isNotSet = displayValue === NOT_SET;
+export const GatewayDisplayField = ({ label, value, fieldType = "text", options, itemKey, emptyLabel, className }: GatewayDisplayFieldProps) => {
+    const formatted = formatValue(value, fieldType, options, itemKey);
+    const isNotSet = formatted === NOT_SET;
+    const displayValue = isNotSet && emptyLabel ? emptyLabel : formatted;
 
     return (
         <PageLabelWithValue className={cn("flex gap-2", className)}>

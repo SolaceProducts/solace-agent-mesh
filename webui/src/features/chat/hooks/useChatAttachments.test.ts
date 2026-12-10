@@ -25,7 +25,7 @@ const artifact = (overrides: Partial<ArtifactWithSession> = {}): ArtifactWithSes
 function setup() {
     const addNotification = vi.fn();
     const displayError = vi.fn();
-    const handleSwitchSession = vi.fn();
+    const openChat = vi.fn();
     const navigate = vi.fn();
 
     const { result } = renderHook(() =>
@@ -33,7 +33,7 @@ function setup() {
             isResponding: false,
             addNotification,
             displayError,
-            handleSwitchSession,
+            openChat,
             navigate,
         })
     );

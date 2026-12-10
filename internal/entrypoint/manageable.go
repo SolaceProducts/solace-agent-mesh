@@ -42,7 +42,7 @@ func (e *GatewayExecutor) ManagementEndpoints() []control.Endpoint {
 	if e.webUICore() != nil {
 		endpoints = append(endpoints, control.Endpoint{Method: "get", Path: "webuiSettings", Description: "Inspect this gateway's effective web UI settings and their source"})
 	}
-	return endpoints
+	return append(endpoints, e.withheldControlEndpoints()...)
 }
 
 func (e *GatewayExecutor) HandleManagement(ctx context.Context, method string, path []string, body json.RawMessage, identity *auth.Identity) (any, error) {
@@ -62,6 +62,9 @@ func (e *GatewayExecutor) HandleManagement(ctx context.Context, method string, p
 	}
 	if resource == "webuiSettings" {
 		return e.handleWebuiSettingsInspect(ctx, method, identity)
+	}
+	if withheld, ok := withheldControlResources[resource]; ok {
+		return withheld.handle(ctx, e, method, path, body, identity)
 	}
 	if resource != "instances" {
 		return nil, fmt.Errorf("unknown resource: %s", resource)

@@ -21,7 +21,7 @@ $ProgressPreference = 'SilentlyContinue'
 
 $Repo = if ($env:SAM_INSTALL_REPO) { $env:SAM_INSTALL_REPO } else { 'SolaceProducts/solace-agent-mesh' }
 $Token = if ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } elseif ($env:GH_TOKEN) { $env:GH_TOKEN } else { $null }
-$AssetSuffix = '-desktop-free-windows-x64.zip'
+$AssetSuffixes = '-desktop-free-source-windows-x64.zip', '-desktop-free-windows-x64.zip'
 $InstallDir = Join-Path $env:LOCALAPPDATA 'Programs\Solace Agent Mesh'
 $CliDir = Join-Path $InstallDir 'cli'
 $ExpectedSigner = 'Solace'
@@ -41,8 +41,8 @@ try {
 catch {
     throw "Could not read the latest release of $Repo (for a private repository, set GITHUB_TOKEN): $($_.Exception.Message)"
 }
-$Asset = $Release.assets | Where-Object { $_.name.EndsWith($AssetSuffix) } | Select-Object -First 1
-if (-not $Asset) { throw "The latest release of $Repo has no asset ending in $AssetSuffix." }
+$Asset = $AssetSuffixes | ForEach-Object { $Suffix = $_; $Release.assets | Where-Object { $_.name.EndsWith($Suffix) } } | Select-Object -First 1
+if (-not $Asset) { throw "The latest release of $Repo has no asset ending in $($AssetSuffixes[0])." }
 $ExpectedSha256 = if ($Asset.digest -and $Asset.digest.StartsWith('sha256:')) { $Asset.digest.Substring(7).ToLowerInvariant() } else { $null }
 
 if ($env:SAM_INSTALL_DRY_RUN -eq '1') {

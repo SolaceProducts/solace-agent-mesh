@@ -76,7 +76,7 @@ func (o *openSearchBackend) clientConfig(ctx context.Context) (opensearch.Config
 
 	osCfg := opensearch.Config{
 		Addresses: []string{connStr},
-		Transport: outboundHTTPTransport(configBool(o.config, "insecure_skip_verify", false)),
+		Transport: tracedTransport(configBool(o.config, "insecure_skip_verify", false)),
 	}
 
 	if configString(o.config, "region", "") != "" {

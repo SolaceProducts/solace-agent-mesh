@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,6 +34,7 @@ type BudgetAssignmentService struct {
 	users       *store.UsersRepo
 	topUps      *store.BudgetTopUpsRepo
 	changed     *BudgetsChangedSignal
+	managers    budgetManagers
 	logger      *slog.Logger
 	now         func() time.Time
 }
@@ -86,6 +88,9 @@ func (s *BudgetAssignmentService) Create(ctx context.Context, req CreateBudgetAs
 	if verr := v.err(); verr != nil {
 		return nil, verr
 	}
+	if refusal := s.managers.refuse(ctx, b); refusal != nil {
+		return nil, refusal
+	}
 
 	a := &store.BudgetAssignment{
 		SubjectType: req.SubjectType, SubjectRef: ref, BudgetID: b.ID,
@@ -99,6 +104,9 @@ func (s *BudgetAssignmentService) Create(ctx context.Context, req CreateBudgetAs
 		if a.SubjectRef == "" {
 			return s.createPending(ctx, a, actor)
 		}
+	}
+	if refusal := s.managers.refuseLeaving(ctx, a.SubjectType, a.SubjectRef); refusal != nil {
+		return nil, refusal
 	}
 	superseded, err := s.assignments.Create(ctx, a)
 	if err != nil {
@@ -214,6 +222,14 @@ func (s *BudgetAssignmentService) Update(ctx context.Context, id string, req Upd
 	if verr := v.err(); verr != nil {
 		return nil, verr
 	}
+	if b != nil && b.ID != cur.BudgetID {
+		if refusal := s.managers.refuse(ctx, b); refusal != nil {
+			return nil, refusal
+		}
+		if refusal := s.managers.refuseLeaving(ctx, cur.SubjectType, cur.SubjectRef); refusal != nil {
+			return nil, refusal
+		}
+	}
 
 	update := store.BudgetAssignmentUpdate{Identity: identity, Actor: actor, NowMs: time.Now().UnixMilli()}
 	if b != nil {
@@ -298,6 +314,9 @@ func (s *BudgetAssignmentService) Delete(ctx context.Context, id, actor string) 
 	if err != nil {
 		return err
 	}
+	if refusal := s.managers.refuseLeaving(ctx, cur.SubjectType, cur.SubjectRef); refusal != nil {
+		return refusal
+	}
 	budgetID, err := s.assignments.Delete(ctx, cur.ID)
 	switch {
 	case errors.Is(err, store.ErrBudgetAssignmentNotFound):
@@ -334,6 +353,14 @@ func (s *BudgetAssignmentService) UpdateAssignments(ctx context.Context, budgetI
 	remove := v.changeRefs("remove", req.Remove, add)
 	if verr := v.err(); verr != nil {
 		return nil, verr
+	}
+	if len(add.refs) > 0 {
+		if refusal := s.managers.refuse(ctx, b); refusal != nil {
+			return nil, refusal
+		}
+	}
+	if refusal := s.managers.refuseLeaving(ctx, req.SubjectType, slices.Concat(add.refs, remove.refs)...); refusal != nil {
+		return nil, refusal
 	}
 
 	changes, err := s.assignments.ApplyBudgetChanges(ctx, store.BudgetAssignmentChanges{

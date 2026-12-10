@@ -6,6 +6,8 @@
 import { renderHook } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
+import type { NavParentId } from "@/types/nav";
+
 import { useNavigationItems } from "./useNavigationItems";
 
 vi.mock("@/lib", () => ({}));
@@ -92,6 +94,28 @@ describe("useNavigationItems Builder group", () => {
         const { result } = renderHook(() => useNavigationItems({ ...baseProps, artifactsPageEnabled: true }));
         const assets = result.current.items.find(item => item.id === "assets");
         expect((assets?.children ?? []).map((c: { id: string }) => c.id)).not.toContain("notifications");
+    });
+
+    it("adds the experimental Memories child to Assets only when memoriesPageEnabled is on", () => {
+        const off = renderHook(() => useNavigationItems(baseProps));
+        const offAssets = off.result.current.items.find(item => item.id === "assets");
+        expect((offAssets?.children ?? []).map((c: { id: string }) => c.id)).not.toContain("memories");
+
+        const on = renderHook(() => useNavigationItems({ ...baseProps, memoriesPageEnabled: true }));
+        const onAssets = on.result.current.items.find(item => item.id === "assets");
+        const memories = (onAssets?.children ?? []).find((c: { id: string }) => c.id === "memories");
+        expect(memories).toMatchObject({ id: "memories", route: "/memories", tooltip: "Experimental Feature" });
+    });
+
+    it("adds the experimental Volumes child to Assets only when volumesPageEnabled is on", () => {
+        const off = renderHook(() => useNavigationItems(baseProps));
+        const offAssets = off.result.current.items.find(item => item.id === "assets");
+        expect((offAssets?.children ?? []).map((c: { id: string }) => c.id)).not.toContain("volumes");
+
+        const on = renderHook(() => useNavigationItems({ ...baseProps, volumesPageEnabled: true }));
+        const onAssets = on.result.current.items.find(item => item.id === "assets");
+        const volumes = (onAssets?.children ?? []).find((c: { id: string }) => c.id === "volumes");
+        expect(volumes).toMatchObject({ id: "volumes", route: "/volumes", tooltip: "Experimental Feature" });
     });
 
     it("narrows agentMesh.routeMatch to /agents so it no longer claims /connectors or /entrypoints", () => {
@@ -207,5 +231,20 @@ describe("useNavigationItems Signals & Usage group", () => {
             ["activities", "/activities"],
             ["usage", "/usage"],
         ]);
+    });
+});
+
+describe("useNavigationItems contributed items", () => {
+    const contributed = { id: "contributed", label: "Contributed", route: "/contributed", routeMatch: "/contributed" };
+
+    it.each([
+        { name: "appends an item after its parent's own children", parentId: "evaluations", wantEvaluationChildren: ["eval-reports", "eval-lab", "contributed"], wantPlacedAnywhere: 1 },
+        { name: "drops an item whose parent does not exist", parentId: "noSuchGroup", wantEvaluationChildren: ["eval-reports", "eval-lab"], wantPlacedAnywhere: 0 },
+    ])("$name", ({ parentId, wantEvaluationChildren, wantPlacedAnywhere }) => {
+        const { result } = renderHook(() => useNavigationItems({ ...baseProps, userCanReadEvaluations: true, navItemContributions: [{ parentId: parentId as NavParentId, item: contributed }] }));
+
+        const evaluations = result.current.items.find(item => item.id === "evaluations");
+        expect((evaluations?.children ?? []).map(child => child.id)).toEqual(wantEvaluationChildren);
+        expect(result.current.items.flatMap(item => item.children ?? []).filter(child => child.id === "contributed")).toHaveLength(wantPlacedAnywhere);
     });
 });

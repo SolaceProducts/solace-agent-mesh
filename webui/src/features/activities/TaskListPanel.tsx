@@ -6,12 +6,16 @@
 import React from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 
+import type { TaskCost, TaskCostsByTaskId } from "@/api/taskCosts";
+
 import { type TaskFE } from "@/types/chat";
 
 import { cn } from "@/utils";
 
-import { formatRowTimestamp } from "./format";
-import { taskEventCount, taskTokenUsage } from "./sessionGrouping";
+import { formatOwnTokenUsageNote, formatRowTimestamp } from "./format";
+import { subtreeTokenUsage, taskEventCount, taskTokenUsage, type TokenUsage } from "./sessionGrouping";
+import { ownCostNote, subtreeCost } from "./taskCost";
+import { TaskCostLine } from "./TaskCostLine";
 import { taskOriginLine } from "./taskTrigger";
 import { TokenUsageLine } from "./TokenUsageLine";
 
@@ -26,17 +30,38 @@ interface TaskListPanelProps {
     onSelectTask: (taskId: string) => void;
     expandedTaskIds: Set<string>;
     onToggleExpand: (taskId: string) => void;
+    taskCosts?: TaskCostsByTaskId;
 }
 
 const INDENT_PX_PER_LEVEL = 20;
 
-const TaskListPanel: React.FC<TaskListPanelProps> = ({ hierarchicalTasks, selectedTaskId, onSelectTask, expandedTaskIds, onToggleExpand }) => {
+interface TaskRowFigures {
+    tokenUsage: TokenUsage | null;
+    cost: TaskCost | null;
+    tokenNote?: string;
+    costNote?: string;
+}
+
+const taskRowFigures = (task: HierarchicalTaskItem, taskCosts: TaskCostsByTaskId | undefined): TaskRowFigures => {
+    const ownTokenUsage = taskTokenUsage(task);
+    const ownCost = taskCosts?.[task.taskId];
+    if (task.children.length === 0) return { tokenUsage: ownTokenUsage, cost: ownCost ?? null };
+    return {
+        tokenUsage: subtreeTokenUsage([task]),
+        cost: taskCosts ? subtreeCost([task], taskCosts) : null,
+        tokenNote: formatOwnTokenUsageNote(ownTokenUsage),
+        costNote: ownCostNote(ownCost),
+    };
+};
+
+const TaskListPanel: React.FC<TaskListPanelProps> = ({ hierarchicalTasks, selectedTaskId, onSelectTask, expandedTaskIds, onToggleExpand, taskCosts }) => {
     const renderTaskItem = (task: HierarchicalTaskItem) => {
         const isSelected = task.taskId === selectedTaskId;
         const fullTimestamp = formatRowTimestamp(new Date(task.lastUpdated));
         const hasChildren = task.children.length > 0;
         const isExpanded = hasChildren && expandedTaskIds.has(task.taskId);
-        const tokenUsage = taskTokenUsage(task);
+        const { tokenUsage, cost, tokenNote, costNote } = taskRowFigures(task, taskCosts);
+        const figureTone = isSelected ? "text-opacity-80" : "text-(--primary-text-wMain)";
 
         const originLine = taskOriginLine(task);
         const rowTitle = `Task ID: ${task.taskId}\nLast Update: ${fullTimestamp}`;
@@ -83,8 +108,9 @@ const TaskListPanel: React.FC<TaskListPanelProps> = ({ hierarchicalTasks, select
                         </div>
                     </div>
                     <div className="ml-2 flex-shrink-0 text-right">
-                        <p className={cn("text-xs leading-5", tokenUsage && "mb-1", isSelected ? "text-opacity-80" : "text-(--secondary-text-wMain)")}>Events: {taskEventCount(task)}</p>
-                        {tokenUsage && <TokenUsageLine usage={tokenUsage} className={isSelected ? "text-opacity-80" : "text-(--secondary-text-wMain)"} testId="task-list-item-tokens" />}
+                        <p className={cn("text-xs leading-5", tokenUsage && "mb-1", figureTone)}>Events: {taskEventCount(task)}</p>
+                        {tokenUsage && <TokenUsageLine usage={tokenUsage} className={figureTone} testId="task-list-item-tokens" note={tokenNote} />}
+                        {cost && <TaskCostLine cost={cost} className={figureTone} testId="taskListItemCost" note={costNote} />}
                     </div>
                 </div>
             </div>

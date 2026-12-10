@@ -256,7 +256,7 @@ def test_openai_agents_checks_that_as_tool_still_keeps_its_agent_hooks_and_run_c
     assert steps._AS_TOOL_CHECKED
 
     monkeypatch.setattr(steps, "_AS_TOOL_CHECKED", False)
-    monkeypatch.setattr(steps, "AGENT_TOOL_CLOSURE", ("self", "nested_hooks", "run_config"))
+    monkeypatch.setattr(steps, "AGENT_TOOL_CLOSURE", ("self", "nested_hooks"))
     with pytest.raises(FrameworkDrift, match=r"Agent\.as_tool\(\)'s nested_hooks in the closure"):
         steps._check_as_tool()
 

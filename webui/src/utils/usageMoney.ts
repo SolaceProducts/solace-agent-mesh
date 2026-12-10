@@ -88,6 +88,16 @@ export function isRoundedUsageMoney(amount: string, decimals: number): boolean {
     return isUsageMoney(amount) && parseUsageMoney(amount) % stepFor(decimals) !== 0n;
 }
 
+export const TABLE_MONEY_DECIMALS = 3;
+
+export function formatTableMoney(amount: string): string {
+    return formatUsageMoneyWithFloor(amount, TABLE_MONEY_DECIMALS);
+}
+
+export function tableMoneyRoundedExact(amount: string): string | undefined {
+    return isRoundedUsageMoney(amount, TABLE_MONEY_DECIMALS) ? formatExactUsageMoney(amount) : undefined;
+}
+
 export function formatExactUsageMoney(amount: string): string {
     if (!isUsageMoney(amount)) return UNREADABLE;
     let places = 2;

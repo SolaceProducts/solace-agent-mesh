@@ -17,16 +17,27 @@ const thisVersionRun = `(e.submitted_at IS NULL OR e.submitted_at > 0)`
 
 const passBatch = 100
 
+const UnsubmittedExecutionsPage = passBatch
+
 const (
 	activeExecutionStatuses   = `('pending', 'running')`
 	terminalExecutionStatuses = `('completed', 'quiet', 'failed', 'timeout', 'cancelled', 'skipped')`
 )
 
-func (r *ScheduledTaskRepo) FindDueSchedules(ctx context.Context, namespace string, nowMs int64) ([]*ScheduledTask, error) {
+func (r *ScheduledTaskRepo) FindDueSchedules(ctx context.Context, namespace string, nowMs int64, excludeSources []string) ([]*ScheduledTask, error) {
+	placeholders, excluded, err := dbutil.InClause(excludeSources)
+	if err != nil {
+		return nil, fmt.Errorf("ScheduledTaskRepo.FindDueSchedules: %w", err)
+	}
+	exclusion := ""
+	if placeholders != "" {
+		exclusion = ` AND source NOT IN (` + placeholders + `)`
+	}
+	args := append([]any{namespace, nowMs}, excluded...)
 	return dbutil.QueryRowPtrs[ScheduledTask](ctx, r.db,
 		`SELECT `+scheduledTaskColumns+` FROM scheduled_tasks
-		 WHERE namespace = ? AND enabled = 1 AND deleted_at IS NULL AND next_run_at <= ?
-		 ORDER BY next_run_at ASC, id ASC LIMIT ?`, namespace, nowMs, passBatch)
+		 WHERE namespace = ? AND enabled = 1 AND deleted_at IS NULL AND next_run_at <= ?`+exclusion+`
+		 ORDER BY next_run_at ASC, id ASC LIMIT ?`, append(args, passBatch)...)
 }
 
 func (r *ScheduledTaskRepo) FindNeverFiredSchedules(ctx context.Context, namespace string) ([]*ScheduledTask, error) {
@@ -141,13 +152,18 @@ func (r *ScheduledTaskRepo) CreateExecutionIfIdle(ctx context.Context, exec *Sch
 	return busy, err
 }
 
-func (r *ScheduledTaskRepo) FindUnsubmittedExecutions(ctx context.Context, namespace string, nowMs int64) ([]*ScheduledTaskExecution, error) {
+func (r *ScheduledTaskRepo) FindUnsubmittedExecutions(ctx context.Context, namespace string, nowMs int64, after *ScheduledTaskExecution) ([]*ScheduledTaskExecution, error) {
+	page, args := "", []any{namespace, nowMs}
+	if after != nil {
+		page = ` AND (e.scheduled_for > ? OR (e.scheduled_for = ? AND e.id > ?))`
+		args = append(args, after.ScheduledFor, after.ScheduledFor, after.ID)
+	}
 	return dbutil.QueryRowPtrs[ScheduledTaskExecution](ctx, r.db,
 		`SELECT `+prefixedExecutionColumns+` FROM scheduled_task_executions e
 		 JOIN scheduled_tasks st ON st.id = e.scheduled_task_id
 		 WHERE st.namespace = ? AND e.status = 'pending' AND e.submitted_at IS NULL
-		   AND e.scheduled_for <= ?
-		 ORDER BY e.scheduled_for ASC, e.id ASC LIMIT ?`, namespace, nowMs, passBatch)
+		   AND e.scheduled_for <= ?`+page+`
+		 ORDER BY e.scheduled_for ASC, e.id ASC LIMIT ?`, append(args, UnsubmittedExecutionsPage)...)
 }
 
 func (r *ScheduledTaskRepo) MarkSubmitted(ctx context.Context, id string, nowMs int64) (bool, error) {
@@ -179,6 +195,7 @@ type ExecutionEnd struct {
 	ErrorMessage  *string
 	Answered      bool
 	Cause         EndCause
+	AlsoInTx      func(ctx context.Context, tx *dbutil.Tx) error
 }
 
 type EndCause int
@@ -244,6 +261,11 @@ func (r *ScheduledTaskRepo) EndExecution(ctx context.Context, e RunEnd) (RunEndR
 		}
 		if res.Ended, err = oneRowAffected(result, "EndExecution", e.ExecutionID); err != nil || !res.Ended {
 			return res, err
+		}
+		if end.AlsoInTx != nil {
+			if err = end.AlsoInTx(ctx, tx); err != nil {
+				return res, fmt.Errorf("ScheduledTaskRepo.EndExecution(%s): %w", e.ExecutionID, err)
+			}
 		}
 		owed, err := dbutil.QueryVal[int](ctx, tx,
 			`SELECT COUNT(*) FROM scheduled_task_executions WHERE id = ? AND finalized_at IS NULL`, e.ExecutionID)
@@ -387,19 +409,42 @@ func applyRunEnd(ctx context.Context, tx *dbutil.Tx, e RunEnd, res *RunEndResult
 	return nil
 }
 
-func (r *ScheduledTaskRepo) FindOverdueExecutions(ctx context.Context, namespace string, nowMs, defaultTimeoutMs int64) ([]*ScheduledTaskExecution, error) {
+type ExecutionFilter struct {
+	SQL  string
+	Args []any
+}
+
+func (r *ScheduledTaskRepo) FindOverdueExecutions(ctx context.Context, namespace string, nowMs, defaultTimeoutMs int64, stillWaiting ...ExecutionFilter) ([]*ScheduledTaskExecution, error) {
+	args := []any{namespace, defaultTimeoutMs, nowMs, defaultTimeoutMs, nowMs}
+	var waiting strings.Builder
+	for _, f := range stillWaiting {
+		if f.SQL == "" {
+			continue
+		}
+		waiting.WriteString(" AND NOT (" + f.SQL + ")")
+		args = append(args, f.Args...)
+	}
 	return dbutil.QueryRowPtrs[ScheduledTaskExecution](ctx, r.db,
 		`SELECT `+prefixedExecutionColumns+` FROM scheduled_task_executions e
 		 JOIN scheduled_tasks st ON st.id = e.scheduled_task_id
 		 WHERE st.namespace = ?
 		   AND ((e.status = 'running' AND COALESCE(e.started_at, e.scheduled_for) + `+timeoutMsExpr+` < ?)
-		     OR (e.status = 'pending' AND e.scheduled_for + `+timeoutMsExpr+` < ?))
+		     OR (e.status = 'pending' AND e.scheduled_for + `+timeoutMsExpr+` < ?`+waiting.String()+`))
 		 ORDER BY e.scheduled_for ASC, e.id ASC LIMIT ?`,
-		namespace, defaultTimeoutMs, nowMs, defaultTimeoutMs, nowMs, passBatch)
+		append(args, passBatch)...)
 }
 
-const timeoutMsExpr = `(CASE WHEN st.timeout_seconds > 0
-	THEN CAST(st.timeout_seconds AS BIGINT) * 1000 ELSE CAST(? AS BIGINT) END)`
+func runTimeoutMsOf(exec, task string) string {
+	return `(CASE WHEN ` + task + `.timeout_seconds > 0
+	THEN CAST(` + task + `.timeout_seconds AS BIGINT) * 1000 ELSE CAST(? AS BIGINT) END
+	+ ` + exec + `.approval_paused_ms
+	+ COALESCE((SELECT MAX(w.expires_ms) + 120000 - MIN(w.since_ms) FROM scheduled_task_approval_waits w
+		WHERE w.execution_id = ` + exec + `.id AND w.expires_ms IS NOT NULL), 0))`
+}
+
+var timeoutMsExpr = runTimeoutMsOf("e", "st")
+
+const ApprovalWaitGraceMs = 120000
 
 func (r *ScheduledTaskRepo) CountOpenExecutions(ctx context.Context, namespace string) (running, pending int, err error) {
 	row := r.db.QueryRowContext(ctx,

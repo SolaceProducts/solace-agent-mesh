@@ -179,6 +179,11 @@ func extractWalkerKeyPaths(t *testing.T, path string) []string {
 	keyHelpersFromArg2 := map[string]bool{
 		"intWithAliases": true,
 	}
+	keyHelpersAtArg2 := map[string]bool{
+		"memoryBool":   true,
+		"memoryNumber": true,
+		"memoryCount":  true,
+	}
 
 	resolveReceiver := func(arg ast.Expr) string {
 		ident, ok := arg.(*ast.Ident)
@@ -215,6 +220,12 @@ func extractWalkerKeyPaths(t *testing.T, path string) []string {
 			case keyHelpersArg1[fn.Name]:
 				if len(call.Args) >= 2 {
 					if lit, ok := stringLiteral(call.Args[1]); ok {
+						emit(resolveReceiver(call.Args[0]), lit)
+					}
+				}
+			case keyHelpersAtArg2[fn.Name]:
+				if len(call.Args) >= 3 {
+					if lit, ok := stringLiteral(call.Args[2]); ok {
 						emit(resolveReceiver(call.Args[0]), lit)
 					}
 				}

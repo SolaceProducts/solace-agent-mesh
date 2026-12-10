@@ -327,11 +327,11 @@ func startRig(t *testing.T, plan rigPlan) *rig {
 	adapter.controlWait = 100 * time.Millisecond
 	adapter.describeInterval = 0
 	adapter.leaseSettle = 0
+	adapter.firstCardsWait = 0
 	adapter.startWakeRetry = 50 * time.Millisecond
 	var handler http.Handler
 	adapter.SetOnHandlerReady(func(h http.Handler) { handler = h })
 	core := entrypoint.NewGatewayCore(adapter, map[string]any{"namespace": testNS, "gateway_id": testGW})
-	t.Setenv(features.EnvVarName(features.KeyAgentLinkEntrypoint), "")
 	flags := features.NewRegistry()
 	if err := features.LoadFlags(flags); err != nil {
 		t.Fatal(err)
@@ -353,7 +353,7 @@ func startRig(t *testing.T, plan rigPlan) *rig {
 		t.Fatal(err)
 	}
 	for _, peer := range peersOnTheMesh {
-		core.AgentRegistry().AddOrUpdateInstance(a2a.AgentCard{Name: peer, URL: "solace:" + peer}, peer)
+		core.AgentRegistry().AddOrUpdateInstance(a2a.AgentCard{Name: peer, URL: "solace:" + peer}, publisherOf(adapter, peer))
 	}
 	if err := core.Start(t.Context()); err != nil {
 		t.Fatal(err)
@@ -949,3 +949,10 @@ func (r *rig) offTheMesh() {
 }
 
 const arrivalWait = 30 * time.Second
+
+func publisherOf(adapter *Adapter, name string) string {
+	if s := adapter.agent(name); s != nil {
+		return s.instanceID()
+	}
+	return name
+}

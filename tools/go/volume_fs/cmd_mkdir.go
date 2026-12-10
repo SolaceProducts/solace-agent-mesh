@@ -59,7 +59,7 @@ func volumeMkdir(_ context.Context, params volumeMkdirParams, tc *sdk.ToolContex
 		mkFn = os.MkdirAll
 	}
 	if err := mkFn(absPath, 0o755); err != nil {
-		return sdk.Error(fmt.Sprintf("mkdir %s: %v", params.Path, err)), nil
+		return writeFailure(err, fmt.Sprintf("mkdir %s: %v", params.Path, err)), nil
 	}
 	return sdk.OK(fmt.Sprintf("created directory: %s\n", params.Path)), nil
 }

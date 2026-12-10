@@ -88,6 +88,9 @@ function buildNewConnectorValues(schemaInfo: ConnectorSchema | undefined): Recor
         if ((fieldConfig.type === "string" || fieldConfig.type === "password") && values[fieldName] === undefined) {
             values[fieldName] = "";
         }
+        if (fieldConfig.type === "select" && fieldConfig.required && values[fieldName] === undefined) {
+            values[fieldName] = "";
+        }
     }
     return values;
 }
@@ -136,20 +139,36 @@ export interface FieldProps {
     fieldError: any;
     wizardStep?: WizardStep;
     isAPIWizard?: boolean;
+    isMCPWizard?: boolean;
     isNew?: boolean;
+    connectorKind?: string;
 }
+
+const CONNECTORS_WITH_PLAIN_AUTH_TYPE = new Set(["mcp/aws_context"]);
+
+const usesPlainAuthTypeField = ({ connectorKind }: FieldProps) => CONNECTORS_WITH_PLAIN_AUTH_TYPE.has(connectorKind ?? "");
 
 const FIELD_OVERRIDES: Record<string, (fieldProps: FieldProps) => JSX.Element | null> = {
     specification_url: () => null,
     file_s3_key: ({ fieldPath, isNew }) => <ConnectorOpenAPIField key={fieldPath} isNew={isNew} />,
     base_url: ({ fieldPath, fieldConfig, fieldError }) => <ConnectorBaseUrlField key={fieldPath} fieldPath={fieldPath} fieldConfig={fieldConfig} fieldError={fieldError} />,
-    allow_list: ({ fieldPath, wizardStep, isAPIWizard }) => {
+    allow_list: ({ fieldPath, fieldConfig, fieldError, wizardStep, isAPIWizard, isMCPWizard }) => {
         if (isAPIWizard && wizardStep === "config") {
             return null;
         }
+        if (!isAPIWizard && !isMCPWizard) {
+            return <ConnectorFormField key={fieldPath} name={fieldPath} fieldConfig={fieldConfig} error={fieldError} />;
+        }
         return <ConnectorAllowListField key={fieldPath} fieldPath={fieldPath} />;
     },
-    auth_type: ({ fieldPath, fieldConfig, fieldError }) => <ConnectorAuthTypeField key={fieldPath} name={fieldPath} fieldConfig={fieldConfig} error={fieldError} />,
+    auth_type: props => {
+        const { fieldPath, fieldConfig, fieldError } = props;
+        return usesPlainAuthTypeField(props) ? (
+            <ConnectorFormField key={fieldPath} name={fieldPath} fieldConfig={fieldConfig} error={fieldError} />
+        ) : (
+            <ConnectorAuthTypeField key={fieldPath} name={fieldPath} fieldConfig={fieldConfig} error={fieldError} />
+        );
+    },
     custom_headers: ({ fieldPath, fieldConfig, fieldError }) => <ConnectorHeadersField key={fieldPath} fieldPath={fieldPath} fieldConfig={fieldConfig} fieldError={fieldError} />,
     parameters: ({ fieldPath, fieldConfig, fieldError }) => <ConnectorParametersField key={fieldPath} fieldPath={fieldPath} fieldConfig={fieldConfig} fieldError={fieldError} />,
 } as const;
@@ -333,7 +352,9 @@ export const ConnectorEdit = ({ schemaInfo, initialConnectorToEdit, isNew, exist
                 fieldError,
                 wizardStep,
                 isAPIWizard,
+                isMCPWizard,
                 isNew,
+                connectorKind: `${schemaInfo?.type}/${schemaInfo?.subtype}`,
             });
         }
 

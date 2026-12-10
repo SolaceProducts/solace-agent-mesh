@@ -50,6 +50,7 @@ func newForwardTestInstance(t *testing.T, up a2a.UserProperties) (*WorkflowInsta
 }
 
 func TestForwardSubTaskStatus_StampsUserAttribution(t *testing.T) {
+	t.Parallel()
 	up := a2a.UserProperties{
 		A2AStatusTopic: "ns/a2a/v1/agent/status/GreetWorkflow/parent-task",
 		UserID:         "alice@example.com",
@@ -88,6 +89,7 @@ func TestForwardSubTaskStatus_StampsUserAttribution(t *testing.T) {
 }
 
 func TestForwardSubTaskStatus_OmitsEmptyAttribution(t *testing.T) {
+	t.Parallel()
 	up := a2a.UserProperties{
 		A2AStatusTopic: "ns/a2a/v1/agent/status/GreetWorkflow/parent-task",
 		UserID:         "alice@example.com",
@@ -113,6 +115,7 @@ func TestForwardSubTaskStatus_OmitsEmptyAttribution(t *testing.T) {
 }
 
 func TestForwardSubTaskStatus_UnknownSubTaskDropsWithoutPublishButLogsDebug(t *testing.T) {
+	t.Parallel()
 	var logBuf bytes.Buffer
 	up := a2a.UserProperties{
 		A2AStatusTopic: "ns/a2a/v1/agent/status/GreetWorkflow/parent-task",
@@ -136,6 +139,7 @@ func TestForwardSubTaskStatus_UnknownSubTaskDropsWithoutPublishButLogsDebug(t *t
 }
 
 func TestForwardSubTaskStatus_RetriedAwaySubTaskDropsSilently(t *testing.T) {
+	t.Parallel()
 	up := a2a.UserProperties{
 		A2AStatusTopic: "ns/a2a/v1/agent/status/GreetWorkflow/parent-task",
 		UserID:         "alice@example.com",
@@ -159,6 +163,7 @@ func TestForwardSubTaskStatus_RetriedAwaySubTaskDropsSilently(t *testing.T) {
 }
 
 func TestForwardSubTaskStatus_EmptyStatusTopicDropsSilently(t *testing.T) {
+	t.Parallel()
 	var logBuf bytes.Buffer
 	up := a2a.UserProperties{UserID: "alice@example.com"}
 	w, brk, subTaskID, _ := newForwardTestInstance(t, up)
@@ -179,6 +184,7 @@ func TestForwardSubTaskStatus_EmptyStatusTopicDropsSilently(t *testing.T) {
 }
 
 func TestForwardSubTaskStatus_EmptyParentTaskIDLogsWarn(t *testing.T) {
+	t.Parallel()
 	var logBuf bytes.Buffer
 	up := a2a.UserProperties{
 		A2AStatusTopic: "ns/a2a/v1/agent/status/GreetWorkflow/parent-task",
@@ -203,6 +209,7 @@ func TestForwardSubTaskStatus_EmptyParentTaskIDLogsWarn(t *testing.T) {
 }
 
 func TestForwardSubTaskStatus_FilteredEventNotPublished(t *testing.T) {
+	t.Parallel()
 	up := a2a.UserProperties{
 		A2AStatusTopic: "ns/a2a/v1/agent/status/GreetWorkflow/parent-task",
 		UserID:         "alice@example.com",
@@ -238,6 +245,7 @@ func TestForwardSubTaskStatus_FilteredEventNotPublished(t *testing.T) {
 }
 
 func TestForwardSubTaskStatus_UnparseablePayloadLogsWarn(t *testing.T) {
+	t.Parallel()
 	var logBuf bytes.Buffer
 	up := a2a.UserProperties{
 		A2AStatusTopic: "ns/a2a/v1/agent/status/GreetWorkflow/parent-task",
@@ -261,6 +269,7 @@ func TestForwardSubTaskStatus_UnparseablePayloadLogsWarn(t *testing.T) {
 }
 
 func TestForwardSubTaskStatus_WorkflowSignalLandsOnParentTopic(t *testing.T) {
+	t.Parallel()
 	up := a2a.UserProperties{
 		A2AStatusTopic: "ns/a2a/v1/agent/status/GreetWorkflow/parent-task",
 		UserID:         "alice@example.com",
@@ -287,6 +296,7 @@ func TestForwardSubTaskStatus_WorkflowSignalLandsOnParentTopic(t *testing.T) {
 }
 
 func TestForwardSubTaskStatus_SurvivesCleanupGracePeriod(t *testing.T) {
+	t.Parallel()
 	up := a2a.UserProperties{
 		A2AStatusTopic: "ns/a2a/v1/agent/status/GreetWorkflow/parent-task",
 		UserID:         "alice@example.com",
@@ -312,6 +322,7 @@ func TestForwardSubTaskStatus_SurvivesCleanupGracePeriod(t *testing.T) {
 }
 
 func TestForwardSubTaskStatus_GracePeriodExpires(t *testing.T) {
+	t.Parallel()
 	up := a2a.UserProperties{
 		A2AStatusTopic: "ns/a2a/v1/agent/status/GreetWorkflow/parent-task",
 		UserID:         "alice@example.com",
@@ -340,6 +351,7 @@ func TestForwardSubTaskStatus_GracePeriodExpires(t *testing.T) {
 }
 
 func TestForwardSubTaskStatus_RaceWithCleanup(t *testing.T) {
+	t.Parallel()
 	up := a2a.UserProperties{
 		A2AStatusTopic: "ns/a2a/v1/agent/status/GreetWorkflow/parent-task",
 		UserID:         "alice@example.com",

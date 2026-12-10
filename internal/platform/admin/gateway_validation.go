@@ -71,6 +71,13 @@ func validGatewayTypes(schemas []GatewaySchemaResponse) map[string]bool {
 	return types
 }
 
+func creatableGatewayTypes() map[string]bool {
+	types := validGatewayTypes(getAllGatewaySchemas())
+	types["httpsse"] = true
+	types["http"] = true
+	return types
+}
+
 func gatewayRequiresObjectValues(gatewayType string) bool {
 	switch gatewayType {
 	case "email", "teams", "whatsapp", "event_mesh", "webhook", "google_chat":
@@ -156,12 +163,20 @@ func gatewayFieldConditions(gatewayType string) map[string]map[string]any {
 			if !ok {
 				continue
 			}
+			if keepsStoredValueWhenHidden(defMap) {
+				continue
+			}
 			if cd := schemaConditionalDisplay(defMap["conditionalDisplay"]); len(cd) > 0 {
 				out[fieldName] = cd
 			}
 		}
 	}
 	return out
+}
+
+func keepsStoredValueWhenHidden(fieldDef map[string]any) bool {
+	clears, _ := fieldDef["clearWhenHidden"].(bool)
+	return fieldDef["type"] == "system_user_select" && !clears
 }
 
 func schemaConditionalDisplay(raw any) map[string]any {
@@ -215,6 +230,9 @@ func collectPlaceholderFields(prefix string, v any, details map[string][]string)
 }
 
 func validateGatewayValues(gatewayType string, values map[string]any) error {
+	if err := refuseLiveAgentIdentity(values); err != nil {
+		return err
+	}
 	switch gatewayType {
 	case "slack":
 		return validateSlackValues(values)
@@ -237,6 +255,52 @@ func validateGatewayValues(gatewayType string, values map[string]any) error {
 	default:
 		return nil
 	}
+}
+
+func refuseLiveAgentIdentity(values map[string]any) error {
+	const problem = "must not name a Live Agent's identity: only the Live Agent itself runs as it"
+	details := map[string][]string{}
+	for _, principal := range storedRunAsPrincipals(values) {
+		if rbac.ClaimsLiveAgentNamespace(principal) {
+			details["run_as"] = []string{"run_as " + problem}
+			break
+		}
+	}
+	for _, identity := range defaultUserIdentities(values) {
+		if rbac.ClaimsLiveAgentNamespace(identity) {
+			details["default_user_identity"] = []string{"default_user_identity " + problem}
+			break
+		}
+	}
+	if len(details) == 0 {
+		return nil
+	}
+	return &ValidationError{Message: "entrypoint configuration names a Live Agent's identity", Details: details}
+}
+
+var defaultUserIdentityKeys = []string{"default_user_identity", "defaultUserIdentity"}
+
+func defaultUserIdentities(node any) []string {
+	var found []string
+	switch v := node.(type) {
+	case map[string]any:
+		for key, child := range v {
+			if identity, ok := child.(string); ok && slices.Contains(defaultUserIdentityKeys, key) {
+				found = append(found, strings.TrimSpace(identity))
+				continue
+			}
+			found = append(found, defaultUserIdentities(child)...)
+		}
+	case []map[string]any:
+		for _, child := range v {
+			found = append(found, defaultUserIdentities(child)...)
+		}
+	case []any:
+		for _, child := range v {
+			found = append(found, defaultUserIdentities(child)...)
+		}
+	}
+	return found
 }
 
 func validateAgentLinkValues(values map[string]any) error {

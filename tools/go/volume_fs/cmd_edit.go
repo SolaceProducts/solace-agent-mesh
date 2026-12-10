@@ -38,7 +38,9 @@ Behaviour:
 - If ` + "`old_string`" + ` doesn't appear at all, the call fails with
   "no match" — the file is left untouched.
 - ` + "`new_string == \"\"`" + ` is a deletion; the matched region is removed.
-- File mode + ownership are preserved.
+- File mode is preserved, and the edit is atomic: a reader sees the old
+  file or the edited one, never a partial file. A failed edit leaves the
+  file as it was.
 
 For wholesale file replacement, use ` + "`volume_write`" + ` with
 overwrite: true. For appending, use ` + "`volume_append`" + `.`
@@ -97,16 +99,8 @@ func volumeEdit(_ context.Context, params volumeEditParams, tc *sdk.ToolContext)
 		updated = strings.Replace(content, params.OldString, params.NewString, 1)
 	}
 
-	f, openErr := os.OpenFile(absPath, os.O_WRONLY|os.O_TRUNC|syscallNoFollow(), info.Mode().Perm())
-	if openErr != nil {
-		return sdk.Error(fmt.Sprintf("write %s: %v", params.Path, openErr)), nil
-	}
-	if _, writeErr := f.WriteString(updated); writeErr != nil {
-		_ = f.Close()
-		return sdk.Error(fmt.Sprintf("write %s: %v", params.Path, writeErr)), nil
-	}
-	if closeErr := f.Close(); closeErr != nil {
-		return sdk.Error(fmt.Sprintf("close %s: %v", params.Path, closeErr)), nil
+	if writeErr := writeFileAtomic(absPath, []byte(updated), info.Mode().Perm()); writeErr != nil {
+		return writeFailure(writeErr, fmt.Sprintf("write %s: %v", params.Path, writeErr)), nil
 	}
 
 	var verb string

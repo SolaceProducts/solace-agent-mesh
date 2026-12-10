@@ -72,6 +72,15 @@ describe("useNotificationSSE chat_shared", () => {
         expect(addNotification).not.toHaveBeenCalled();
     });
 
+    test("a revoke refreshes the shared-with-me list without a toast", async () => {
+        await loadHook();
+
+        fire("chat_shared", JSON.stringify({ shareId: "sh-1", title: "Q3 planning", ownerEmail: "dana@example.com", reason: "revoked" }));
+
+        expect(invalidateQueries.mock.calls.map(([arg]) => arg)).toEqual([{ queryKey: ["shares", "shared-with-me"] }]);
+        expect(addNotification).not.toHaveBeenCalled();
+    });
+
     test("still refreshes the caches when the payload is malformed", async () => {
         await loadHook();
 

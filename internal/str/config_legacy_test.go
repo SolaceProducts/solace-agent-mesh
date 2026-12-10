@@ -37,6 +37,14 @@ func (s *syncBuf) String() string {
 	return s.buf.String()
 }
 
+func TestParseWorkerConfig_RejectsReservedArtifactPrefixNamespace(t *testing.T) {
+	t.Parallel()
+	_, err := ParseWorkerConfig(config.FromMap(map[string]any{"namespace": "_sam/ws", "worker_id": "worker"}))
+	if err == nil || !strings.Contains(err.Error(), "is reserved") {
+		t.Errorf("ParseWorkerConfig(namespace _sam/ws) error = %v, want the reserved-prefix refusal", err)
+	}
+}
+
 func TestParseWorkerConfig_LegacyToolSyncRejected(t *testing.T) {
 	legacy := map[string]any{
 		"namespace": "test-ns",
@@ -166,8 +174,8 @@ func TestParseWorkerConfig_RedeliveryAndTTL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseWorkerConfig: %v", err)
 	}
-	if wc.MaxMessageRedelivery != 1 {
-		t.Errorf("MaxMessageRedelivery default = %d, want 1", wc.MaxMessageRedelivery)
+	if wc.MaxMessageRedelivery != 5 {
+		t.Errorf("MaxMessageRedelivery default = %d, want 5", wc.MaxMessageRedelivery)
 	}
 	if !wc.RespectMessageTTL {
 		t.Error("RespectMessageTTL default = false, want true")
@@ -365,5 +373,17 @@ func TestParseWorkerConfig_MemoryGuard(t *testing.T) {
 	}
 	if _, err := parse(map[string]any{"soft_percent": 96, "disabled": true}); err != nil {
 		t.Fatalf("a disabled guard must not be checked: %v", err)
+	}
+}
+
+func TestExtractAppConfigMapKeepsFlatVolumeService(t *testing.T) {
+	t.Parallel()
+	got := ExtractAppConfigMap(config.FromMap(map[string]any{
+		"volume_service": map[string]any{"type": "objectstore"},
+	}))
+
+	service, ok := got["volume_service"].(map[string]any)
+	if !ok || service["type"] != "objectstore" {
+		t.Errorf("ExtractAppConfigMap()[volume_service] = %v, want objectstore", got["volume_service"])
 	}
 }

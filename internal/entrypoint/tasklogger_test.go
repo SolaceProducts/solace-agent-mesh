@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -1881,4 +1882,61 @@ func mustJSON(t *testing.T, v any) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+func TestTaskLoggerService_ATaskRowKeepsItsTraceID(t *testing.T) {
+	db := store.TestDB(t)
+	taskRepo := store.NewTaskRepo(db)
+	svc := NewTaskLoggerService(&TaskLoggerConfig{Enabled: true, LogStatusUpdates: true, QueueSize: 100}, taskRepo, store.NewTaskEventRepo(db),
+		newMockBroker(), "test-ns", "gw-test", slog.Default())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if err := svc.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	requestPayload, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": tid("task-traced"), "method": "message/send",
+		"params": map[string]any{"message": map[string]any{"parts": []any{}}},
+	})
+	statusPayload, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": tid("task-late"), "result": map[string]any{"kind": "status-update"}})
+	svc.LogEvent(TaskLogEvent{
+		TaskID: tid("task-traced"), UserID: "tracer", TraceID: "trace-of-the-root", Topic: "test-ns/a2a/v1/agent/request/my-agent",
+		Direction: "request", Payload: requestPayload, IsRequest: true, ExecutionMode: "foreground",
+	})
+	svc.LogEvent(TaskLogEvent{
+		TaskID: tid("task-late"), UserID: "tracer", TraceID: "trace-seen-late", Topic: "test-ns/a2a/v1/gateway/status/gw-test/" + tid("task-late"),
+		Direction: "status", Payload: statusPayload,
+	})
+	svc.LogEvent(TaskLogEvent{
+		TaskID: tid("task-untraced"), UserID: "tracer", Topic: "test-ns/a2a/v1/agent/request/my-agent",
+		Direction: "request", Payload: requestPayload, IsRequest: true, ExecutionMode: "foreground",
+	})
+	untracedStatus, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": tid("task-filled"), "result": map[string]any{"kind": "status-update"}})
+	svc.LogEvent(TaskLogEvent{
+		TaskID: tid("task-filled"), UserID: "tracer", Topic: "test-ns/a2a/v1/gateway/status/gw-test/" + tid("task-filled"),
+		Direction: "status", Payload: untracedStatus,
+	})
+	svc.LogEvent(TaskLogEvent{
+		TaskID: tid("task-filled"), UserID: "tracer", TraceID: "trace-of-the-request", Topic: "test-ns/a2a/v1/agent/request/my-agent",
+		Direction: "request", Payload: requestPayload, IsRequest: true, ExecutionMode: "foreground",
+	})
+	cancel()
+	svc.Stop()
+
+	rows, _, err := taskRepo.Search(t.Context(), store.TaskVisibility{OwnerUserID: "tracer"}, store.TaskSearchOpts{}, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, row := range rows {
+		got[row.ID] = "none"
+		if row.TraceID != nil {
+			got[row.ID] = *row.TraceID
+		}
+	}
+	want := map[string]string{tid("task-traced"): "trace-of-the-root", tid("task-late"): "trace-seen-late", tid("task-untraced"): "none", tid("task-filled"): "trace-of-the-request"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("trace ids = %v, want %v", got, want)
+	}
 }

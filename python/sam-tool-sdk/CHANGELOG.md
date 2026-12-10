@@ -10,11 +10,27 @@ not the patch.
 
 ## [Unreleased]
 
+### Fixed
+- `get_volume_mount_path("/workspace")` finds the volume in direct mode,
+  where the STR passes the host path as `mount_path`. `VolumeMount` now
+  carries the STR's `declared_path` and the lookup matches either one, as
+  the Go SDK does.
+
 ### Added
 - `tool_effect(EFFECT_READ_ONLY | EFFECT_SIDE_EFFECTING)` and the
   `DynamicTool.effect` property declare whether a tool is read_only or
   side_effecting. A tool is read_only only if all three hold: it cannot change anything outside the run, whatever its input; it fetches no URL chosen by its input or by the content of a file it reads; it writes, deletes or replaces no artifact under a filename chosen by its caller or by the tool itself. The run is the one task that called the tool, and changing something outside it means writing, sending, deleting, posting, publishing or indexing in an external system, another session or user scope, or starting a job. Changing the run's own session, such as the skills it has loaded, is not outside it. A filename is chosen by the caller when it comes from a parameter, and by the tool when its code fixes or derives it, including a name set on a data object it returns. A result the runtime itself saves under a fresh filename it picks, which it does only when a tool returns data with no name set (auto-disposition), is not a write. Sending the caller's query to one fixed external service, as a search or lookup does, is not fetching a chosen URL. Every other tool is side_effecting. The value is emitted as `effect` in the `--schema` output;
   a tool that declares nothing is treated as side-effecting.
+
+### Security
+- When the Secure Tool Runtime launches a tool in `direct`, `prlimit-only` or
+  `bwrap` mode (it sets `SAM_RUNNER_ARGS_EPHEMERAL=1`), the SDK deletes
+  `runner_args.json` as soon as it has parsed it, so the processes the tool
+  starts cannot read the toolset's secret config or OAuth token from it. If the
+  file cannot be deleted, the tool does not run and the call returns an error
+  naming the file. Both entry points do this: the `tool_cli`,
+  `dynamic_tool_cli` and `provider_cli` wrappers, and
+  `python -m sam_tool_sdk`. A tool run by hand keeps the file.
 
 ## [0.1.5] - 2026-11-12
 

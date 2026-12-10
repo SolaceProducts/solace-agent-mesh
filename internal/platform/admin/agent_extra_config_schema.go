@@ -5,6 +5,11 @@
 
 package platform
 
+import (
+	"github.com/SolaceProducts/solace-agent-mesh/internal/agentmemory"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/volumeslot"
+)
+
 type agentExtraConfigType int
 
 const (
@@ -23,8 +28,20 @@ type agentExtraConfigKey struct {
 	Type       agentExtraConfigType
 	Nested     map[string]agentExtraConfigKey
 	IntMin     *int
+	IntMax     *int
+	NumMin     *float64
+	NumMax     *float64
+	Required   bool
+	NonEmpty   bool
+	Closed     bool
 	RuntimeKey string
+
+	TypeErrorsKeptWhenStored bool
 }
+
+const volumeSlotsKey = "volumes"
+
+func floatPtr(v float64) *float64 { return &v }
 
 var agentExtraConfigSchema = map[string]agentExtraConfigKey{
 	"agentType":    {Type: extraTypeString, RuntimeKey: "agent_type"},
@@ -101,6 +118,40 @@ var agentExtraConfigSchema = map[string]agentExtraConfigKey{
 		},
 	},
 
+	"agentMemory": {
+		Type:       extraTypeObject,
+		Closed:     true,
+		RuntimeKey: "agent_memory",
+		Nested: map[string]agentExtraConfigKey{
+			"enabled":        {Type: extraTypeBool},
+			"digestMaxChars": {Type: extraTypeInt, RuntimeKey: "digest_max_chars", IntMin: new(int), IntMax: new(agentmemory.MaxCountLimit)},
+			"maxEntries":     {Type: extraTypeInt, RuntimeKey: "max_entries", IntMin: new(int), IntMax: new(agentmemory.MaxCountLimit)},
+			"maxTotalChars":  {Type: extraTypeInt, RuntimeKey: "max_total_chars", IntMin: new(int), IntMax: new(agentmemory.MaxCountLimit)},
+			"maxEntryChars":  {Type: extraTypeInt, RuntimeKey: "max_entry_chars", IntMin: new(int), IntMax: new(agentmemory.MaxCountLimit)},
+			"searchMinScore": {Type: extraTypeNumber, RuntimeKey: "search_min_score", NumMin: floatPtr(0)},
+			"recallLimit":    {Type: extraTypeInt, RuntimeKey: "recall_limit", IntMin: new(int), IntMax: new(agentmemory.MaxCountLimit)},
+			"decision": {
+				Type:   extraTypeObject,
+				Closed: true,
+				Nested: map[string]agentExtraConfigKey{
+					"modelAlias":    {Type: extraTypeString, RuntimeKey: "model_alias", Required: true, NonEmpty: true},
+					"minConfidence": {Type: extraTypeNumber, RuntimeKey: "min_confidence", NumMin: floatPtr(0), NumMax: floatPtr(1)},
+					"screenSaves":   {Type: extraTypeBool, RuntimeKey: "screen_saves"},
+					"filterRecall":  {Type: extraTypeBool, RuntimeKey: "filter_recall"},
+				},
+			},
+			"pipeline": {
+				Type:   extraTypeObject,
+				Closed: true,
+				Nested: map[string]agentExtraConfigKey{
+					"background":    {Type: extraTypeBool},
+					"preCompaction": {Type: extraTypeBool, RuntimeKey: "pre_compaction"},
+					"instructions":  {Type: extraTypeString},
+				},
+			},
+		},
+	},
+
 	"inputSchema":          {Type: extraTypeObject, RuntimeKey: "input_schema"},
 	"outputSchema":         {Type: extraTypeObject, RuntimeKey: "output_schema"},
 	"validationMaxRetries": {Type: extraTypeInt, RuntimeKey: "validation_max_retries"},
@@ -167,7 +218,20 @@ var agentExtraConfigSchema = map[string]agentExtraConfigKey{
 	"skillsBasePath":  {Type: extraTypeString, RuntimeKey: "skills_base_path"},
 	"skillsCachePath": {Type: extraTypeString, RuntimeKey: "skills_cache_path"},
 
-	"volumes": {Type: extraTypeList},
+	volumeSlotsKey: {
+		Type:                     extraTypeList,
+		TypeErrorsKeptWhenStored: true,
+		Nested: map[string]agentExtraConfigKey{
+			volumeslot.FieldName:      {Type: extraTypeString},
+			volumeslot.FieldProvision: {Type: extraTypeString},
+			volumeslot.FieldVolumeID:  {Type: extraTypeString},
+			volumeslot.FieldTTL:       {Type: extraTypeString},
+			volumeslot.FieldLifetime:  {Type: extraTypeString},
+			"description":             {Type: extraTypeString},
+			"prompt_message":          {Type: extraTypeString},
+			"allow_exec":              {Type: extraTypeBool},
+		},
+	},
 
 	"networks": {Type: extraTypeList},
 

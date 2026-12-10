@@ -26,12 +26,6 @@ func (s *SkillService) DeleteWithCleanup(ctx context.Context, id string) error {
 	if skill.Name == "" {
 		return nil
 	}
-	if s.resourceStore != nil {
-		key := skillRuntimeKey(s.namespace, skill.Name)
-		if delErr := deleteRuntimeZIP(ctx, s.resourceStore, key); delErr != nil {
-			s.logger.Warn("failed to delete skill runtime ZIP", "key", key, "error", delErr)
-		}
-	}
 	if s.skillsDir != "" {
 		skillDir := filepath.Join(s.skillsDir, skill.Name)
 		if rmErr := os.RemoveAll(skillDir); rmErr != nil {

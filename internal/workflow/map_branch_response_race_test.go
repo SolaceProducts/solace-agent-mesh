@@ -17,6 +17,7 @@ import (
 )
 
 func TestConcurrentMapBranchResponsesCompleteTheirOwnItems(t *testing.T) {
+	t.Parallel()
 	const items, limit = 24, 3
 	nodes := []*NodeConfig{
 		{ID: "each", Type: "map", TemplateNode: "body", ItemsExpression: make([]any, items), ConcurrencyLimit: limit},

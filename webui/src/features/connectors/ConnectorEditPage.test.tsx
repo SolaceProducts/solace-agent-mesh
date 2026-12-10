@@ -10,7 +10,8 @@ import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 
-import { mockConnectors, mockConnectorsSchemaMap, mockGetConnectorSchema } from "@/testing/data";
+import { mockAWSContextConnector, mockConnectors, mockConnectorsSchemaMap, mockGetConnectorSchema } from "@/testing/data";
+import { getPaginatedMeta } from "@/testing/helpers";
 
 import meta from "./ConnectorEditPage.stories";
 import * as connectorUtils from "./utils";
@@ -111,6 +112,60 @@ const createWebSearchStory = (subtype: "tavily" | "exa") =>
         },
         meta
     );
+
+const chooseAWSCredentials = async (user: ReturnType<typeof userEvent.setup>, container: HTMLElement, option: RegExp) => {
+    await user.click(container.querySelector('button[id="values.auth_type"]') as HTMLButtonElement);
+    await user.click(await screen.findByRole("option", { name: option }));
+};
+
+const createMCPStory = (subtype: "remote" | "aws_context") =>
+    composeStory(
+        {
+            parameters: {
+                chatContext: {
+                    sessionId: "mock-session-id",
+                    connectorSchemasMap: mockConnectorsSchemaMap,
+                    getConnectorSchema: mockGetConnectorSchema,
+                    useLoaderData: () => ({ type: "mcp", subtype, isNew: true }),
+                    addNotification,
+                },
+                configContext: {
+                    persistenceEnabled: true,
+                },
+            },
+        },
+        meta
+    );
+
+const EditAWSContext = composeStory(
+    {
+        parameters: {
+            chatContext: {
+                sessionId: "mock-session-id",
+                connectorSchemasMap: mockConnectorsSchemaMap,
+                getConnectorSchema: mockGetConnectorSchema,
+                connectorToEdit: mockAWSContextConnector,
+                addNotification,
+            },
+            configContext: {
+                persistenceEnabled: true,
+            },
+        },
+    },
+    meta
+);
+
+function countMCPDiscoveryCalls(tools: { name: string; description: string }[] = []) {
+    const calls = { count: 0 };
+    server.use(
+        http.put("*/connectors/mcp/discover", () => {
+            calls.count += 1;
+            const data = tools.map(tool => ({ ...tool, inputSchema: null, outputSchema: null, annotations: null }));
+            return HttpResponse.json({ data, meta: getPaginatedMeta(data.length) });
+        })
+    );
+    return calls;
+}
 
 const webSearchCapability = { key: "web_search_connector", name: "Web Search Connector", description: "", status: "early_access", platform: "linux", hasEnvOverride: false };
 
@@ -413,6 +468,170 @@ describe("ConnectorEditPage", () => {
                 connectorSubtype: "tavily",
                 values: { api_key: "tvly-example-key", api_base: "https://api.tavily.com", safe_search: "no" },
             });
+        });
+    });
+
+    describe("MCP create and edit", () => {
+        test("an AWS Context connector is created from its schema fields without discovering tools or a tools step", async () => {
+            const user = userEvent.setup();
+            const discovery = countMCPDiscoveryCalls([{ name: "should_not_be_listed", description: "" }]);
+            let capturedRequestBody: unknown = null;
+            server.use(
+                http.post("*/api/v2/platform/connectors", async ({ request }) => {
+                    capturedRequestBody = await request.json();
+                    return HttpResponse.json({ data: { id: "new-connector-id", createdTime: null, updatedTime: null } }, { status: 201 });
+                })
+            );
+            const CreateAWSContext = createMCPStory("aws_context");
+            const { container } = render(<CreateAWSContext />);
+
+            expect(await screen.findByText("AWS Context")).toBeInTheDocument();
+            expect(screen.getByText("Agent Context ID")).toBeInTheDocument();
+            expect(screen.getByText("AWS Region")).toBeInTheDocument();
+            expect(screen.queryByText("Select Tools")).not.toBeInTheDocument();
+            expect(screen.queryByText("MCP Server URL")).not.toBeInTheDocument();
+            expect(screen.queryByText(/No tools available/)).not.toBeInTheDocument();
+            expect(container.querySelector('input[name="values.allow_list"]')).toBeInTheDocument();
+            expect(screen.getByTestId("saveConnectorButton")).toHaveTextContent("Create");
+
+            await user.click(container.querySelector('input[name="name"]') as HTMLInputElement);
+            await user.paste("Support Context");
+            await user.click(container.querySelector('textarea[name="description"]') as HTMLTextAreaElement);
+            await user.paste("Tools from the support team's AWS Context");
+            await user.click(container.querySelector('input[name="values.agent_context_id"]') as HTMLInputElement);
+            await user.paste("ctx-0123456789");
+            await user.click(container.querySelector('input[name="values.allow_list"]') as HTMLInputElement);
+            await user.paste("get_case, search_cases");
+            await chooseAWSCredentials(user, container, /Workload identity/);
+            await user.click(screen.getByTestId("saveConnectorButton"));
+
+            await waitFor(() => {
+                expect(capturedRequestBody).not.toBeNull();
+            });
+            expect(capturedRequestBody).toMatchObject({
+                connectorType: "mcp",
+                connectorSubtype: "aws_context",
+                values: { region: "us-east-1", agent_context_id: "ctx-0123456789", auth_type: "workload_identity", allow_list: "get_case, search_cases" },
+            });
+            expect(discovery.count).toBe(0);
+        });
+
+        test("an AWS Context connector asks for the access key fields only when access key auth is chosen", async () => {
+            const user = userEvent.setup();
+            const CreateAWSContext = createMCPStory("aws_context");
+            const { container } = render(<CreateAWSContext />);
+
+            expect(await screen.findByText("AWS Context")).toBeInTheDocument();
+            expect(container.querySelector('input[name="values.aws_access_key_id"]')).not.toBeInTheDocument();
+
+            await chooseAWSCredentials(user, container, /AWS access key/);
+
+            expect(await screen.findByText("AWS Access Key ID")).toBeInTheDocument();
+            expect(screen.getByText("AWS Secret Access Key")).toBeInTheDocument();
+        });
+
+        test("an AWS Context connector where each user signs in with AWS asks for no keys and saves without discovering tools", async () => {
+            const user = userEvent.setup();
+            const discovery = countMCPDiscoveryCalls([{ name: "should_not_be_listed", description: "" }]);
+            let capturedRequestBody: unknown = null;
+            server.use(
+                http.post("*/api/v2/platform/connectors", async ({ request }) => {
+                    capturedRequestBody = await request.json();
+                    return HttpResponse.json({ data: { id: "new-connector-id", createdTime: null, updatedTime: null } }, { status: 201 });
+                })
+            );
+            const CreateAWSContext = createMCPStory("aws_context");
+            const { container } = render(<CreateAWSContext />);
+
+            expect(await screen.findByText("AWS Context")).toBeInTheDocument();
+            await chooseAWSCredentials(user, container, /Sign in with AWS/);
+
+            expect(container.querySelector('input[name="values.aws_access_key_id"]')).not.toBeInTheDocument();
+            expect(container.querySelector('input[name="values.aws_secret_access_key"]')).not.toBeInTheDocument();
+
+            await user.click(container.querySelector('input[name="name"]') as HTMLInputElement);
+            await user.paste("Support Context");
+            await user.click(container.querySelector('textarea[name="description"]') as HTMLTextAreaElement);
+            await user.paste("Support knowledge read with each user's AWS permissions");
+            await user.click(container.querySelector('input[name="values.agent_context_id"]') as HTMLInputElement);
+            await user.paste("ac-0123456789");
+            await user.click(screen.getByTestId("saveConnectorButton"));
+
+            await waitFor(() => {
+                expect(capturedRequestBody).not.toBeNull();
+            });
+            expect(capturedRequestBody).toMatchObject({
+                connectorType: "mcp",
+                connectorSubtype: "aws_context",
+                values: { region: "us-east-1", agent_context_id: "ac-0123456789", auth_type: "aws_sign_in" },
+            });
+            expect(discovery.count).toBe(0);
+        });
+
+        test("an AWS Context connector is not created until an AWS credentials option is chosen", async () => {
+            const user = userEvent.setup();
+            let posted = false;
+            server.use(
+                http.post("*/api/v2/platform/connectors", () => {
+                    posted = true;
+                    return HttpResponse.json({ data: { id: "new-connector-id", createdTime: null, updatedTime: null } }, { status: 201 });
+                })
+            );
+            const CreateAWSContext = createMCPStory("aws_context");
+            const { container } = render(<CreateAWSContext />);
+
+            expect(await screen.findByText("AWS Context")).toBeInTheDocument();
+            expect(container.querySelector('button[id="values.auth_type"]')).toHaveTextContent("Select AWS credentials");
+            await user.click(container.querySelector('input[name="name"]') as HTMLInputElement);
+            await user.paste("Support Context");
+            await user.click(container.querySelector('textarea[name="description"]') as HTMLTextAreaElement);
+            await user.paste("Tools from the support team's AWS Context");
+            await user.click(container.querySelector('input[name="values.agent_context_id"]') as HTMLInputElement);
+            await user.paste("ac-0123456789");
+            await user.click(screen.getByTestId("saveConnectorButton"));
+
+            expect(await screen.findByText(/AWS credentials is required/)).toBeInTheDocument();
+            expect(posted).toBe(false);
+        });
+
+        test("saving an edited AWS Context connector never discovers tools", async () => {
+            const user = userEvent.setup();
+            const discovery = countMCPDiscoveryCalls();
+            vi.mocked(connectorUtils.saveConnector).mockResolvedValueOnce({ id: mockAWSContextConnector.id, warnings: [] });
+
+            render(<EditAWSContext />);
+            const saveButton = await screen.findByTestId("saveConnectorButton");
+            expect(saveButton).toHaveTextContent("Save");
+            expect(screen.queryByText("Select Tools")).not.toBeInTheDocument();
+            await user.click(saveButton);
+
+            await waitFor(() => {
+                expect(connectorUtils.saveConnector).toHaveBeenCalledWith(expect.objectContaining({ type: "mcp", subtype: "aws_context" }), false, undefined);
+            });
+            expect(discovery.count).toBe(0);
+        });
+
+        test("a remote MCP connector still discovers its tools and moves to the tools step", async () => {
+            const user = userEvent.setup();
+            const discovery = countMCPDiscoveryCalls([{ name: "create_issue", description: "Create an issue" }]);
+            const CreateRemote = createMCPStory("remote");
+            const { container } = render(<CreateRemote />);
+
+            expect(await screen.findByText("Remote MCP")).toBeInTheDocument();
+            expect(screen.getByText("Select Tools")).toBeInTheDocument();
+            expect(screen.getByTestId("saveConnectorButton")).toHaveTextContent("Next: Select Tools");
+
+            await user.click(container.querySelector('input[name="name"]') as HTMLInputElement);
+            await user.paste("Issue Tracker");
+            await user.click(container.querySelector('textarea[name="description"]') as HTMLTextAreaElement);
+            await user.paste("Issue tracker tools");
+            await user.click(container.querySelector('input[name="values.server_url"]') as HTMLInputElement);
+            await user.paste("https://mcp.example.com/mcp");
+            await user.click(screen.getByTestId("saveConnectorButton"));
+
+            expect(await screen.findByText("create_issue")).toBeInTheDocument();
+            expect(discovery.count).toBe(1);
+            expect(screen.getByTestId("saveConnectorButton")).toHaveTextContent("Next: Review Summary");
         });
     });
 });

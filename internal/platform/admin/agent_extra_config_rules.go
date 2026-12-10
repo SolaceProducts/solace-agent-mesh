@@ -33,6 +33,8 @@ func splitByStoredValue(violations []extraConfigRuleViolation, written map[strin
 }
 
 func topLevelKey(path string) string {
-	key, _, _ := strings.Cut(path, ".")
-	return key
+	if end := strings.IndexAny(path, ".["); end >= 0 {
+		return path[:end]
+	}
+	return path
 }

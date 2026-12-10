@@ -13,6 +13,7 @@ import (
 )
 
 func TestInitAndCheckLoadableRefuseMediaOnAModelThatCannotReadIt(t *testing.T) {
+	t.Parallel()
 	openAI := "decision:\n  provider: openai\n  api_key: test-key\n  model: gpt-6-luna\n"
 	audioNode := "    audio: [call.wav]\n"
 	onOpenAI := strings.Replace(geminiMediaWorkflow(audioNode, ""), geminiBlock, openAI, 1)
@@ -49,6 +50,7 @@ func TestInitAndCheckLoadableRefuseMediaOnAModelThatCannotReadIt(t *testing.T) {
 }
 
 func TestInitWarnsForAMediaNodeWhileTheFlagIsOff(t *testing.T) {
+	t.Parallel()
 	cfg, err := parseYAMLWorkflow(t, geminiMediaWorkflow("    video: [clip.mp4]\n", ""))
 	if err != nil {
 		t.Fatalf("parse: %v", err)

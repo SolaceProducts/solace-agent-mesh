@@ -413,6 +413,8 @@ type recordingConsentAudit struct {
 
 func (r *recordingConsentAudit) LogActivationChange(_ context.Context, _ coreauth.ActivationChangeEvent) {
 }
+
+func (*recordingConsentAudit) LogVolumeChange(_ context.Context, _ coreauth.VolumeChangeEvent) {}
 func (r *recordingConsentAudit) LogConsentChange(_ context.Context, e coreauth.ConsentChangeEvent) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -41,7 +41,7 @@ const (
 )
 
 var (
-	linkAgentSpecKeys = []string{"entrypoint", "tokenSha256", "enabled", "owner", "team", "peers", "shareUserProfile", "wake"}
+	linkAgentSpecKeys = []string{"entrypoint", "tokenSha256", "enabled", "owner", "team", "peers", "shareUserProfile", "wake", "allowedToolScopes"}
 	linkAgentWakeKeys = []string{"url", "tokenUrl", "clientId", "clientSecret", "scope", "headers", "timeoutSeconds", "onStart"}
 
 	errLinkTokenDigestToCreate = errors.New("spec.tokenSha256 is required to create a link agent: a file cannot receive the token Agent Mesh would generate and show once, so " + linkTokenDigestRecipe)
@@ -71,16 +71,17 @@ func init() {
 }
 
 type linkAgentHashView struct {
-	ID               string                 `json:"id" cfgapply:"read-only"`
-	Name             string                 `json:"name"`
-	Description      string                 `json:"description"`
-	EntrypointID     string                 `json:"entrypointId"`
-	Enabled          bool                   `json:"enabled"`
-	Owner            string                 `json:"owner"`
-	Team             string                 `json:"team"`
-	Peers            []string               `json:"peers"`
-	ShareUserProfile bool                   `json:"shareUserProfile"`
-	Wake             *linkAgentWakeHashView `json:"wake"`
+	ID                string                 `json:"id" cfgapply:"read-only"`
+	Name              string                 `json:"name"`
+	Description       string                 `json:"description"`
+	EntrypointID      string                 `json:"entrypointId"`
+	Enabled           bool                   `json:"enabled"`
+	Owner             string                 `json:"owner"`
+	Team              string                 `json:"team"`
+	Peers             []string               `json:"peers"`
+	ShareUserProfile  bool                   `json:"shareUserProfile"`
+	Wake              *linkAgentWakeHashView `json:"wake"`
+	AllowedToolScopes []string               `json:"allowedToolScopes"`
 }
 
 type linkAgentWakeHashView struct {
@@ -308,14 +309,15 @@ func checkLinkTokenDigest(digest string) error {
 
 func linkAgentHashViewFromCreate(c wire.CreateLinkAgentRequest) linkAgentHashView {
 	view := linkAgentHashView{
-		Name:             strings.TrimSpace(c.Name),
-		Description:      c.Description,
-		EntrypointID:     c.EntrypointID,
-		Enabled:          c.Enabled == nil || *c.Enabled,
-		Owner:            strings.TrimSpace(c.Owner),
-		Team:             strings.TrimSpace(c.Team),
-		Peers:            sortedCopy(c.Peers),
-		ShareUserProfile: c.ShareUserProfile,
+		Name:              strings.TrimSpace(c.Name),
+		Description:       c.Description,
+		EntrypointID:      c.EntrypointID,
+		Enabled:           c.Enabled == nil || *c.Enabled,
+		Owner:             strings.TrimSpace(c.Owner),
+		Team:              strings.TrimSpace(c.Team),
+		Peers:             sortedCopy(c.Peers),
+		ShareUserProfile:  c.ShareUserProfile,
+		AllowedToolScopes: sortedCopy(c.AllowedToolScopes),
 	}
 	if w := c.Wake; w != nil {
 		view.Wake = &linkAgentWakeHashView{
@@ -333,15 +335,16 @@ func linkAgentHashViewFromCreate(c wire.CreateLinkAgentRequest) linkAgentHashVie
 
 func linkAgentHashViewFromResponse(r wire.LinkAgentResponse) linkAgentHashView {
 	view := linkAgentHashView{
-		ID:               r.ID,
-		Name:             r.Name,
-		Description:      ptrString(r.Description),
-		EntrypointID:     r.EntrypointID,
-		Enabled:          r.Enabled,
-		Owner:            ptrString(r.Owner),
-		Team:             ptrString(r.Team),
-		Peers:            sortedCopy(r.Peers),
-		ShareUserProfile: r.ShareUserProfile,
+		ID:                r.ID,
+		Name:              r.Name,
+		Description:       ptrString(r.Description),
+		EntrypointID:      r.EntrypointID,
+		Enabled:           r.Enabled,
+		Owner:             ptrString(r.Owner),
+		Team:              ptrString(r.Team),
+		Peers:             sortedCopy(r.Peers),
+		ShareUserProfile:  r.ShareUserProfile,
+		AllowedToolScopes: sortedCopy(r.AllowedToolScopes),
 	}
 	if w := r.Wake; w != nil {
 		view.Wake = &linkAgentWakeHashView{
@@ -468,7 +471,7 @@ func applyLinkAgentDeletes(ctx context.Context, c *Client, plan *linkAgentKindPl
 			outcome.Skipped = append(outcome.Skipped, linkAgentOpResult{Op: op, Verb: "delete"})
 			continue
 		}
-		err := c.callResource(ctx, linkAgentsResource, http.MethodDelete, "/"+url.PathEscape(op.ID), nil, nil)
+		err := c.deleteOnDeployClient(ctx, linkAgentsResource, op.ID)
 		res := linkAgentOpResult{Op: op, Verb: "delete", Err: err}
 		if err != nil {
 			outcome.Failures = append(outcome.Failures, res)

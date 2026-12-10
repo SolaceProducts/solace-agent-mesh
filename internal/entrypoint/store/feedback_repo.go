@@ -27,15 +27,16 @@ func NewFeedbackRepo(db *DB) *FeedbackRepo {
 var ErrFeedbackConflict = errors.New("feedback already submitted with different content")
 
 type FeedbackSubmission struct {
-	TaskID         string
-	UserID         string
-	SessionID      string
-	Rating         string
-	Comment        *string
-	ShareContent   bool
-	SubjectID      string
-	SubjectType    string
-	EntrypointType string
+	TaskID             string
+	UserID             string
+	SessionID          string
+	Rating             string
+	Comment            *string
+	ShareContent       bool
+	IgnoreShareContent bool
+	SubjectID          string
+	SubjectType        string
+	EntrypointType     string
 }
 
 func (s FeedbackSubmission) hasDetails() bool {
@@ -146,7 +147,7 @@ func resubmissionMatches(stored *Feedback, s FeedbackSubmission) bool {
 		return true
 	}
 	return stored.DetailsSubmittedTime != nil &&
-		stored.ShareContent == s.ShareContent &&
+		(s.IgnoreShareContent || stored.ShareContent == s.ShareContent) &&
 		equalComment(stored.Comment, s.Comment)
 }
 
@@ -157,9 +158,17 @@ func equalComment(a, b *string) bool {
 	return *a == *b
 }
 
-func (r *FeedbackRepo) Search(ctx context.Context, userID string, startDate, endDate int64,
-	taskID, sessionID, rating string, limit, offset int) ([]*Feedback, error) {
+type FeedbackFilter struct {
+	UserID    string
+	StartDate int64
+	EndDate   int64
+	TaskID    string
+	SessionID string
+	Rating    string
+}
 
+func feedbackSearchWhere(f FeedbackFilter) (string, []any) {
+	userID, startDate, endDate, taskID, sessionID, rating := f.UserID, f.StartDate, f.EndDate, f.TaskID, f.SessionID, f.Rating
 	where := "WHERE 1=1"
 	var args []any
 
@@ -187,11 +196,24 @@ func (r *FeedbackRepo) Search(ctx context.Context, userID string, startDate, end
 		where += " AND rating = ?"
 		args = append(args, rating)
 	}
+	return where, args
+}
 
+func (r *FeedbackRepo) Search(ctx context.Context, f FeedbackFilter, limit, offset int) ([]*Feedback, error) {
+	where, args := feedbackSearchWhere(f)
 	query := `SELECT ` + feedbackColumns + `
 		FROM feedback ` + where + ` ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`
 
 	return dbutil.QueryRowPtrs[Feedback](ctx, r.db, query, append(args, limit, offset)...)
+}
+
+func (r *FeedbackRepo) CountSearch(ctx context.Context, f FeedbackFilter) (int, error) {
+	where, args := feedbackSearchWhere(f)
+	var total int
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM feedback `+where, args...).Scan(&total); err != nil {
+		return 0, fmt.Errorf("FeedbackRepo.CountSearch: %w", err)
+	}
+	return total, nil
 }
 
 func (r *FeedbackRepo) GetByID(ctx context.Context, id string) (*Feedback, error) {

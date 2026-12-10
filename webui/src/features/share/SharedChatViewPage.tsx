@@ -3,27 +3,37 @@
 // Use of this software is governed by the Business Source License (BUSL-1.1)
 // included in the LICENSE file.
 
-import { type ReactNode, useEffect, useRef } from "react";
-import { AlertCircle, Info, Loader2, MessageSquare, UserLock } from "lucide-react";
+import { useEffect, useRef } from "react";
+import { AlertCircle } from "lucide-react";
 import { useDefaultLayout } from "react-resizable-panels";
 import { useNavigate } from "react-router-dom";
 
 import { useMarkShareViewed } from "@/api/share";
 
+import { useChatContext } from "@/providers/contexts";
 import { SharedChatProvider } from "@/providers/SharedChatProvider";
 
+import { SharedItemUnavailable } from "@/common/share/SharedItemUnavailable";
+
+import { chatSessionPath } from "@/utils/chatRoutes";
+
 import { ChatMessage } from "@/features/chat";
-import { formatDateYMD, useSharedSession } from "@/features/share/hooks";
+import { SessionHeader } from "@/features/chat/sessionHeader";
+import { useSharedSession } from "@/features/share/hooks";
+import { SHARE_UNAVAILABLE_MESSAGE, SHARE_UNAVAILABLE_TITLE } from "@/features/share/shareAccess";
+import { ownedSessionIdOf, SharedChatFooter, SharedChatStamp } from "@/features/share/SharedChatFooter";
+import { SharedChatShareControl } from "@/features/share/SharedChatShareControl";
 import { SharedSidePanel } from "@/features/share/SharedSidePanel";
 
-import { Header, PageLayout } from "@/common";
-import { Button, CHAT_STYLES, ResizableHandle, ResizablePanel, ResizablePanelGroup, Spinner, Tooltip, TooltipContent, TooltipTrigger } from "@/ui";
+import { PageLayout } from "@/common";
+import { Button, CHAT_STYLES, ResizableHandle, ResizablePanel, ResizablePanelGroup, Spinner } from "@/ui";
 
 export function SharedChatViewPage() {
     const shared = useSharedSession();
     const { defaultLayout, onLayoutChanged } = useDefaultLayout({ id: "shared-chat-view-side-panel", panelIds: ["shared-chat-view-messages-panel", "shared-chat-view-side-panel"] });
     const navigate = useNavigate();
     const { mutate: markShareViewed } = useMarkShareViewed();
+    const { addNotification } = useChatContext();
 
     const markedShareIdRef = useRef<string | null>(null);
     const loadedShareId = shared.session ? shared.shareId : null;
@@ -39,6 +49,14 @@ export function SharedChatViewPage() {
                 <Spinner size="large" variant="primary">
                     <p className="mt-4 text-sm text-(--secondary-text-wMain)">Loading shared chat...</p>
                 </Spinner>
+            </PageLayout>
+        );
+    }
+
+    if (shared.isUnavailable) {
+        return (
+            <PageLayout className="items-center justify-center gap-4 p-8">
+                <SharedItemUnavailable title={SHARE_UNAVAILABLE_TITLE} message={SHARE_UNAVAILABLE_MESSAGE} onGoBack={() => shared.navigate("/chat")} goBackLabel="Go to Chat" />
             </PageLayout>
         );
     }
@@ -71,33 +89,7 @@ export function SharedChatViewPage() {
 
     const { session } = shared;
 
-    const headerButtons = [
-        <div key="shared-info" className="flex items-center gap-2 text-sm text-(--secondary-text-wMain)">
-            <Tooltip>
-                <TooltipTrigger asChild>
-                    <span className="inline-flex cursor-pointer">
-                        <UserLock className="h-4 w-4 text-(--secondary-wMain)" />
-                    </span>
-                </TooltipTrigger>
-                <TooltipContent>
-                    Shared by <span className="font-bold">{session.tasks[0]?.userId || "Unknown"}</span> on <span className="font-bold">{formatDateYMD(session.createdAt)}</span>
-                </TooltipContent>
-            </Tooltip>
-            <span className="text-xs text-(--secondary-text-wMain)">Viewer</span>
-            {session.snapshotTime && (
-                <>
-                    <div className="h-4 w-px bg-(--secondary-w40)" />
-                    <span className="text-xs text-(--secondary-text-wMain)">Snapshot from {formatDateYMD(session.snapshotTime)}</span>
-                </>
-            )}
-        </div>,
-        session?.isOwner && session?.sessionId ? (
-            <Button key="go-to-chat" variant="outline" size="sm" onClick={() => shared.navigate(`/chat?sessionId=${session.sessionId}`)}>
-                <MessageSquare className="mr-2 h-4 w-4" />
-                Go to Chat
-            </Button>
-        ) : null,
-    ].filter(Boolean) as ReactNode[];
+    const headerButtons = [<SharedChatStamp key="shared-info" session={session} />, <SharedChatShareControl key="share" chatTitle={session.title} ownedSessionId={ownedSessionIdOf(session)} onNotify={addNotification} />];
 
     return (
         <SharedChatProvider
@@ -105,14 +97,15 @@ export function SharedChatViewPage() {
             ragData={shared.ragData}
             sessionId={shared.sessionIdForProvider}
             shareId={shared.shareId || ""}
+            previewInviteeId={shared.previewInviteeId}
             onOpenSidePanelTab={shared.handleProviderTabOpen}
             onSetTaskIdInSidePanel={shared.setSelectedTaskId}
-            onSwitchSession={sid => navigate("/chat", { state: { switchToSession: sid } })}
+            onSwitchSession={sid => navigate(chatSessionPath(sid))}
             onNewSession={() => navigate("/chat", { state: { newChat: true } })}
         >
             <PageLayout className="relative">
                 <div>
-                    <Header title={session.title} buttons={headerButtons} />
+                    <SessionHeader title={session.title} buttons={headerButtons} />
                 </div>
 
                 <div className="flex min-h-0 flex-1">
@@ -141,16 +134,7 @@ export function SharedChatViewPage() {
                                         </main>
 
                                         <div style={CHAT_STYLES}>
-                                            <div className="mx-auto flex max-w-3xl items-center gap-3 rounded-lg border border-(--secondary-w20) bg-(--background-w20) px-4 py-3 shadow-sm">
-                                                <Info className="h-5 w-5 flex-shrink-0 text-(--secondary-text-wMain)" />
-                                                <span className="text-sm text-(--secondary-text-wMain)">This chat is read-only. To build off of it, continue a new conversation.</span>
-                                                {!(session?.isOwner && session?.sessionId) && (
-                                                    <Button variant="outline" size="sm" onClick={shared.handleForkChat} disabled={shared.isForking} className="ml-auto flex-shrink-0">
-                                                        {shared.isForking ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <MessageSquare className="mr-2 h-4 w-4" />}
-                                                        Continue in New Chat
-                                                    </Button>
-                                                )}
-                                            </div>
+                                            <SharedChatFooter shared={shared} onNotify={addNotification} />
                                         </div>
                                     </div>
                                 </div>

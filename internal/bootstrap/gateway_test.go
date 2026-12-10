@@ -277,3 +277,17 @@ func TestBuildGatewayRuntimeOptions_VolumeServiceEnabledToggle(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildGatewayRuntimeOptions_VolumeServiceFallsBackToTheRootBlockLikeTheAWE(t *testing.T) {
+	t.Parallel()
+	rootCfg := map[string]any{"volume_service": map[string]any{"type": "memory"}}
+	apps := []samapp.AppEntry{{Name: "gw", AppConfig: map[string]any{}}}
+
+	opts, err := BuildGatewayRuntimeOptions(context.Background(), rootCfg, apps, slog.Default())
+	if err != nil {
+		t.Fatalf("BuildGatewayRuntimeOptions: %v", err)
+	}
+	if rt := runtime.NewRuntime(broker.NewDevBroker(), nil, opts...); rt.Services().Volumes() == nil {
+		t.Error("Volumes() is nil; the gateway ignored the root volume_service block the AWE uses")
+	}
+}

@@ -39,6 +39,11 @@ connected: url (required), tokenUrl, clientId, clientSecret, scope, headers, tim
 (1 to 86400, default 900) and onStart (default true). tokenUrl, clientId and clientSecret go
 together. Write clientSecret as a ${VAR} placeholder. Leave wake out for an agent that stays
 connected.`},
+			"AllowedToolScopes": {Doc: `AllowedToolScopes limit the scopes the agent's tools may name as required. Up to 64 scopes, each "*"
+or three segments, <category>:<resource>:<verb>, where a segment may be "*", such as tool:claims_*:invoke. The
+agent names the scopes its tools require when it describes itself, and Agent Mesh tells it with each task
+which of them the user holds. A description that names a scope outside this list is refused, and the agent
+takes no tasks until it sends one that is accepted. Leave it out to let the agent's tools name any scope.`},
 		},
 	}
 }

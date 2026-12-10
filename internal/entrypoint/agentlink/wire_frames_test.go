@@ -61,6 +61,7 @@ func requireNonEmptyString(t *testing.T, what string, m map[string]any, key stri
 }
 
 func TestTheWelcomeFrameIsPinnedByItsLiteralJSON(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	c, _, err := r.dial(agentName, token)
 	if err != nil {
@@ -86,6 +87,7 @@ func TestTheWelcomeFrameIsPinnedByItsLiteralJSON(t *testing.T) {
 }
 
 func TestTheWelcomeOfAStoppedAgentSaysItIsNotEnabled(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	r.stop()
 	c, _, err := r.dial(agentName, token)
@@ -97,6 +99,7 @@ func TestTheWelcomeOfAStoppedAgentSaysItIsNotEnabled(t *testing.T) {
 }
 
 func TestTheTaskFrameIsPinnedByItsLiteralJSON(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.submit("T1", "tok:alice:T1", nil)
 	m := wireObject(t, c.next(typeTask).Raw)
@@ -115,6 +118,7 @@ func TestTheTaskFrameIsPinnedByItsLiteralJSON(t *testing.T) {
 }
 
 func TestTheCancelFrameIsPinnedByItsLiteralJSON(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	r.cancel("T1")
@@ -125,6 +129,7 @@ func TestTheCancelFrameIsPinnedByItsLiteralJSON(t *testing.T) {
 }
 
 func TestThePromptAnswerFramesAreEachPinnedByTheirLiteralJSON(t *testing.T) {
+	t.Parallel()
 	t.Run("an approval", func(t *testing.T) {
 		r, c := connectedRig(t, nil)
 		r.taskOn(c, "T1", nil)
@@ -160,6 +165,7 @@ func openPrompts(r *rig) int {
 }
 
 func TestThePeerResultFramesArePinnedByTheirLiteralJSON(t *testing.T) {
+	t.Parallel()
 	t.Run("a completed call", func(t *testing.T) {
 		r, c := connectedRig(t, nil)
 		r.taskOn(c, "T1", nil)
@@ -203,6 +209,7 @@ func TestThePeerResultFramesArePinnedByTheirLiteralJSON(t *testing.T) {
 }
 
 func TestThePeersFrameIsPinnedByItsLiteralJSON(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	r.offTheMesh()
 	c, _, err := r.dial(agentName, token)
@@ -237,6 +244,7 @@ func TestThePeersFrameIsPinnedByItsLiteralJSON(t *testing.T) {
 }
 
 func TestTheControlFramesArePinnedByTheirLiteralJSON(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 
 	r.stop()
@@ -251,6 +259,7 @@ func TestTheControlFramesArePinnedByTheirLiteralJSON(t *testing.T) {
 }
 
 func TestTheErrorFramesArePinnedByTheirLiteralJSON(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 
 	c.send(map[string]any{"type": "no-such-type"})
@@ -330,6 +339,7 @@ func endedWith(t *testing.T, ended <-chan error) *websocket.CloseError {
 }
 
 func TestAConnectionThatCannotKeepUpIsClosedWithCode1013(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	c, ended := observedOutboxConn(t, r)
 
@@ -342,6 +352,7 @@ func TestAConnectionThatCannotKeepUpIsClosedWithCode1013(t *testing.T) {
 }
 
 func TestAConnectionThatSendsNothingIsClosedWithCode4408(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	c := r.connect()
 	var server *conn
@@ -351,6 +362,8 @@ func TestAConnectionThatSendsNothingIsClosedWithCode4408(t *testing.T) {
 		}
 	})
 
+	c.send(map[string]any{"type": "no-such-type"})
+	c.refused(errCodeUnknownType, "")
 	if err := server.ws.SetReadDeadline(time.Now().Add(-time.Second)); err != nil {
 		t.Fatal(err)
 	}

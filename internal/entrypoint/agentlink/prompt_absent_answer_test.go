@@ -13,6 +13,7 @@ import (
 )
 
 func TestAnAnswerMissingFromTheSubmittedFormReachesTheAgentAsTheEmptyString(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	status := r.listen(statusTopic("T1"))

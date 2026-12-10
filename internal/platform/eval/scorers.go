@@ -534,7 +534,7 @@ func (r *runJudgeClient) ownedClient(ctx context.Context, configID string, raw m
 		r.cacheBuildFailure(configID, err)
 		return nil, "", err
 	}
-	instrumented := observability.NewInstrumentedLLMClient(client, cfg.Model)
+	instrumented := observability.NewInstrumentedLLMClient(client, cfg.Model).WithProvider(cfg.Provider)
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -620,9 +620,13 @@ func ScoreResult(ctx context.Context, logger *slog.Logger, in ScoreInputs, llmCl
 		}
 		return heuristicScore(logger, in.Evaluator, in.Response, in.Expected)
 	case evaluatorTypeDecision:
-		return decisionScore(ctx, logger, in, llmClient)
+		return scoreInSpan(ctx, in, func(ctx context.Context) ScoreOutput {
+			return decisionScore(ctx, logger, in, llmClient)
+		})
 	}
-	return llmJudgeScore(ctx, logger, in, llmClient)
+	return scoreInSpan(ctx, in, func(ctx context.Context) ScoreOutput {
+		return llmJudgeScore(ctx, logger, in, llmClient)
+	})
 }
 
 func hasAgentReply(response string, produced []ArtifactBlock) bool {

@@ -129,6 +129,7 @@ func TestATaskWhoseConnectionIsGoneIsBoundToTheConnectionThatNextSendsForIt(t *t
 }
 
 func TestATaskDeliveredAgainToAnotherConnectionRefusesTheEarlierConnectionsLateFrames(t *testing.T) {
+	t.Parallel()
 	r := requeueingDevBrokerRig(t, nil)
 	earlier := r.connect()
 	r.consume(earlier)
@@ -156,6 +157,7 @@ func TestATaskDeliveredAgainToAnotherConnectionRefusesTheEarlierConnectionsLateF
 }
 
 func TestBindingATaskToItsRunsNewConnectionLeavesWhatAStandDownMakesOfItsRequest(t *testing.T) {
+	t.Parallel()
 	for name, settled := range map[string]struct {
 		acknowledged bool
 		failedWith   string
@@ -187,6 +189,7 @@ func TestBindingATaskToItsRunsNewConnectionLeavesWhatAStandDownMakesOfItsRequest
 }
 
 func TestATaskWhoseConnectionIsClosedAndNotYetRemovedIsTakenFromAnother(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	answers := r.listen(responseTopic("T1"))
 	r.taskOn(c, "T1", nil)

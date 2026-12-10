@@ -223,7 +223,12 @@ func TestTimerNode_AWakeOnTheWorkflowQueueReachesTheWakeHandler(t *testing.T) {
 	}
 }
 
-func TestTimerNode_AWakeRedeliveredAfterItsAWEDiedDispatchesTheNodeAfterTheTimerAgain(t *testing.T) {
+func TestTimerNode_AWakeRedeliveredAfterItsAWEDiedWaitsForTheNodeAfterTheTimer(t *testing.T) {
+	t.Run("the node answers after the restore", func(t *testing.T) { testWakeRedeliveredAfterItsAWEDied(t, false) })
+	t.Run("the node answered while no AWE tracked it", func(t *testing.T) { testWakeRedeliveredAfterItsAWEDied(t, true) })
+}
+
+func testWakeRedeliveredAfterItsAWEDied(t *testing.T, replyRecorded bool) {
 	downstream := &NodeConfig{ID: "after", Type: "agent", AgentName: "afterAgent", DependsOn: []string{"cool"}}
 	a, _ := newDurableWaitWorkflow(t, map[string]any{"done": "yes"}, timerNode(), downstream)
 	a.checkpointRepo = wfstore.NewRunRepo(a.pausedDB)
@@ -235,21 +240,39 @@ func TestTimerNode_AWakeRedeliveredAfterItsAWEDiedDispatchesTheNodeAfterTheTimer
 	b.durableWaits = true
 	afterB := subscribed(t, brkB, a2a.AgentRequestTopic(b.cfg.Namespace, "afterAgent"))
 	deliverWakeMessage(t, b, executionID, "m1", false)
-	if receiveOn(t, brkB, afterB) == nil {
+	afterRequest := receiveOn(t, brkB, afterB)
+	if afterRequest == nil {
 		t.Fatal("the AWE that took the wake did not dispatch the node after the timer")
 	}
+	runningAfter := requestIDOf(t, afterRequest)
 
 	c, _, brkC := newPeer(t, a)
 	c.checkpointRepo = a.checkpointRepo
 	c.durableWaits = true
 	afterC := subscribed(t, brkC, a2a.AgentRequestTopic(c.cfg.Namespace, "afterAgent"))
+	replies := subscribed(t, brkC, requestAckReplyTo)
+	if replyRecorded {
+		if err := a.checkpointRepo.RecordStepReply(t.Context(), a.cfg.Name, runningAfter, stepReplyPayload(t, runningAfter, "after-output")); err != nil {
+			t.Fatalf("record the reply of the node after the timer: %v", err)
+		}
+	}
 	acks := deliverWakeMessage(t, c, executionID, "m1", true)
 
-	if receiveOn(t, brkC, afterC) == nil {
-		t.Error("the node dispatched after the timer was not dispatched again when the wake was redelivered after its AWE died")
+	if !replyRecorded {
+		restored := c.residentByID(executionID)
+		if acks.acks() != 0 || restored == nil {
+			t.Fatalf("redelivered wake acks=%d, run resident=%v; want the wake holding the run here", acks.acks(), restored != nil)
+		}
+		if routed, node := c.findExecutionForSubTask(runningAfter); routed != restored || node != "after" {
+			t.Fatalf("reply of the node after the timer routes to %p node %q, want the restored run's node after", routed, node)
+		}
+		deliverSubTaskResult(t, c, runningAfter, a2a.TaskStateCompleted)
 	}
-	if acks.acks() != 0 || c.residentByID(executionID) == nil {
-		t.Errorf("redelivered wake acks=%d, run resident=%v; want the wake holding the run here", acks.acks(), c.residentByID(executionID) != nil)
+	if got := durableFinalTask(t, brkC, replies).State; got != a2a.TaskStateCompleted {
+		t.Errorf("final state after the running node answered = %s, want completed", got)
+	}
+	if again := pendingOn(t, brkC, afterC); again != nil {
+		t.Errorf("the restored run dispatched the node after the timer again: %s", again.Payload)
 	}
 }
 
@@ -875,10 +898,14 @@ func deliverWakeThroughTheQueue(w *WorkflowInstance, executionID string, acks *a
 		a2a.WorkflowWakeTopic(w.cfg.Namespace, w.cfg.Name, executionID), []byte("m1"), func() { acks.n.Add(1) }, func() {}))
 }
 
-func TestDurableWait_AWakeForARunOfATimerDefinitionFailsItOnAnInstanceWhoseDefinitionDroppedTheTimer(t *testing.T) {
+func TestDurableWait_AWakeForARunStoredWithoutADefinitionHashFailsItOnAnInstanceWhoseDefinitionDroppedTheTimer(t *testing.T) {
 	dbURL := sharedStoreURL(t)
 	executionID := parkedDueTimerRun(t, dbURL, "task-timer-dropped-definition")
 	b := startCheckpointAWEWith(t, agentOnlyDefinition(), dbURL, durableWaitServices(features.KeyWorkflowDurableWaits, hilPauseResumeFlag))
+	if _, err := b.w.pausedDB.ExecContext(t.Context(),
+		`UPDATE workflow_checkpoint SET definition_hash = '' WHERE execution_id = ?`, executionID); err != nil {
+		t.Fatalf("clear the stored definition hash: %v", err)
+	}
 
 	var acks ackCounter
 	deliverWakeThroughTheQueue(b.w, executionID, &acks)
@@ -886,7 +913,11 @@ func TestDurableWait_AWakeForARunOfATimerDefinitionFailsItOnAnInstanceWhoseDefin
 	waitFor(t, "the run to end", func() bool { return runRowOf(t, b.w, executionID).Status == wfstore.RunEnded })
 	final := finalTaskOn(t, b.brk.snapshot(), checkpointReplyTo)
 	if final == nil || final.Status.State != a2a.TaskStateFailed {
-		t.Errorf("final response = %+v, want a failed task", final)
+		t.Fatalf("final response = %+v, want a failed task", final)
+	}
+	const wantText = "which the run was waiting on, is no longer a timer or wait node"
+	if payload, _ := json.Marshal(final); !strings.Contains(string(payload), wantText) {
+		t.Errorf("final response = %s, want it to say %q", payload, wantText)
 	}
 }
 

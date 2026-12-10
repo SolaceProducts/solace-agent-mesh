@@ -7,10 +7,7 @@ package str
 
 import (
 	"context"
-	"errors"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -109,144 +106,6 @@ func TestSignalReconcile_CoalescesDuringRun(t *testing.T) {
 
 	if n := runCount.Load(); n != 2 {
 		t.Errorf("runCount = %d; want exactly 2 (boot + 1 coalesced push)", n)
-	}
-}
-
-func TestPruneLocalPackages_ManagedDirAbsentIsRemoved(t *testing.T) {
-	toolsDir := t.TempDir()
-
-	pkgDir := filepath.Join(toolsDir, "stale_pkg")
-	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(pkgDir, "package.zip.extracted"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	w := &Worker{
-		packageProcessor: NewPackageProcessor(toolsDir, discardLogger()),
-		packageStore:     &recordingMirror{},
-		logger:           discardLogger(),
-	}
-
-	w.pruneLocalPackages(t.Context(), reconcileReasonPeriodic)
-
-	if _, err := os.Stat(pkgDir); !os.IsNotExist(err) {
-		t.Errorf("stale_pkg was not removed by pruneLocalPackages; stat err = %v", err)
-	}
-}
-
-func TestPruneLocalPackages_UnmanagedDirIsPreserved(t *testing.T) {
-	toolsDir := t.TempDir()
-
-	unmanaged := filepath.Join(toolsDir, "builtin_stuff")
-	if err := os.MkdirAll(unmanaged, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	w := &Worker{
-		packageProcessor: NewPackageProcessor(toolsDir, discardLogger()),
-		packageStore:     &recordingMirror{},
-		logger:           discardLogger(),
-	}
-
-	w.pruneLocalPackages(t.Context(), reconcileReasonPeriodic)
-
-	if _, err := os.Stat(unmanaged); err != nil {
-		t.Errorf("unmanaged dir was removed unexpectedly; stat err = %v", err)
-	}
-}
-
-func TestPruneLocalPackages_NameInRemoteNamesPreserved(t *testing.T) {
-	toolsDir := t.TempDir()
-
-	pkgDir := filepath.Join(toolsDir, "live_pkg")
-	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(pkgDir, "package.zip.extracted"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	w := &Worker{
-		packageProcessor: NewPackageProcessor(toolsDir, discardLogger()),
-		packageStore:     &remoteNamesMirror{names: []string{"live_pkg"}},
-		logger:           discardLogger(),
-	}
-
-	w.pruneLocalPackages(t.Context(), reconcileReasonPeriodic)
-
-	if _, err := os.Stat(pkgDir); err != nil {
-		t.Errorf("live_pkg was removed despite being in RemoteNames; stat err = %v", err)
-	}
-}
-
-func TestPruneLocalSkills_ExtractedSkillAbsentIsRemoved(t *testing.T) {
-	skillsDir := t.TempDir()
-
-	skillDir := filepath.Join(skillsDir, "stale_skill")
-	if err := os.MkdirAll(skillDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# stub"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	w := &Worker{
-		cfg:        WorkerConfig{SkillsDir: skillsDir},
-		skillStore: &recordingMirror{},
-		logger:     discardLogger(),
-	}
-
-	w.pruneLocalSkills(t.Context(), reconcileReasonPeriodic)
-
-	if _, err := os.Stat(skillDir); !os.IsNotExist(err) {
-		t.Errorf("stale_skill was not removed by pruneLocalSkills; stat err = %v", err)
-	}
-}
-
-func TestPruneLocalSkills_NonExtractedDirPreserved(t *testing.T) {
-	skillsDir := t.TempDir()
-
-	plainDir := filepath.Join(skillsDir, "not_a_skill")
-	if err := os.MkdirAll(plainDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	w := &Worker{
-		cfg:        WorkerConfig{SkillsDir: skillsDir},
-		skillStore: &recordingMirror{},
-		logger:     discardLogger(),
-	}
-
-	w.pruneLocalSkills(t.Context(), reconcileReasonPeriodic)
-
-	if _, err := os.Stat(plainDir); err != nil {
-		t.Errorf("non-skill dir was removed unexpectedly; stat err = %v", err)
-	}
-}
-
-func TestPruneLocalSkills_NameInRemoteNamesPreserved(t *testing.T) {
-	skillsDir := t.TempDir()
-
-	skillDir := filepath.Join(skillsDir, "live_skill")
-	if err := os.MkdirAll(skillDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# live"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	w := &Worker{
-		cfg:        WorkerConfig{SkillsDir: skillsDir},
-		skillStore: &remoteNamesMirror{names: []string{"live_skill"}},
-		logger:     discardLogger(),
-	}
-
-	w.pruneLocalSkills(t.Context(), reconcileReasonPeriodic)
-
-	if _, err := os.Stat(skillDir); err != nil {
-		t.Errorf("live_skill was removed despite being in RemoteNames; stat err = %v", err)
 	}
 }
 
@@ -384,15 +243,6 @@ func (w *Worker) emitReconcileOutcome(reason reconcileReason, changed bool) {
 	}
 }
 
-type remoteNamesMirror struct {
-	recordingMirror
-	names []string
-}
-
-func (m *remoteNamesMirror) RemoteNames(_ context.Context) ([]string, error) {
-	return m.names, nil
-}
-
 type countingMetrics struct {
 	onCounter func(name string, value int64, labels ...string)
 	runtime.NoopMetrics
@@ -402,71 +252,6 @@ func (c *countingMetrics) Counter(name string, value int64, labels ...string) {
 	if c.onCounter != nil {
 		c.onCounter(name, value, labels...)
 	}
-}
-
-type errorMirror struct {
-	recordingMirror
-}
-
-func (m *errorMirror) RemoteNames(_ context.Context) ([]string, error) {
-	return nil, errors.New("remote names unavailable")
-}
-
-func TestPruneLocalPackages_RemoteNamesErrorSkipsPrune(t *testing.T) {
-	toolsDir := t.TempDir()
-
-	pkgDir := filepath.Join(toolsDir, "would_be_pruned")
-	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(pkgDir, "package.zip.extracted"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	w := &Worker{
-		packageProcessor: NewPackageProcessor(toolsDir, discardLogger()),
-		packageStore:     &errorMirror{},
-		logger:           discardLogger(),
-	}
-
-	w.pruneLocalPackages(t.Context(), reconcileReasonPeriodic)
-
-	if _, err := os.Stat(pkgDir); err != nil {
-		t.Errorf("dir should survive RemoteNames error; stat err = %v", err)
-	}
-}
-
-func TestPruneLocalSkills_RemoteNamesErrorSkipsPrune(t *testing.T) {
-	skillsDir := t.TempDir()
-
-	skillDir := filepath.Join(skillsDir, "would_be_pruned")
-	if err := os.MkdirAll(skillDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# stub"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	w := &Worker{
-		cfg:        WorkerConfig{SkillsDir: skillsDir},
-		skillStore: &errorMirror{},
-		logger:     discardLogger(),
-	}
-
-	w.pruneLocalSkills(t.Context(), reconcileReasonPeriodic)
-
-	if _, err := os.Stat(skillDir); err != nil {
-		t.Errorf("skill dir should survive RemoteNames error; stat err = %v", err)
-	}
-}
-
-func TestPruneLocalSkills_EmptySkillsDirIsNoOp(t *testing.T) {
-	w := &Worker{
-		cfg:        WorkerConfig{SkillsDir: ""},
-		skillStore: &recordingMirror{},
-		logger:     discardLogger(),
-	}
-	w.pruneLocalSkills(t.Context(), reconcileReasonPeriodic)
 }
 
 func TestPeriodicReconcileLoop_FiresSignal(t *testing.T) {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a/remotetool"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/dbutil"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/objectstore"
 	platpkg "github.com/SolaceProducts/solace-agent-mesh/internal/platform"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
@@ -78,6 +79,11 @@ func (e *discoveryEnv) seedPendingPackage(ctx context.Context, t *testing.T, nam
 	if zipErr := e.toolPackageRepo.UpdateZipInfo(ctx, resp.ID, "python", "s3://fake/key", "pkg.zip", 100, "tester"); zipErr != nil {
 		t.Fatalf("update zip info: %v", zipErr)
 	}
+	if hashErr := e.toolPackageRepo.DB().WithTx(ctx, func(tx *dbutil.Tx) error {
+		return e.toolPackageRepo.SetContentHashInTx(ctx, tx, resp.ID, testUploadHash)
+	}); hashErr != nil {
+		t.Fatalf("set content hash: %v", hashErr)
+	}
 	pkg, err := e.toolPackageRepo.GetByID(ctx, resp.ID)
 	if err != nil || pkg == nil {
 		t.Fatalf("get package after zip update: %v", err)
@@ -95,7 +101,7 @@ func TestDiscoveryFlow_PendingToReady(t *testing.T) {
 
 	resp := env.seedPendingPackage(ctx, t, "mypkg")
 
-	publishToolInit(t, env.brk, env.namespace, remotetool.InitParams{
+	publishCurrentToolInit(t, env.brk, env.namespace, remotetool.InitParams{
 		ToolName:    "mypkg__mytool",
 		Description: "does things",
 		Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
@@ -136,7 +142,7 @@ func TestDiscoveryFlow_AuthDeclarationPersisted(t *testing.T) {
 
 	resp := env.seedPendingPackage(ctx, t, "authedpkg")
 
-	publishToolInit(t, env.brk, env.namespace, remotetool.InitParams{
+	publishCurrentToolInit(t, env.brk, env.namespace, remotetool.InitParams{
 		ToolName:    "authedpkg__calendar",
 		Description: "looks up calendar events",
 		Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
@@ -180,51 +186,31 @@ func TestDiscoveryFlow_AuthDeclarationPersisted(t *testing.T) {
 	}
 }
 
-func TestDiscoveryFlow_RemovedDeletesToolFile(t *testing.T) {
+func TestDiscoveryFlow_RemovedReportKeepsTheToolFile(t *testing.T) {
 	t.Parallel()
 	env := setupDiscoveryEnv(t)
 	ctx := t.Context()
 
 	resp := env.seedPendingPackage(ctx, t, "rmpkg")
 
-	publishToolInit(t, env.brk, env.namespace, remotetool.InitParams{
+	publishCurrentToolInit(t, env.brk, env.namespace, remotetool.InitParams{
 		ToolName:    "rmpkg__rmtool",
-		Description: "will be removed",
+		Description: "stays listed",
 	})
 	waitForDB(t, 2*time.Second, func() bool {
 		pkg, _ := env.toolPackageRepo.GetByID(ctx, resp.ID)
 		return pkg != nil && pkg.DiscoveryStatus == "ready"
 	})
 
-	files, err := env.toolPackageRepo.GetFilesForPackage(ctx, resp.ID)
-	if err != nil {
-		t.Fatalf("get files: %v", err)
-	}
-	if len(files) != 1 {
-		t.Fatalf("expected 1 file row after init, got %d", len(files))
-	}
-
 	publishToolRemoved(t, env.brk, env.namespace, "rmpkg__rmtool")
-
 	waitForDB(t, 2*time.Second, func() bool {
-		remaining, _ := env.toolPackageRepo.GetFilesForPackage(ctx, resp.ID)
-		return len(remaining) == 0
+		tool, _ := env.toolSvc.toolRepo.GetByName(ctx, "rmpkg__rmtool")
+		return tool != nil && tool.Status == "unavailable"
 	})
 
-	files, err = env.toolPackageRepo.GetFilesForPackage(ctx, resp.ID)
-	if err != nil {
-		t.Fatalf("get files after removal: %v", err)
-	}
-	if len(files) != 0 {
-		t.Errorf("expected 0 file rows after removal, got %d", len(files))
-	}
-
-	pkg, err := env.toolPackageRepo.GetByID(ctx, resp.ID)
-	if err != nil {
-		t.Fatalf("get package after removal: %v", err)
-	}
-	if pkg.DiscoveryStatus != "removed" {
-		t.Errorf("discovery_status = %q, want %q", pkg.DiscoveryStatus, "removed")
+	files, err := env.toolPackageRepo.GetFilesForPackage(ctx, resp.ID)
+	if err != nil || len(files) != 1 {
+		t.Errorf("file rows after a removal report = %d, %v, want the 1 file the current version lists", len(files), err)
 	}
 }
 
@@ -233,7 +219,7 @@ func TestDiscoveryFlow_UnknownPackageIsIgnored(t *testing.T) {
 	env := setupDiscoveryEnv(t)
 	ctx := t.Context()
 
-	publishToolInit(t, env.brk, env.namespace, remotetool.InitParams{
+	publishCurrentToolInit(t, env.brk, env.namespace, remotetool.InitParams{
 		ToolName:    "unknownpkg__sometool",
 		Description: "no package for this",
 	})
@@ -298,7 +284,7 @@ func TestDiscoveryFlow_CapabilitiesPropagated(t *testing.T) {
 
 	resp := env.seedPendingPackage(ctx, t, "capspkg")
 
-	publishToolInit(t, env.brk, env.namespace, remotetool.InitParams{
+	publishCurrentToolInit(t, env.brk, env.namespace, remotetool.InitParams{
 		ToolName:    "capspkg__mytool",
 		Description: "carries capabilities",
 		Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
@@ -339,7 +325,7 @@ func TestDiscoveryFlow_CapabilitiesClearedViaEmptyMap(t *testing.T) {
 
 	resp := env.seedPendingPackage(ctx, t, "capsclear")
 
-	publishToolInit(t, env.brk, env.namespace, remotetool.InitParams{
+	publishCurrentToolInit(t, env.brk, env.namespace, remotetool.InitParams{
 		ToolName:     "capsclear__mytool",
 		Description:  "seed with capabilities",
 		Parameters:   map[string]any{"type": "object", "properties": map[string]any{}},
@@ -350,7 +336,7 @@ func TestDiscoveryFlow_CapabilitiesClearedViaEmptyMap(t *testing.T) {
 		return pkg != nil && pkg.Capabilities != "" && pkg.Capabilities != "{}"
 	})
 
-	publishToolInit(t, env.brk, env.namespace, remotetool.InitParams{
+	publishCurrentToolInit(t, env.brk, env.namespace, remotetool.InitParams{
 		ToolName:     "capsclear__mytool",
 		Description:  "clear with explicit empty map",
 		Parameters:   map[string]any{"type": "object", "properties": map[string]any{}},

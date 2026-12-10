@@ -9,9 +9,11 @@ import { useNavigate } from "react-router-dom";
 import { type NotificationItem, useMarkNotificationRead } from "@/api/notifications";
 import { useMarkShareViewed } from "@/api/share";
 
+import { useChatRoute } from "@/providers/chat/useChatPaths";
+import { useOpenChat } from "@/providers/chat/useChatSessionNavigation";
 import { useChatContext } from "@/providers/contexts";
 
-import { useChatRoute } from "@/hooks/useChatRoute";
+import { sharedChatPath } from "@/utils/chatRoutes";
 
 import { goToArtifactSession } from "@/features/chat/goToArtifactSession";
 
@@ -36,7 +38,8 @@ export function navigableAction(n: NotificationItem): NotificationAction | undef
 export function useOpenNotificationAction(): (n: NotificationItem, action: NotificationAction) => void {
     const navigate = useNavigate();
     const chatRoute = useChatRoute();
-    const { agentSessionRoutes, handleSwitchSession } = useChatContext();
+    const { agentSessionRoutes } = useChatContext();
+    const openChat = useOpenChat();
     const { mutate: markShareViewed } = useMarkShareViewed();
     const { mutate: markRead } = useMarkNotificationRead();
 
@@ -49,21 +52,17 @@ export function useOpenNotificationAction(): (n: NotificationItem, action: Notif
                 markShareViewed(action.shareId);
             }
             if (action.sessionId) {
-                void goToArtifactSession({ sessionId: action.sessionId, agentId: action.agentId }, agentSessionRoutes, {
-                    switchSession: handleSwitchSession,
-                    navigate,
-                    chatRoute,
-                });
+                void goToArtifactSession({ sessionId: action.sessionId, agentId: action.agentId }, agentSessionRoutes, { openChat, chatRoute });
                 return;
             }
             if (action.shareId) {
-                navigate(`/shared-chat/${action.shareId}`);
+                navigate(sharedChatPath(action.shareId));
                 return;
             }
             if (action.path) {
                 navigate(action.path);
             }
         },
-        [agentSessionRoutes, handleSwitchSession, navigate, chatRoute, markShareViewed, markRead]
+        [agentSessionRoutes, openChat, navigate, chatRoute, markShareViewed, markRead]
     );
 }

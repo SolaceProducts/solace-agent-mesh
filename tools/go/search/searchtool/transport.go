@@ -10,6 +10,8 @@ import (
 	"net"
 	"net/http"
 	"time"
+
+	"github.com/SolaceProducts/solace-agent-mesh/internal/observability/tracing"
 )
 
 const (
@@ -31,6 +33,10 @@ func outboundHTTPTransport(insecureSkipVerify bool) *http.Transport {
 		InsecureSkipVerify: insecureSkipVerify, //nolint:gosec // explicit opt-in via YAML insecure_skip_verify
 	}
 	return tr
+}
+
+func tracedTransport(insecureSkipVerify bool) http.RoundTripper {
+	return tracing.Transport(outboundHTTPTransport(insecureSkipVerify), tracing.TransportOptions{})
 }
 
 func baseTransport() *http.Transport {

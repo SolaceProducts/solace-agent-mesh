@@ -21,6 +21,7 @@ import (
 	entplatform "github.com/SolaceProducts/solace-agent-mesh/internal/platform/admin"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/apiv2"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/builderapply"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/runas"
 	platstore "github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/runtime"
 )
@@ -175,7 +176,7 @@ func (h *TestHarness) seedPlatformData(ctx context.Context, setup *SetupPlatform
 			Name:        g.Name,
 			Description: g.Description,
 			Type:        g.Type,
-		}, "test-setup")
+		}, runas.PlatformCaller("test-setup"))
 		if err != nil {
 			return fmt.Errorf("create gateway %q: %w", g.Name, err)
 		}

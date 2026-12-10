@@ -29,7 +29,7 @@ import type { EvalEvaluator, EvalExperiment, EvalRun, ExperimentModelConfig } fr
 import { type AgentOption, findAgentOption, useAgentOptions } from "@/features/entrypoints/hooks";
 
 import { ConfirmationDialog, EmptyState, Header, MessageBanner, PageLayout } from "@/common";
-import { useIsWorkflowEvalsEnabled } from "@/hooks";
+import { useIsWorkflowEvalsEnabled, useUsageDashboardEnabled } from "@/hooks";
 
 import {
     AgentAutocomplete,
@@ -47,9 +47,12 @@ import {
     ExampleProblemsAlert,
     exampleProblemsForError,
     type ExampleRefusal,
+    ExperimentRunAsField,
     isAgentNotDeployed,
     LatestReportSection,
     ModelSelect,
+    reportCost,
+    ReportCostCell,
     ResizableSidePanel,
     RunExperimentDialog,
     runGroupAggregateStatusBadge,
@@ -57,8 +60,8 @@ import {
     TargetTypeIcon,
     WorkflowEarlyAccessBadge,
 } from "./components";
-import { EVAL_ROUTES } from "./constants";
-import { useAgentActiveModel, useEvalRuns, useResizableSidePanel, useWorkflowOptions } from "./hooks";
+import { EVAL_DEFAULT_RUN_AS, EVAL_ROUTES } from "./constants";
+import { EVAL_RUN_AS_NOT_SET_LABEL, type ExperimentRunAs, useAgentActiveModel, useEvalRuns, useExperimentRunAs, useResizableSidePanel, useWorkflowOptions } from "./hooks";
 import {
     addEvaluatorRespectingCap,
     DEFAULT_MAX_WORKERS,
@@ -142,9 +145,10 @@ interface ConfigurationSidebarProps {
     readonly onDeleteRequest: () => void;
     readonly navigate: ReturnType<typeof useNavigate>;
     readonly toolsPanel?: React.ReactNode;
+    readonly runAsDisplay?: string;
 }
 
-function ConfigurationSidebar({ experiment, agentDisplayName, availableEvaluators, modelDetailEnabled, canEdit, canDelete, onEdit, onDeleteRequest, navigate, toolsPanel }: ConfigurationSidebarProps) {
+function ConfigurationSidebar({ experiment, agentDisplayName, availableEvaluators, modelDetailEnabled, canEdit, canDelete, onEdit, onDeleteRequest, navigate, toolsPanel, runAsDisplay }: ConfigurationSidebarProps) {
     const { data: modelConfigs = [] } = useModelConfigs(modelDetailEnabled);
 
     const resolveModelConfigId = (m: ExperimentModelConfig) => m.modelConfigId || modelConfigs.find(c => c.alias === m.alias)?.id;
@@ -268,6 +272,14 @@ function ConfigurationSidebar({ experiment, agentDisplayName, availableEvaluator
                     <PageLabel>Evaluators</PageLabel>
                     {renderEvaluators()}
                 </div>
+                {runAsDisplay && (
+                    <div className="flex flex-col gap-1">
+                        <PageLabel>Run As Service Account</PageLabel>
+                        <span className="text-sm" data-testid="experimentRunAsDisplay">
+                            {runAsDisplay}
+                        </span>
+                    </div>
+                )}
                 <div className="flex flex-col gap-1">
                     <PageLabel>Runs per Example</PageLabel>
                     <span className="text-sm">{experiment.runsPerExample ?? 1}</span>
@@ -330,6 +342,7 @@ interface RunsTableProps {
 }
 
 function RunsTable({ groups, loading, canDeleteReport, onGroupClick, onDeleteGroup }: RunsTableProps) {
+    const showCost = useUsageDashboardEnabled();
     const [page, setPage] = useState(1);
 
     const totalPages = Math.max(1, Math.ceil(groups.length / REPORT_HISTORY_PAGE_SIZE));
@@ -352,6 +365,7 @@ function RunsTable({ groups, loading, canDeleteReport, onGroupClick, onDeleteGro
                         <TableHead className="w-44 font-semibold">Status</TableHead>
                         <TableHead className="w-32 font-semibold">Duration</TableHead>
                         <TableHead className="w-52 font-semibold">Completed On</TableHead>
+                        {showCost && <TableHead className="w-36 font-semibold">Cost</TableHead>}
                         <TableHead className="w-12" />
                     </TableRow>
                 </TableHeader>
@@ -378,6 +392,11 @@ function RunsTable({ groups, loading, canDeleteReport, onGroupClick, onDeleteGro
                                 <TableCell>{runGroupAggregateStatusBadge(group.status, group.runs, { current: group.progressCurrent, total: group.progressTotal })}</TableCell>
                                 <TableCell className="text-sm text-(--primary-text-wMain)">{durationMs === null ? "—" : formatDuration(durationMs)}</TableCell>
                                 <TableCell className="text-sm text-(--primary-text-wMain)">{group.completedAt ? new Date(group.completedAt).toLocaleString() : "—"}</TableCell>
+                                {showCost && (
+                                    <TableCell className="text-sm text-(--primary-text-wMain)">
+                                        <ReportCostCell cost={reportCost(group.runs)} active={hasActiveRun(group.runs)} completedAt={group.completedAt} />
+                                    </TableCell>
+                                )}
                                 <TableCell className="w-12">
                                     <DropdownMenu>
                                         <DropdownMenuTrigger asChild>
@@ -434,6 +453,15 @@ function workflowRunBlockedMessage(check: ReturnType<typeof workflowRunCheck>): 
     return null;
 }
 
+function storedRunAsDisplay(runAs: ExperimentRunAs, stored: string): string | undefined {
+    if (!runAs.enabled) return undefined;
+    return stored || EVAL_RUN_AS_NOT_SET_LABEL;
+}
+
+function runsAsAnotherAccount(edited: string, stored: string): boolean {
+    return (edited || EVAL_DEFAULT_RUN_AS) !== (stored || EVAL_DEFAULT_RUN_AS);
+}
+
 function editTargetMissing(experiment: EvalExperiment | null, editTargetAgent: string): boolean {
     return isWorkflowExperiment(experiment) ? !experiment?.targetWorkflow : !editTargetAgent.trim();
 }
@@ -486,6 +514,7 @@ export function EvalExperimentDetailPage() {
     const [editMaxWorkers, setEditMaxWorkers] = useState(DEFAULT_MAX_WORKERS);
     const [editEvaluatorIds, setEditEvaluatorIds] = useState<string[]>([]);
     const [editPrimaryEvaluatorId, setEditPrimaryEvaluatorId] = useState<string | undefined>();
+    const [editRunAs, setEditRunAs] = useState("");
     const [importDialogOpen, setImportDialogOpen] = useState(false);
     const [aiGenerateOpen, setAiGenerateOpen] = useState(false);
     const [createDatasetOpen, setCreateDatasetOpen] = useState(false);
@@ -500,6 +529,8 @@ export function EvalExperimentDetailPage() {
     const canUpdate = userHasCapability(CAPABILITIES.updateEvaluations);
     const canDelete = userHasCapability(CAPABILITIES.deleteEvaluations);
     const canRun = userHasCapability(CAPABILITIES.invokeEvaluations);
+    const runAsChoices = useExperimentRunAs({ readOnly: !canUpdate });
+    const storedRunAs = experiment?.runAs ?? "";
     const { activeModelId } = useAgentActiveModel(editTargetAgent || undefined);
     const { data: availableEvaluators = [], isLoading: evaluatorsLoading, refetch: fetchEvaluators } = useEvalEvaluators();
     const { data: datasets = [], refetch: fetchDatasets } = useEvalDatasets();
@@ -570,6 +601,7 @@ export function EvalExperimentDetailPage() {
                 setEditMaxWorkers(t.maxWorkers ?? DEFAULT_MAX_WORKERS);
                 setEditEvaluatorIds(t.evaluatorIds ?? []);
                 setEditPrimaryEvaluatorId(t.primaryEvaluatorId ?? (t.evaluatorIds?.length === 1 ? t.evaluatorIds[0] : undefined));
+                setEditRunAs(t.runAs ?? "");
             })
             .catch(() => setExperiment(null))
             .finally(() => setLoading(false));
@@ -602,6 +634,7 @@ export function EvalExperimentDetailPage() {
                 maxWorkers: editMaxWorkers,
                 evaluatorIds: editEvaluatorIds,
                 primaryEvaluatorId: editPrimaryEvaluatorId || (editEvaluatorIds.length === 1 ? editEvaluatorIds[0] : undefined),
+                ...(runAsChoices.enabled && editRunAs !== storedRunAs ? { runAs: editRunAs } : {}),
             };
             if (experimentId) {
                 const updated = await updateExperimentMutation.mutateAsync({ id: experimentId, data: payload });
@@ -628,6 +661,7 @@ export function EvalExperimentDetailPage() {
         setEditMaxWorkers(experiment.maxWorkers ?? DEFAULT_MAX_WORKERS);
         setEditEvaluatorIds(experiment.evaluatorIds ?? []);
         setEditPrimaryEvaluatorId(experiment.primaryEvaluatorId ?? ((experiment.evaluatorIds ?? []).length === 1 ? (experiment.evaluatorIds ?? [])[0] : undefined));
+        setEditRunAs(storedRunAs);
         setEditMode(false);
     };
 
@@ -758,6 +792,18 @@ export function EvalExperimentDetailPage() {
                     disabled={saving}
                 />
             </PageInlineRow>
+
+            {runAsChoices.enabled && (
+                <ExperimentRunAsField
+                    runAs={runAsChoices}
+                    value={editRunAs}
+                    onChange={setEditRunAs}
+                    required={!!storedRunAs}
+                    disabled={saving}
+                    placeholder={storedRunAs ? undefined : EVAL_RUN_AS_NOT_SET_LABEL}
+                    changed={runsAsAnotherAccount(editRunAs, storedRunAs)}
+                />
+            )}
 
             <Accordion type="single" collapsible>
                 <AccordionItem value="advanced-options" className="border-none">
@@ -893,6 +939,7 @@ export function EvalExperimentDetailPage() {
                                 onDeleteRequest={() => setDeleteExperimentOpen(true)}
                                 navigate={navigate}
                                 toolsPanel={<ConnectToolsPanel experimentId={experiment.id} runAs={experiment.runAs} targetIsWorkflow={isWorkflowExperiment(experiment)} />}
+                                runAsDisplay={storedRunAsDisplay(runAsChoices, storedRunAs)}
                             />
 
                             <main className="flex-1 overflow-y-auto px-6 py-6">

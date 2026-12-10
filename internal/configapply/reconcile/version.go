@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"golang.org/x/mod/semver"
@@ -57,6 +58,15 @@ const (
 
 var semverCore = regexp.MustCompile(`v(\d+)\.(\d+)\.(\d+)`)
 
+var samVersionDisplay = regexp.MustCompile(`v\d+\.\d+\.\d+(?:\.\d+)?`)
+
+func displayVersion(raw, norm string) string {
+	if d := samVersionDisplay.FindString(raw); d != "" {
+		return d
+	}
+	return norm
+}
+
 func normalizeSemver(v string) (string, bool) {
 	v = strings.TrimSpace(v)
 	if v == "" || v == "dev" {
@@ -83,29 +93,63 @@ func EvaluateVersionCompat(clientVersion string, pv *PlatformVersion) (CompatLev
 	if !ok {
 		return CompatOK, ""
 	}
+	clientShown := displayVersion(clientVersion, clientNorm)
 
 	if floor, floorOK := normalizeSemver(pv.MinClientVersion); floorOK && semver.Compare(clientNorm, floor) < 0 {
 		return CompatFatal, fmt.Sprintf(
 			"your sam CLI (%s) is older than the platform requires (min %s); upgrade it to the version released with this server",
-			clientNorm, floor)
+			clientShown, displayVersion(pv.MinClientVersion, floor))
 	}
 
 	serverNorm, ok := normalizeSemver(pv.gatewayVersion())
 	if !ok {
 		return CompatOK, ""
 	}
+	serverShown := displayVersion(pv.gatewayVersion(), serverNorm)
 	if semver.Compare(clientNorm, serverNorm) >= 0 {
 		return CompatOK, ""
 	}
-	if semver.Major(clientNorm) != semver.Major(serverNorm) {
+	clientMajor, serverMajor := semver.Major(clientNorm), semver.Major(serverNorm)
+	if clientMajor != serverMajor && (clientMajor != "v2" || serverMajor != "v10") {
 		return CompatFatal, fmt.Sprintf(
 			"your sam CLI (%s) is a major version behind the platform (%s); %s",
-			clientNorm, serverNorm, rebuildHint)
+			clientShown, serverShown, rebuildHint)
 	}
-	if semver.MajorMinor(clientNorm) != semver.MajorMinor(serverNorm) {
+	if samLine(clientNorm) != samLine(serverNorm) {
+		return CompatFatal, fmt.Sprintf(
+			"your sam CLI (%s) is from an older release line than the platform (%s); upgrade it to the version released with this server",
+			clientShown, serverShown)
+	}
+	clientRelease, clientOK := samReleaseNumber(clientNorm)
+	serverRelease, serverOK := samReleaseNumber(serverNorm)
+	if clientOK && serverOK && clientRelease < serverRelease {
 		return CompatWarn, fmt.Sprintf(
 			"your sam CLI (%s) is behind the platform (%s); consider rebuilding it",
-			clientNorm, serverNorm)
+			clientShown, serverShown)
 	}
 	return CompatOK, ""
+}
+
+func samLine(norm string) string {
+	switch semver.Major(norm) {
+	case "v2":
+		return "v10.0"
+	case "v10":
+		return semver.MajorMinor(norm)
+	default:
+		return semver.Major(norm)
+	}
+}
+
+func samReleaseNumber(norm string) (int, bool) {
+	m := semverCore.FindStringSubmatch(norm)
+	if m == nil {
+		return 0, false
+	}
+	idx := 2
+	if m[1] == "10" {
+		idx = 3
+	}
+	n, err := strconv.Atoi(m[idx])
+	return n, err == nil
 }

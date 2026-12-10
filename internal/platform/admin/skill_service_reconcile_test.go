@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a/remotetool"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/dbutil"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 )
 
@@ -37,7 +38,7 @@ func TestSkillService_UpsertFromInit_IgnoresUnknownSkill(t *testing.T) {
 	svc := NewSkillService(db, repo, slog.Default())
 	ctx := context.Background()
 
-	svc.UpsertFromInit(ctx, remotetool.SkillInitParams{
+	initCurrentSkill(ctx, t, svc, remotetool.SkillInitParams{
 		SkillName:   "filesystem-skill",
 		Description: "lives on disk in STR",
 	})
@@ -68,7 +69,7 @@ func TestSkillService_UpsertFromInit_SkipsUnchanged(t *testing.T) {
 		ResourceCount: 3,
 	}
 
-	svc.UpsertFromInit(ctx, params)
+	initCurrentSkill(ctx, t, svc, params)
 	first, err := repo.GetByName(ctx, params.SkillName)
 	if err != nil || first == nil {
 		t.Fatalf("first GetByName: skill=%v err=%v", first, err)
@@ -76,7 +77,7 @@ func TestSkillService_UpsertFromInit_SkipsUnchanged(t *testing.T) {
 
 	time.Sleep(5 * time.Millisecond)
 
-	svc.UpsertFromInit(ctx, params)
+	initCurrentSkill(ctx, t, svc, params)
 	second, err := repo.GetByName(ctx, params.SkillName)
 	if err != nil || second == nil {
 		t.Fatalf("second GetByName: skill=%v err=%v", second, err)
@@ -96,14 +97,14 @@ func TestSkillService_UpsertFromInit_AppliesChange(t *testing.T) {
 
 	seedPlatformSkill(t, repo, "evolving-skill")
 
-	svc.UpsertFromInit(ctx, remotetool.SkillInitParams{
+	initCurrentSkill(ctx, t, svc, remotetool.SkillInitParams{
 		SkillName:     "evolving-skill",
 		Description:   "v1",
 		Tags:          []string{"old"},
 		ResourceCount: 1,
 	})
 
-	svc.UpsertFromInit(ctx, remotetool.SkillInitParams{
+	initCurrentSkill(ctx, t, svc, remotetool.SkillInitParams{
 		SkillName:     "evolving-skill",
 		Description:   "v2",
 		ResourceCount: 5,
@@ -121,4 +122,24 @@ func TestSkillService_UpsertFromInit_AppliesChange(t *testing.T) {
 	if got.Tags != nil {
 		t.Errorf("Tags should be nil after drop, got %v", *got.Tags)
 	}
+}
+
+func initCurrentSkill(ctx context.Context, t *testing.T, svc *SkillService, params remotetool.SkillInitParams) {
+	t.Helper()
+	skill, err := svc.skillRepo.GetByName(ctx, params.SkillName)
+	if err != nil {
+		t.Fatalf("GetByName(%q): %v", params.SkillName, err)
+	}
+	if skill != nil {
+		params.ContentHash = derefStr(skill.ContentHash)
+		if params.ContentHash == "" {
+			if err := svc.db.WithTx(ctx, func(tx *dbutil.Tx) error {
+				return svc.skillRepo.SetContentHashInTx(ctx, tx, params.SkillName, testUploadHash)
+			}); err != nil {
+				t.Fatalf("SetContentHash(%q): %v", params.SkillName, err)
+			}
+			params.ContentHash = testUploadHash
+		}
+	}
+	svc.UpsertFromInit(ctx, params)
 }

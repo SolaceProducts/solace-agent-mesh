@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact/filesystem"
@@ -175,7 +176,7 @@ func newShareUserFilesFixture(t *testing.T, bubbles string) *shareUserFilesFixtu
 	f.save(shareSharer, sessionID, referencedName, referencedBytes)
 	f.save(shareSharer, savedElsewhere, unreferencedName, unreferencedBytes)
 
-	f.shareID = createShareAs(t, mux, sessionID, shareSharer, "sharer@example.com", "").ID
+	f.shareID = createShareAs(t, mux, sessionID, shareSharer, "sharer@example.com", orgShareBody).ID
 	logs.reset()
 	return f
 }
@@ -187,6 +188,16 @@ func (f *shareUserFilesFixture) addTask(user, bubbles string, metadata *string) 
 		UserMessage: strPtr("a turn"), MessageBubbles: bubbles, TaskMetadata: metadata, CreatedTime: 1000,
 	}); err != nil {
 		f.t.Fatalf("seed chat task: %v", err)
+	}
+	if f.shareID != "" {
+		f.shareNewMessages()
+	}
+}
+
+func (f *shareUserFilesFixture) shareNewMessages() {
+	f.t.Helper()
+	if rec := f.serve(http.MethodPost, "/api/v1/share/"+f.shareID+"/updateSnapshot", shareSharer); rec.Code != http.StatusOK {
+		f.t.Fatalf("POST /api/v1/share/%s/updateSnapshot = %d: %s", f.shareID, rec.Code, rec.Body.String())
 	}
 }
 
@@ -480,14 +491,14 @@ func TestShareLinkAForkOfAnotherUsersChatDoesNotVouchWhenSharedBack(t *testing.T
 		t.Fatalf("save the forker's file: %v", err)
 	}
 
-	authorShare := createShareAs(t, mux, authorSession, author, author+"@example.com", "")
+	authorShare := createShareAs(t, mux, authorSession, author, author+"@example.com", orgShareBody)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, reqWithUser(http.MethodPost, "/api/v1/share/"+authorShare.ID+"/fork", "", forker, forker+"@example.com"))
 	var forked ForkSharedChatResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &forked); err != nil || rec.Code != http.StatusOK {
 		t.Fatalf("fork: %d %s", rec.Code, rec.Body.String())
 	}
-	forkShare := createShareAs(t, mux, forked.SessionID, forker, forker+"@example.com", "")
+	forkShare := createShareAs(t, mux, forked.SessionID, forker, forker+"@example.com", orgShareBody)
 
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, reqWithUser(http.MethodGet, "/api/v1/share/"+forkShare.ID+"/artifacts/"+url.PathEscape(unreferencedName), "", author, author+"@example.com"))
@@ -741,4 +752,23 @@ func TestRefusesUnreferencedUserScopedName(t *testing.T) {
 			t.Error("the vouching was consulted for the owner or for an ordinary name")
 		}
 	})
+}
+
+func TestShareLinkAFileReferencedOnlyAfterTheSnapshotWaitsForTheOwnerToShareIt(t *testing.T) {
+	f := newShareUserFilesFixture(t, `[]`)
+	waitForClockPast(t, time.Now().UnixMilli())
+	if err := f.chatRepo.Create(f.t.Context(), &store.ChatTask{
+		ID: idgen.New(), SessionID: f.sessionID, UserID: shareSharer,
+		UserMessage: strPtr("a later turn"), MessageBubbles: bubblesReferencing(referencedName),
+	}); err != nil {
+		t.Fatalf("seed chat task: %v", err)
+	}
+
+	if rec := f.open(shareViewer, referencedName); rec.Code != http.StatusNotFound {
+		t.Fatalf("open %s before the owner shares the message = %d, want 404", referencedName, rec.Code)
+	}
+	f.shareNewMessages()
+	if rec := f.open(shareViewer, referencedName); rec.Code != http.StatusOK || rec.Body.String() != referencedBytes {
+		t.Fatalf("open %s after the owner shares the message = %d %q, want 200 %q", referencedName, rec.Code, rec.Body.String(), referencedBytes)
+	}
 }

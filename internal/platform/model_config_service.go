@@ -32,6 +32,9 @@ func (s *ModelConfigService) SetOAuthGrants(g OAuthGrantReader) {
 }
 
 func (s *ModelConfigService) validateRuntimeConfig(ctx context.Context, mc *store.ModelConfiguration) error {
+	if err := RefuseModelHostReads(decodeSettings(mc.ModelAuthConfig), decodeSettings(mc.ModelParams)); err != nil {
+		return err
+	}
 	raw := ToRawLiteLLMConfig(mc)
 	if err := ValidateRuntimeModelConfig(raw); err != nil {
 		return err
@@ -191,6 +194,9 @@ func (s *ModelConfigService) Update(ctx context.Context, modelID string, req Upd
 	if mc == nil {
 		return nil, &NotFoundError{Resource: "model configuration", ID: modelID}
 	}
+	if err := RefuseNewModelHostReads(req.AuthConfig, req.ModelParams, decodeSettings(mc.ModelAuthConfig), decodeSettings(mc.ModelParams)); err != nil {
+		return nil, err
+	}
 
 	if req.Alias != nil {
 		trimmed := strings.ToLower(strings.TrimSpace(*req.Alias))
@@ -273,6 +279,8 @@ func (s *ModelConfigService) Update(ctx context.Context, modelID string, req Upd
 		}
 		mc.ModelParams = string(paramsJSON)
 	}
+	mc.ModelAuthConfig = WithoutModelHostReads(mc.ModelAuthConfig)
+	mc.ModelParams = WithoutModelHostReads(mc.ModelParams)
 
 	if err := s.validateRuntimeConfig(ctx, mc); err != nil {
 		return nil, err
@@ -352,14 +360,15 @@ var OAuthKeyMap = map[string]string{
 }
 
 func WriteAuthConfigToRaw(raw map[string]any, authConfig map[string]any) {
-	authType, _ := authConfig["type"].(string)
+	kept := withoutHostReads(authConfig)
+	authType, _ := kept["type"].(string)
 	switch authType {
 	case AuthTypeAzureWorkloadIdentity:
-		raw[llm.AzureWorkloadIdentityKey] = azureWorkloadIdentityBlock(authConfig)
+		raw[llm.AzureWorkloadIdentityKey] = azureWorkloadIdentityBlock(kept)
 	case AuthTypeOAuth2Delegated:
 		raw[llm.GrantIDKey] = ""
 	}
-	for k, v := range authConfig {
+	for k, v := range kept {
 		if k == "type" {
 			continue
 		}
@@ -394,10 +403,7 @@ func ToRawLiteLLMConfig(mc *store.ModelConfiguration) map[string]any {
 
 	var modelParams map[string]any
 	if err := json.Unmarshal([]byte(mc.ModelParams), &modelParams); err == nil {
-		for k, v := range modelParams {
-			result[k] = v
-		}
-		samapp.WithModelParams(result, modelParams)
+		WriteModelParamsToRaw(result, modelParams)
 	}
 
 	if mc.MaxInputTokens != nil {

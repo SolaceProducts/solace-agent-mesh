@@ -71,7 +71,7 @@ func TestCORSMiddleware_NonMatchingOrigin(t *testing.T) {
 }
 
 func TestCORSMiddleware_Wildcard(t *testing.T) {
-	cors := CORSMiddleware(nil, nil)
+	cors := CORSMiddleware([]string{"*"}, nil)
 	handler := cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -86,8 +86,60 @@ func TestCORSMiddleware_Wildcard(t *testing.T) {
 	}
 }
 
+func TestCORSMiddleware_EmptyListIsSameOriginOnly(t *testing.T) {
+	t.Parallel()
+	for name, origins := range map[string][]string{"nil": nil, "empty": {}} {
+		t.Run(name, func(t *testing.T) {
+			handler := CORSMiddleware(origins, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			}))
+
+			actual := httptest.NewRecorder()
+			req := httptest.NewRequest("GET", "/test", nil)
+			req.Header.Set("Origin", "http://evil.example")
+			handler.ServeHTTP(actual, req)
+			if got := actual.Header().Get("Access-Control-Allow-Origin"); got != "" {
+				t.Errorf("request: Access-Control-Allow-Origin = %q, want none", got)
+			}
+			if got := actual.Header().Get("Access-Control-Allow-Credentials"); got != "" {
+				t.Errorf("request: Access-Control-Allow-Credentials = %q, want none", got)
+			}
+
+			preflight := httptest.NewRecorder()
+			req = httptest.NewRequest("OPTIONS", "/test", nil)
+			req.Header.Set("Origin", "http://evil.example")
+			req.Header.Set("Access-Control-Request-Method", "POST")
+			handler.ServeHTTP(preflight, req)
+			if got := preflight.Header().Get("Access-Control-Allow-Origin"); got != "" {
+				t.Errorf("preflight: Access-Control-Allow-Origin = %q, want none", got)
+			}
+		})
+	}
+}
+
+func TestCORSMiddleware_EmptyListWithRegexMatchesOnlyTheRegex(t *testing.T) {
+	t.Parallel()
+	re := regexp.MustCompile(`^http://localhost:\d+$`)
+	handler := CORSMiddleware(nil, re)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	for origin, want := range map[string]string{
+		"http://localhost:8080": "http://localhost:8080",
+		"http://evil.example":   "",
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", "/test", nil)
+		req.Header.Set("Origin", origin)
+		handler.ServeHTTP(rec, req)
+		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != want {
+			t.Errorf("origin %q: Access-Control-Allow-Origin = %q, want %q", origin, got, want)
+		}
+	}
+}
+
 func TestCORSMiddleware_Preflight(t *testing.T) {
-	cors := CORSMiddleware(nil, nil)
+	cors := CORSMiddleware([]string{"*"}, nil)
 	handler := cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -113,7 +165,7 @@ func TestCORSMiddleware_Preflight(t *testing.T) {
 }
 
 func TestCORSMiddleware_PreflightMinimal(t *testing.T) {
-	cors := CORSMiddleware(nil, nil)
+	cors := CORSMiddleware([]string{"*"}, nil)
 	handler := cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -166,7 +218,7 @@ func TestCORSMiddleware_RegexMatch(t *testing.T) {
 }
 
 func TestCORSMiddleware_PreflightEchoesCustomHeaders(t *testing.T) {
-	cors := CORSMiddleware(nil, nil)
+	cors := CORSMiddleware([]string{"*"}, nil)
 	handler := cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -197,7 +249,7 @@ func TestMaxBytesHandler_OversizedBody(t *testing.T) {
 
 	handler := Chain(
 		RequestIDMiddleware,
-		CORSMiddleware(nil, nil),
+		CORSMiddleware([]string{"*"}, nil),
 	)(http.MaxBytesHandler(inner, 100))
 
 	rec := httptest.NewRecorder()
@@ -637,4 +689,75 @@ func TestMaxBytesMiddleware_OnRejectHook(t *testing.T) {
 			t.Error("onReject fired for an in-cap request")
 		}
 	})
+}
+
+func TestOriginMatcher(t *testing.T) {
+	t.Parallel()
+	re := regexp.MustCompile(`^http://localhost:\d+$`)
+	cases := []struct {
+		name    string
+		origins []string
+		re      *regexp.Regexp
+		origin  string
+		want    bool
+	}{
+		{"listed", []string{"https://a.example"}, nil, "https://a.example", true},
+		{"unlisted", []string{"https://a.example"}, nil, "https://b.example", false},
+		{"empty list allows none", nil, nil, "https://a.example", false},
+		{"star allows all", []string{"*"}, nil, "https://anything.example", true},
+		{"regex", nil, re, "http://localhost:5173", true},
+		{"regex miss", nil, re, "http://localhost.evil.example", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := OriginMatcher(tc.origins, tc.re)(tc.origin); got != tc.want {
+				t.Errorf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCORSMiddlewareWithoutCredentials_NeverAllowsCredentials(t *testing.T) {
+	t.Parallel()
+	h := CORSMiddlewareWithoutCredentials([]string{"https://a.example"}, nil, []string{"Location"})(
+		http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	req := httptest.NewRequest(http.MethodGet, "/x", nil)
+	req.Header.Set("Origin", "https://a.example")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Header().Get("Access-Control-Allow-Origin") != "https://a.example" {
+		t.Error("listed origin not allowed")
+	}
+	if w.Header().Get("Access-Control-Allow-Credentials") != "" {
+		t.Error("credentials allowed")
+	}
+}
+
+func TestCORSSplitByPrefix_RoutesByPathAndOrigin(t *testing.T) {
+	t.Parallel()
+	tag := func(name string) func(http.Handler) http.Handler {
+		return func(http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Header().Set("X-Policy", name) })
+		}
+	}
+	h := CORSSplitByPrefix("/p", func(o string) bool { return o == "https://primary.example" }, tag("primary"), tag("secondary"))(nil)
+	for _, tc := range []struct{ path, origin, want string }{
+		{"/p/x", "https://other.example", "secondary"},
+		{"/p", "https://other.example", "secondary"},
+		{"/p/x", "https://primary.example", "primary"},
+		{"/p/x", "", "primary"},
+		{"/px", "https://other.example", "primary"},
+		{"/q", "https://other.example", "primary"},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		if tc.origin != "" {
+			req.Header.Set("Origin", tc.origin)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if got := w.Header().Get("X-Policy"); got != tc.want {
+			t.Errorf("%s from %q: %s policy, want %s", tc.path, tc.origin, got, tc.want)
+		}
+	}
 }

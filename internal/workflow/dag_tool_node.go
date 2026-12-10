@@ -18,11 +18,20 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/agent"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/control"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/features"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/observability/tooltrace"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/observability/tracing"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/tool"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/volume"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/volumeslot"
 )
 
 const controlQuerierTimeout = 10 * time.Second
@@ -77,6 +86,7 @@ func toolDispatchContext(execCtx *WorkflowExecutionContext, inExitHandler bool) 
 func (e *DAGExecutor) dispatchToolNode(ctx context.Context, node *NodeConfig, subTaskID string) {
 	routing := NodeCompletion{NodeID: node.ID, SubTaskID: subTaskID}
 	if unresolvable := e.unresolvableTool(node); unresolvable != nil {
+		e.traceRefusedTool(node, routing, nil, unresolvable)
 		e.refuseInOrder(e.newToolNodeTelemetry(node, routing), nil, tool.PreDispatchFailure(unresolvable))
 		e.handleNodeError(node.ID, unresolvable)
 		return
@@ -85,6 +95,7 @@ func (e *DAGExecutor) dispatchToolNode(ctx context.Context, node *NodeConfig, su
 	input, err := e.resolveNodeInput(node)
 	if err != nil {
 		resolveErr := fmt.Errorf("resolve input: %w", err)
+		e.traceRefusedTool(node, routing, nil, resolveErr)
 		e.refuseInOrder(e.newToolNodeTelemetry(node, routing), nil, tool.PreDispatchFailure(resolveErr))
 		e.handleNodeError(node.ID, resolveErr)
 		return
@@ -95,6 +106,7 @@ func (e *DAGExecutor) dispatchToolNode(ctx context.Context, node *NodeConfig, su
 	e.state.AddPending(node.ID)
 
 	if _, saveErr := e.saveInputArtifact(ctx, node.ID, subTaskID, input); saveErr != nil {
+		e.traceRefusedTool(node, routing, input, saveErr)
 		e.refuseInOrder(e.newToolNodeTelemetry(node, routing), input,
 			tool.PreDispatchFailure(errors.New("the tool's input could not be saved as an artifact")))
 		e.handleNodeError(node.ID, fmt.Errorf("save input artifact: %w", saveErr))
@@ -124,6 +136,27 @@ func (e *DAGExecutor) recordToolNodeUsage(toolName string) {
 
 func errNoToolSet(node *NodeConfig) error {
 	return fmt.Errorf("tool node %q references tool %q but workflow declares no `tools:` or `connectors:`", node.ID, node.ToolName)
+}
+
+func (e *DAGExecutor) traceRefusedTool(node *NodeConfig, routing NodeCompletion, args map[string]any, err error) {
+	stepSpan := e.routedStepSpan(routing)
+	_, end := e.startToolSpan(e.withStepSpan(context.Background(), stepSpan), stepSpan != nil, node.ToolName,
+		e.registeredTool(node.ToolName), routing.SubTaskID, func() string { return jsonText(args) })
+	end.Finish(tool.PreDispatchFailure(err), nil)
+}
+
+func (e *DAGExecutor) startToolSpan(ctx context.Context, traced bool, name string, registered tool.Tool, callID string, args func() string) (context.Context, tooltrace.End) {
+	if !traced {
+		return ctx, nil
+	}
+	return tooltrace.Start(ctx, name, registered, e.instance.toolProvenance[name].Category, callID, args)
+}
+
+func (e *DAGExecutor) registeredTool(name string) tool.Tool {
+	if e.instance.tools == nil {
+		return nil
+	}
+	return e.instance.tools.GetTool(name)
 }
 
 func (e *DAGExecutor) unresolvableTool(node *NodeConfig) error {
@@ -175,6 +208,9 @@ func (e *DAGExecutor) invokeToolNodeWithApproval(node *NodeConfig, input map[str
 	toolCtx.NotifyArtifactSaved = facadeSaved.record
 	inExitHandler := e.state.InExitHandler
 	dispatchCtx := toolDispatchContext(e.execCtx, inExitHandler)
+	stepSpan := e.routedStepSpan(routing)
+	stepCtx := e.withStepSpan(dispatchCtx, stepSpan)
+	traced := stepSpan != nil
 
 	e.logger.Debug("dispatched tool node",
 		"node", node.ID,
@@ -200,12 +236,14 @@ func (e *DAGExecutor) invokeToolNodeWithApproval(node *NodeConfig, input map[str
 		})
 	}
 
+	var endToolSpan tooltrace.End
 	e.instance.wg.Go(func() {
 		defer func() {
 			r := recover()
 			if r == nil {
 				return
 			}
+			endToolSpan.Finish(nil, fmt.Errorf("tool %q panicked", node.ToolName))
 			record := e.logger.Error
 			args := []any{
 				"node", node.ID,
@@ -227,12 +265,23 @@ func (e *DAGExecutor) invokeToolNodeWithApproval(node *NodeConfig, input map[str
 			telemetry.abandoned(panicErr)
 			fail(ErrorKindError, panicErr)
 		}()
+		registered := e.registeredTool(node.ToolName)
+		inputJSON := func() string { return jsonText(input) }
 		if unresolvable := e.unresolvableTool(node); unresolvable != nil {
+			_, refusedSpan := e.startToolSpan(stepCtx, traced, node.ToolName, nil, routing.SubTaskID, inputJSON)
+			refusedSpan.Finish(tool.PreDispatchFailure(unresolvable), nil)
 			_ = telemetry.refusedBeforeDispatch(input, tool.PreDispatchFailure(unresolvable))
 			fail(ErrorKindError, unresolvable)
 			return
 		}
 		if refused := e.checkDeclaredArgs(node, input, routing); refused != nil {
+			_, refusedSpan := e.startToolSpan(stepCtx, traced, node.ToolName, registered, routing.SubTaskID, inputJSON)
+			refusedSpan.Finish(tool.PreDispatchFailure(refused), nil)
+			_ = telemetry.refusedBeforeDispatch(input, tool.PreDispatchFailure(refused))
+			fail(ErrorKindError, refused)
+			return
+		}
+		if refused := e.bindToolNodeVolumes(dispatchCtx, node, toolCtx); refused != nil {
 			_ = telemetry.refusedBeforeDispatch(input, tool.PreDispatchFailure(refused))
 			fail(ErrorKindError, refused)
 			return
@@ -261,11 +310,15 @@ func (e *DAGExecutor) invokeToolNodeWithApproval(node *NodeConfig, input map[str
 		}
 		authorisedBy := toolCtx.ApprovalReason
 		_ = telemetry.started(input)
+		toolSpanCtx, endSpan := e.startToolSpan(stepCtx, traced, node.ToolName, registered, routing.SubTaskID, func() string { return string(argsJSON) })
+		endToolSpan = endSpan
 		dispatchStart := time.Now()
-		result, dispatchErr := e.instance.tools.Dispatch(dispatchCtx, call, toolCtx)
+		result, dispatchErr := e.instance.tools.Dispatch(toolSpanCtx, call, toolCtx)
 		e.auditToolExecution(dispatchCtx, node, authorisedBy, result, dispatchErr, time.Since(dispatchStart))
 		if dispatchErr == nil && (e.instance.workflowHILEnabled() || e.evalRun()) {
 			if pause := pauseEventForResult(routing, result); pause != nil {
+				trace.SpanFromContext(toolSpanCtx).SetAttributes(attribute.Bool(tracing.AttrSAMToolAwaitingApproval, true))
+				endSpan.Finish(nil, nil)
 				pause.ToolNodeID, pause.ToolName, pause.retry = node.ID, node.ToolName, telemetry.call.retry
 				pause.startUnpublished = telemetry.startFailed
 				_ = e.Advance(dispatchCtx, pause)
@@ -274,6 +327,11 @@ func (e *DAGExecutor) invokeToolNodeWithApproval(node *NodeConfig, input map[str
 				}
 				return
 			}
+		}
+		if dispatchErr == nil && result != nil && result.Status == tool.StatusPending {
+			endSpan.Finish(pendingNotSupportedResult(), nil)
+		} else {
+			endSpan.Finish(result, dispatchErr)
 		}
 		saved, saveErr := e.persistToolDataObjects(dispatchCtx, toolCtx, result)
 		var kind ErrorKind
@@ -309,7 +367,7 @@ func (e *DAGExecutor) buildToolContext(node *NodeConfig, routing NodeCompletion)
 	traceID := e.execCtx.UserProps.TraceID
 	artifactSvc := e.instance.svc.Artifacts()
 
-	return &tool.Context{
+	toolCtx := &tool.Context{
 		AgentName:             e.cfg.Name,
 		UserID:                e.execCtx.UserProps.UserID,
 		SessionID:             e.execCtx.ContextID,
@@ -339,6 +397,51 @@ func (e *DAGExecutor) buildToolContext(node *NodeConfig, routing NodeCompletion)
 			return e.publishScheduleRequest(innerCtx, req)
 		},
 	}
+	agent.InstallToolMedia(toolCtx, agent.ToolMedia{
+		Models:      &e.instance.toolModels,
+		Bindings:    e.instance.svc.Bindings(),
+		Publisher:   e.instance.spendPublisher,
+		Gate:        e.instance.budgetGate(),
+		Attribution: e.toolNodeMediaSpend(node, routing.NodeID),
+	})
+	return toolCtx
+}
+
+func (e *DAGExecutor) bindToolNodeVolumes(ctx context.Context, node *NodeConfig, toolCtx *tool.Context) error {
+	if len(node.VolumeBindings) == 0 {
+		return nil
+	}
+	if !e.volumesEnabled() {
+		return fmt.Errorf("tool node %q binds a volume, but the volumes feature is off; set SAM_FEATURE_VOLUMES=true on the AWE and the STR. The volume was not bound and the tool did not run", node.ID)
+	}
+	var volSvc volume.Service
+	if e.instance.svc != nil {
+		volSvc = e.instance.svc.Volumes()
+	}
+	registered := e.instance.tools.GetTool(node.ToolName)
+	if reason := volumeslot.UnsyncedReason(volSvc, registered); reason != "" {
+		return fmt.Errorf("tool node %q needs a volume, but %s. The volume was not bound and the tool did not run", node.ID, reason)
+	}
+	owner := toolCtx.Caller().Sub
+	bindings, err := volumeslot.Resolve(e.cfg.Volumes, node.VolumeBindings, volumeslot.ToolParams(registered), func(slot *volumeslot.Slot) (string, error) {
+		return volumeslot.OwnedStaticVolume(ctx, volSvc, slot, owner)
+	})
+	if err != nil {
+		return fmt.Errorf("tool node %q volume binding: %w", node.ID, err)
+	}
+	for i := range bindings {
+		if err := volumeslot.BindStored(ctx, volSvc, owner, &bindings[i], e.logger); err != nil {
+			return fmt.Errorf("tool node %q volume binding: %w", node.ID, err)
+		}
+	}
+	toolCtx.VolumeBindings = bindings
+	toolCtx.RecordVolumeSaved = volumeslot.SavedRecorder(volSvc, e.logger)
+	return nil
+}
+
+func (e *DAGExecutor) volumesEnabled() bool {
+	svc := e.instance.svc
+	return svc != nil && svc.FeatureRegistry() != nil && svc.FeatureRegistry().IsEnabled(features.KeyVolumes)
 }
 
 func (e *DAGExecutor) buildControlQuerier() tool.ControlQuerier {

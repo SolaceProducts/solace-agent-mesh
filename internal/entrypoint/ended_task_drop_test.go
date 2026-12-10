@@ -9,6 +9,7 @@ import (
 	"context"
 	"log/slog"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
@@ -122,7 +123,7 @@ func TestFinalIsHandledWhenTheTaskRecordCannotBeRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	core.logger = slog.New(slog.DiscardHandler)
-	core.tasks = NewDBTaskRegistry(store.NewTaskRecordRepo(db, "test-gw"), silentLogger())
+	core.tasks = NewDBTaskRegistry(store.NewTaskRecordRepo(db, "test-gw"), silentLogger(), "")
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -158,19 +159,21 @@ func TestLateFinalForATaskTheGatewayEndedIsHandled(t *testing.T) {
 }
 
 func TestAnsweredTaskIsForgottenAfterTheMemoryPeriod(t *testing.T) {
-	answered := newAnsweredTasks(time.Millisecond)
-	answered.add("t1")
-	if !answered.has("t1") {
-		t.Fatal("t1 not remembered right after its final")
-	}
-	time.Sleep(5 * time.Millisecond)
-	answered.add("t2")
-	if answered.has("t1") {
-		t.Fatal("t1 still remembered after the memory period")
-	}
-	if len(answered.order) != 1 || len(answered.ids) != 1 {
-		t.Fatalf("order/ids = %d/%d, want only t2 kept", len(answered.order), len(answered.ids))
-	}
+	synctest.Test(t, func(t *testing.T) {
+		answered := newAnsweredTasks(time.Millisecond)
+		answered.add("t1")
+		if !answered.has("t1") {
+			t.Fatal("t1 not remembered right after its final")
+		}
+		time.Sleep(5 * time.Millisecond)
+		answered.add("t2")
+		if answered.has("t1") {
+			t.Fatal("t1 still remembered after the memory period")
+		}
+		if len(answered.order) != 1 || len(answered.ids) != 1 {
+			t.Fatalf("order/ids = %d/%d, want only t2 kept", len(answered.order), len(answered.ids))
+		}
+	})
 }
 
 func TestAnsweredTaskMemoryFollowsTheHardTimeout(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	entplatform "github.com/SolaceProducts/solace-agent-mesh/internal/platform/admin"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/runas"
 )
 
 func TestApply_EntrypointWithPublicURLConverges(t *testing.T) {
@@ -29,7 +30,7 @@ func TestApply_EntrypointWithPublicURLConverges(t *testing.T) {
 		Description: stored.Description,
 		PublicURL:   &publicURL,
 		Values:      stored.Values,
-	}, "entrypoint-page"); err != nil {
+	}, runas.PlatformCaller("entrypoint-page")); err != nil {
 		t.Fatalf("seed publicUrl: %v", err)
 	}
 
@@ -61,7 +62,7 @@ func TestApply_EntrypointKeepsStoredValuesTheArtifactOmits(t *testing.T) {
 	values["default_user_identity"] = "operator@example.com"
 	if _, err := svc.deps.Gateways.Update(ctx, stored.ID, entplatform.UpdateGatewayRequest{
 		Name: stored.Name, Description: stored.Description, Values: values,
-	}, "entrypoint-page"); err != nil {
+	}, runas.PlatformCaller("entrypoint-page")); err != nil {
 		t.Fatalf("seed values: %v", err)
 	}
 

@@ -137,10 +137,16 @@ func (o ConnectorOrder) orderBy() string {
 }
 
 type ConnectorFilter struct {
-	Type         string
-	Subtype      string
-	Name         string
-	ExcludeTypes []string
+	Type            string
+	Subtype         string
+	Name            string
+	ExcludeTypes    []string
+	ExcludeSubtypes []ConnectorKind
+}
+
+type ConnectorKind struct {
+	Type    string
+	Subtype string
 }
 
 func (r *ConnectorRepo) ListPaginated(ctx context.Context, pageNumber, pageSize int, filter ConnectorFilter, order ConnectorOrder) ([]*Connector, int, error) {
@@ -270,14 +276,22 @@ func (r *ConnectorRepo) GetAll(ctx context.Context) ([]*Connector, error) {
 }
 
 func (r *ConnectorRepo) GetAgentCounts(ctx context.Context, connectorIDs []string) (map[string]int, error) {
-	return r.getAgentCountsOn(ctx, r.db, connectorIDs)
+	return r.getAgentCountsOn(ctx, r.db, connectorIDs, false)
 }
 
 func (r *ConnectorRepo) GetAgentCountsInTx(ctx context.Context, tx *dbutil.Tx, connectorIDs []string) (map[string]int, error) {
-	return r.getAgentCountsOn(ctx, tx, connectorIDs)
+	return r.getAgentCountsOn(ctx, tx, connectorIDs, false)
 }
 
-func (r *ConnectorRepo) getAgentCountsOn(ctx context.Context, q dbutil.Querier, connectorIDs []string) (map[string]int, error) {
+func (r *ConnectorRepo) GetLiveAgentCounts(ctx context.Context, connectorIDs []string) (map[string]int, error) {
+	return r.getAgentCountsOn(ctx, r.db, connectorIDs, true)
+}
+
+func (r *ConnectorRepo) GetLiveAgentCountsInTx(ctx context.Context, tx *dbutil.Tx, connectorIDs []string) (map[string]int, error) {
+	return r.getAgentCountsOn(ctx, tx, connectorIDs, true)
+}
+
+func (r *ConnectorRepo) getAgentCountsOn(ctx context.Context, q dbutil.Querier, connectorIDs []string, liveAgentOwned bool) (map[string]int, error) {
 	if len(connectorIDs) == 0 {
 		return map[string]int{}, nil
 	}
@@ -286,11 +300,13 @@ func (r *ConnectorRepo) getAgentCountsOn(ctx context.Context, q dbutil.Querier, 
 	if err != nil {
 		return nil, fmt.Errorf("ConnectorRepo.GetAgentCounts: %w", err)
 	}
+	owned, ownedArgs := withheldAgentSQL.ownedCount("agent_connectors.agent_id", liveAgentOwned)
 	query := fmt.Sprintf(
 		`SELECT connector_id, COUNT(*) FROM agent_connectors
-		 WHERE connector_id IN (%s) GROUP BY connector_id`,
-		ph,
+		 WHERE connector_id IN (%s)%s GROUP BY connector_id`,
+		ph, andCondition(owned),
 	)
+	args = append(args, ownedArgs...)
 
 	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -334,6 +350,10 @@ func buildConnectorFilter(filter ConnectorFilter) (string, []any, error) {
 		}
 		conditions = append(conditions, "type NOT IN ("+placeholders+")")
 		args = append(args, inArgs...)
+	}
+	for _, kind := range filter.ExcludeSubtypes {
+		conditions = append(conditions, "NOT (type = ? AND COALESCE(subtype, '') = ?)")
+		args = append(args, kind.Type, kind.Subtype)
 	}
 
 	if len(conditions) == 0 {

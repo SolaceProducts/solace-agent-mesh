@@ -3,8 +3,8 @@
 // Use of this software is governed by the Business Source License (BUSL-1.1)
 // included in the LICENSE file.
 
-import type { AzureWorkloadIdentitySubject, CreateModelData, ModelData, TestConnectionRequest } from "./service";
-import type { ModelConfig, ModelConfigStatus, ModelDependent, ModelType } from "./types";
+import { type AzureWorkloadIdentitySubject, type CreateModelData, fetchModelCatalogEntry, type ModelData, type TestConnectionRequest } from "./service";
+import type { ModelCatalogEntry, ModelConfig, ModelConfigStatus, ModelDependent, ModelType } from "./types";
 import {
     createModelConfigV2,
     deleteModelV2,
@@ -38,6 +38,7 @@ export interface ModelsApi {
     testConnection: (data: TestConnectionRequest) => Promise<ProbedConnection>;
     getSupportedModels: (provider: string, modelId?: string, options?: SupportedModelsOptions) => Promise<Array<{ id: string; label: string }>>;
     getSupportedParams: (provider: string, modelName: string) => Promise<string[]>;
+    getCatalogEntry: (provider: string, modelName: string, modelType: ModelType) => Promise<ModelCatalogEntry | null>;
     getAzureWorkloadIdentity: () => Promise<AzureWorkloadIdentitySubject>;
 }
 
@@ -52,5 +53,6 @@ export const modelsApi: ModelsApi = {
     testConnection: testModelConnectionV2,
     getSupportedModels: fetchSupportedModelsByProviderV2,
     getSupportedParams: fetchSupportedParamsV2,
+    getCatalogEntry: fetchModelCatalogEntry,
     getAzureWorkloadIdentity: fetchAzureWorkloadIdentityV2,
 };

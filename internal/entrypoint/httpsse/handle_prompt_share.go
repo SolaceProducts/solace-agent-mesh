@@ -6,12 +6,15 @@
 package httpsse
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
+
+	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/auth"
@@ -29,6 +32,7 @@ const (
 	msgPromptOwnerOnly          = "only the prompt-group owner can manage shares"
 	msgSharingNeedsUserAccount  = "prompt sharing requires a user account"
 	msgInternalErr              = "internal error"
+	msgShareNotFound            = "share not found"
 )
 
 type promptShareHandler struct {
@@ -41,66 +45,76 @@ func isPromptSharingEnabled(core *entrypoint.GatewayCore) bool {
 	return core.IdentityService() != nil
 }
 
+type promptGroupOwner struct {
+	userID  string
+	email   string
+	groupID string
+}
+
 func (h *promptShareHandler) resolveOwnedGroup(w http.ResponseWriter, r *http.Request, notOwnerStatus int) (userID, ownerEmail, groupID string, ok bool) {
 	groupID = r.PathValue("id")
 	if err := validatePathUUID(groupID); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return "", "", "", false
 	}
-	userID = strings.ToLower(resolveUserID(r, h.core))
-	ownerEmail, emailOK := resolveCallerEmail(r)
+	owner, fail := h.ownedGroup(r.Context(), groupID, notOwnerStatus)
+	if fail != nil {
+		fail.write(w)
+		return "", "", "", false
+	}
+	return owner.userID, owner.email, owner.groupID, true
+}
+
+func (h *promptShareHandler) ownedGroup(ctx context.Context, groupID string, notOwnerStatus int) (promptGroupOwner, *sessionFailure) {
+	userID := strings.ToLower(resolveUserIDCtx(ctx, h.core))
+	ownerEmail, emailOK := callerEmailCtx(ctx)
 	if !emailOK {
 		if rbac.IsSystemPrincipal(userID) {
-			writeError(w, http.StatusForbidden, msgSharingNeedsUserAccount)
-			return "", "", "", false
+			return promptGroupOwner{}, failSession(http.StatusForbidden, msgSharingNeedsUserAccount)
 		}
-		writeAuditActorMissing(w, h.logger, r, userID)
-		return "", "", "", false
+		return promptGroupOwner{}, auditActorMissing(h.logger, userID, "")
 	}
 
-	group, err := h.promptGroupRepo.GetByID(r.Context(), groupID)
+	group, err := h.promptGroupRepo.GetByID(ctx, groupID)
 	if err != nil {
 		h.logger.Error(msgGetPromptGroupErr, "groupID", groupID, "error", err)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
-		return "", "", "", false
+		return promptGroupOwner{}, failSession(http.StatusInternalServerError, msgInternalErr)
 	}
 	if group == nil {
-		writeError(w, http.StatusNotFound, msgPromptGroupNotFound)
-		return "", "", "", false
+		return promptGroupOwner{}, failSession(http.StatusNotFound, msgPromptGroupNotFound)
 	}
-	if strings.ToLower(group.UserID) != userID {
+	if !artifact.SameOwner(group.UserID, userID) {
 		if notOwnerStatus == http.StatusNotFound {
-			writeError(w, http.StatusNotFound, msgPromptGroupNotFound)
-		} else {
-			writeError(w, notOwnerStatus, msgPromptOwnerOnly)
+			return promptGroupOwner{}, failSession(http.StatusNotFound, msgPromptGroupNotFound)
 		}
-		return "", "", "", false
+		return promptGroupOwner{}, failSession(notOwnerStatus, msgPromptOwnerOnly)
 	}
-	return userID, ownerEmail, groupID, true
+	return promptGroupOwner{userID: userID, email: ownerEmail, groupID: groupID}, nil
 }
 
 func resolveCallerEmail(r *http.Request) (string, bool) {
-	caller, ok := auth.CallerFromRequest(r)
+	return callerEmailCtx(r.Context())
+}
+
+func callerEmailCtx(ctx context.Context) (string, bool) {
+	subject, ok := auth.SubjectFromContext(ctx)
 	if !ok {
 		return "", false
 	}
-	email := strings.ToLower(strings.TrimSpace(caller.Email))
+	email := strings.ToLower(strings.TrimSpace(subject.Caller().Email))
 	if email == "" {
 		return "", false
 	}
 	return email, true
 }
 
-func writeAuditActorMissing(w http.ResponseWriter, logger *slog.Logger, r *http.Request, userID string) {
+func auditActorMissing(logger *slog.Logger, userID, path string) *sessionFailure {
 	errID := idgen.New()
 	if logger != nil {
 		logger.Error("audit actor unavailable: identity has no email claim",
-			"errorId", errID, "userID", userID, "path", r.URL.Path)
+			"errorId", errID, "userID", userID, "path", path)
 	}
-	writeJSON(w, http.StatusInternalServerError, ErrorResponse{
-		Message: msgInternalErr,
-		ErrorID: errID,
-	})
+	return &sessionFailure{status: http.StatusInternalServerError, message: msgInternalErr, errorID: errID}
 }
 
 func resolveRecipientEmail(w http.ResponseWriter, r *http.Request) (string, bool) {
@@ -116,9 +130,9 @@ var emailRegex = regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]+$`)
 
 func looksLikeEmail(s string) bool { return emailRegex.MatchString(s) }
 
-var allowedAccessLevels = map[string]struct{}{
-	"resource_editor": {},
-	"resource_viewer": {},
+var promptRoleOfStoredLevel = map[string]string{
+	accessLevelEditor: promptRoleEditor,
+	accessLevelViewer: promptRoleViewer,
 }
 
 const (
@@ -148,7 +162,7 @@ func validateShareBatch(shares []entrypoint.ShareRequest, ownerEmail string) map
 			seen[email] = struct{}{}
 		}
 		if s.AccessLevel != "" {
-			if _, ok := allowedAccessLevels[s.AccessLevel]; !ok {
+			if _, ok := promptRoleOfStoredLevel[s.AccessLevel]; !ok {
 				levelField := fmt.Sprintf("shares[%d].accessLevel", i)
 				errs[levelField] = append(errs[levelField], errCodeInvalidAccessLevel)
 			}
@@ -169,119 +183,181 @@ func writeValidationError(w http.ResponseWriter, logger *slog.Logger, msg string
 	})
 }
 
-func (h *promptShareHandler) handleGetShares(w http.ResponseWriter, r *http.Request) {
+func (h *promptShareHandler) sharingEnabled() *sessionFailure {
 	if !isPromptSharingEnabled(h.core) {
-		writeError(w, http.StatusNotImplemented, msgPromptSharingDisabled)
+		return failSession(http.StatusNotImplemented, msgPromptSharingDisabled)
+	}
+	return nil
+}
+
+func (h *promptShareHandler) sharingService() (entrypoint.PromptSharingService, *sessionFailure) {
+	if fail := h.sharingEnabled(); fail != nil {
+		return nil, fail
+	}
+	svc := h.core.PromptSharing()
+	if svc == nil {
+		return nil, failSession(http.StatusNotImplemented, msgPromptSharingUnavailable)
+	}
+	return svc, nil
+}
+
+func (h *promptShareHandler) listShares(ctx context.Context, groupID string) ([]entrypoint.PromptShareResponse, *sessionFailure) {
+	svc := h.core.PromptSharing()
+	if svc == nil {
+		return []entrypoint.PromptShareResponse{}, nil
+	}
+	shares, err := svc.GetShares(ctx, groupID)
+	if err != nil {
+		h.logger.Error("get prompt shares error", "groupID", groupID, "error", err)
+		return nil, failSession(http.StatusInternalServerError, msgInternalErr)
+	}
+	if shares == nil {
+		shares = []entrypoint.PromptShareResponse{}
+	}
+	return shares, nil
+}
+
+func shareCountProblem(count int, allowEmpty bool) string {
+	switch {
+	case !allowEmpty && count == 0:
+		return "shares list cannot be empty"
+	case count > maxSharesPerRequest:
+		return fmt.Sprintf("shares list exceeds %d entries", maxSharesPerRequest)
+	}
+	return ""
+}
+
+func (h *promptShareHandler) batchShare(ctx context.Context, svc entrypoint.PromptSharingService, owner promptGroupOwner, shares []entrypoint.ShareRequest) (*entrypoint.BatchPromptShareResponse, *sessionFailure) {
+	resp, err := svc.BatchShare(ctx, owner.groupID, shares, owner.email)
+	if errors.Is(err, entrypoint.ErrShareLimit) {
+		return nil, failSession(http.StatusUnprocessableEntity, fmt.Sprintf("a prompt group can be shared with at most %d users", entrypoint.MaxPromptGroupShares))
+	}
+	if err != nil {
+		h.logger.Error("batch share error", "groupID", owner.groupID, "error", err)
+		return nil, failSession(http.StatusInternalServerError, msgInternalErr)
+	}
+	return resp, nil
+}
+
+func (h *promptShareHandler) replaceShares(ctx context.Context, svc entrypoint.PromptSharingService, owner promptGroupOwner, shares []entrypoint.ShareRequest) *sessionFailure {
+	if _, err := svc.BulkReplaceShares(ctx, owner.groupID, shares, owner.email); err != nil {
+		h.logger.Error("bulk replace error", "groupID", owner.groupID, "error", err)
+		return failSession(http.StatusInternalServerError, msgInternalErr)
+	}
+	return nil
+}
+
+func (h *promptShareHandler) updateShare(ctx context.Context, svc entrypoint.PromptSharingService, owner promptGroupOwner, recipientEmail, accessLevel string) (*entrypoint.PromptShareResponse, *sessionFailure) {
+	resp, err := svc.UpdateShare(ctx, owner.groupID, recipientEmail, accessLevel, owner.email)
+	if errors.Is(err, entrypoint.ErrShareNotFound) {
+		return nil, failSession(http.StatusNotFound, msgShareNotFound)
+	}
+	if err != nil {
+		h.logger.Error("update share error", "groupID", owner.groupID, "error", err)
+		return nil, failSession(http.StatusInternalServerError, msgInternalErr)
+	}
+	return resp, nil
+}
+
+func (h *promptShareHandler) deleteShare(ctx context.Context, svc entrypoint.PromptSharingService, owner promptGroupOwner, recipientEmail string) *sessionFailure {
+	err := svc.DeleteShare(ctx, owner.groupID, recipientEmail, owner.email)
+	if errors.Is(err, entrypoint.ErrShareNotFound) {
+		return failSession(http.StatusNotFound, msgShareNotFound)
+	}
+	if err != nil {
+		h.logger.Error("delete share error", "groupID", owner.groupID, "error", err)
+		return failSession(http.StatusInternalServerError, msgInternalErr)
+	}
+	return nil
+}
+
+func (h *promptShareHandler) handleGetShares(w http.ResponseWriter, r *http.Request) {
+	if fail := h.sharingEnabled(); fail != nil {
+		fail.write(w)
 		return
 	}
 	_, _, groupID, ok := h.resolveOwnedGroup(w, r, http.StatusNotFound)
 	if !ok {
 		return
 	}
-
-	svc := h.core.PromptSharing()
-	var shares []entrypoint.PromptShareResponse
-	if svc != nil {
-		var err error
-		shares, err = svc.GetShares(r.Context(), groupID)
-		if err != nil {
-			h.logger.Error("get prompt shares error", "groupID", groupID, "error", err)
-			writeError(w, http.StatusInternalServerError, msgInternalErr)
-			return
-		}
-	}
-	if shares == nil {
-		shares = []entrypoint.PromptShareResponse{}
+	shares, fail := h.listShares(r.Context(), groupID)
+	if fail != nil {
+		fail.write(w)
+		return
 	}
 	writeJSON(w, http.StatusOK, unpagedResponse(shares))
 }
 
-func (h *promptShareHandler) resolveShareMutation(w http.ResponseWriter, r *http.Request, allowEmpty bool) (svc entrypoint.PromptSharingService, ownerEmail, groupID string, req entrypoint.BatchShareRequest, ok bool) {
-	if !isPromptSharingEnabled(h.core) {
-		writeError(w, http.StatusNotImplemented, msgPromptSharingDisabled)
-		return nil, "", "", req, false
-	}
-	svc = h.core.PromptSharing()
-	if svc == nil {
-		writeError(w, http.StatusNotImplemented, msgPromptSharingUnavailable)
-		return nil, "", "", req, false
+func (h *promptShareHandler) resolveShareMutation(w http.ResponseWriter, r *http.Request, allowEmpty bool) (svc entrypoint.PromptSharingService, owner promptGroupOwner, req entrypoint.BatchShareRequest, ok bool) {
+	svc, fail := h.sharingService()
+	if fail != nil {
+		fail.write(w)
+		return nil, owner, req, false
 	}
 	_, email, gid, resolved := h.resolveOwnedGroup(w, r, http.StatusForbidden)
 	if !resolved {
-		return nil, "", "", req, false
+		return nil, owner, req, false
 	}
 
 	if decErr := decodeJSON(r, &req); decErr != nil {
 		badRequestFromDecode(w, decErr)
-		return nil, "", "", req, false
+		return nil, owner, req, false
 	}
-	if !allowEmpty && len(req.Shares) == 0 {
-		writeError(w, http.StatusBadRequest, "shares list cannot be empty")
-		return nil, "", "", req, false
-	}
-	if len(req.Shares) > maxSharesPerRequest {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("shares list exceeds %d entries", maxSharesPerRequest))
-		return nil, "", "", req, false
+	if problem := shareCountProblem(len(req.Shares), allowEmpty); problem != "" {
+		writeError(w, http.StatusBadRequest, problem)
+		return nil, owner, req, false
 	}
 	if errs := validateShareBatch(req.Shares, email); len(errs) > 0 {
 		writeValidationError(w, h.logger, msgShareValidationFailed, errs)
-		return nil, "", "", req, false
+		return nil, owner, req, false
 	}
-	return svc, email, gid, req, true
+	return svc, promptGroupOwner{email: email, groupID: gid}, req, true
 }
 
 func (h *promptShareHandler) handleCreateShares(w http.ResponseWriter, r *http.Request) {
-	svc, ownerEmail, groupID, req, ok := h.resolveShareMutation(w, r, false)
+	svc, owner, req, ok := h.resolveShareMutation(w, r, false)
 	if !ok {
 		return
 	}
-
-	resp, shareErr := svc.BatchShare(r.Context(), groupID, req.Shares, ownerEmail)
-	if shareErr != nil {
-		h.logger.Error("batch share error", "groupID", groupID, "error", shareErr)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
+	resp, fail := h.batchShare(r.Context(), svc, owner, req.Shares)
+	if fail != nil {
+		fail.write(w)
 		return
 	}
 	writeJSON(w, http.StatusCreated, resp)
 }
 
 func (h *promptShareHandler) handleReplaceShares(w http.ResponseWriter, r *http.Request) {
-	svc, ownerEmail, groupID, req, ok := h.resolveShareMutation(w, r, true)
+	svc, owner, req, ok := h.resolveShareMutation(w, r, true)
 	if !ok {
 		return
 	}
-
-	if _, shareErr := svc.BulkReplaceShares(r.Context(), groupID, req.Shares, ownerEmail); shareErr != nil {
-		h.logger.Error("bulk replace error", "groupID", groupID, "error", shareErr)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
+	if fail := h.replaceShares(r.Context(), svc, owner, req.Shares); fail != nil {
+		fail.write(w)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (h *promptShareHandler) resolveSingleShareMutation(w http.ResponseWriter, r *http.Request) (svc entrypoint.PromptSharingService, groupID, recipientEmail, actor string, ok bool) {
-	if !isPromptSharingEnabled(h.core) {
-		writeError(w, http.StatusNotImplemented, msgPromptSharingDisabled)
-		return nil, "", "", "", false
-	}
-	svc = h.core.PromptSharing()
-	if svc == nil {
-		writeError(w, http.StatusNotImplemented, msgPromptSharingUnavailable)
-		return nil, "", "", "", false
+func (h *promptShareHandler) resolveSingleShareMutation(w http.ResponseWriter, r *http.Request) (svc entrypoint.PromptSharingService, owner promptGroupOwner, recipientEmail string, ok bool) {
+	svc, fail := h.sharingService()
+	if fail != nil {
+		fail.write(w)
+		return nil, owner, "", false
 	}
 	_, ownerEmail, gid, resolved := h.resolveOwnedGroup(w, r, http.StatusForbidden)
 	if !resolved {
-		return nil, "", "", "", false
+		return nil, owner, "", false
 	}
 	email, emailOK := resolveRecipientEmail(w, r)
 	if !emailOK {
-		return nil, "", "", "", false
+		return nil, owner, "", false
 	}
-	return svc, gid, email, ownerEmail, true
+	return svc, promptGroupOwner{email: ownerEmail, groupID: gid}, email, true
 }
 
 func (h *promptShareHandler) handleUpdateShare(w http.ResponseWriter, r *http.Request) {
-	svc, groupID, email, actor, ok := h.resolveSingleShareMutation(w, r)
+	svc, owner, email, ok := h.resolveSingleShareMutation(w, r)
 	if !ok {
 		return
 	}
@@ -291,40 +367,28 @@ func (h *promptShareHandler) handleUpdateShare(w http.ResponseWriter, r *http.Re
 		badRequestFromDecode(w, decErr)
 		return
 	}
-	if _, ok := allowedAccessLevels[req.AccessLevel]; !ok {
+	if _, ok := promptRoleOfStoredLevel[req.AccessLevel]; !ok {
 		writeValidationError(w, h.logger, msgShareValidationFailed, map[string][]string{
 			"accessLevel": {errCodeInvalidAccessLevel},
 		})
 		return
 	}
 
-	resp, err := svc.UpdateShare(r.Context(), groupID, email, req.AccessLevel, actor)
-	if errors.Is(err, entrypoint.ErrShareNotFound) {
-		writeError(w, http.StatusNotFound, "share not found")
-		return
-	}
-	if err != nil {
-		h.logger.Error("update share error", "groupID", groupID, "error", err)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
+	resp, fail := h.updateShare(r.Context(), svc, owner, email, req.AccessLevel)
+	if fail != nil {
+		fail.write(w)
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
 func (h *promptShareHandler) handleDeleteShare(w http.ResponseWriter, r *http.Request) {
-	svc, groupID, email, actor, ok := h.resolveSingleShareMutation(w, r)
+	svc, owner, email, ok := h.resolveSingleShareMutation(w, r)
 	if !ok {
 		return
 	}
-
-	err := svc.DeleteShare(r.Context(), groupID, email, actor)
-	if errors.Is(err, entrypoint.ErrShareNotFound) {
-		writeError(w, http.StatusNotFound, "share not found")
-		return
-	}
-	if err != nil {
-		h.logger.Error("delete share error", "groupID", groupID, "error", err)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
+	if fail := h.deleteShare(r.Context(), svc, owner, email); fail != nil {
+		fail.write(w)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

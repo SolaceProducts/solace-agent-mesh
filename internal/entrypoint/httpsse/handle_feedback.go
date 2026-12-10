@@ -6,12 +6,15 @@
 package httpsse
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/dbutil"
@@ -42,11 +45,12 @@ type feedbackHandler struct {
 }
 
 type SubmitFeedbackRequest struct {
-	TaskID           string  `json:"taskId"`
-	SessionID        string  `json:"sessionId"`
-	FeedbackType     string  `json:"feedbackType"`
-	FeedbackText     *string `json:"feedbackText"`
-	ShareTaskContent bool    `json:"shareTaskContent"`
+	TaskID             string  `json:"taskId"`
+	SessionID          string  `json:"sessionId"`
+	FeedbackType       string  `json:"feedbackType"`
+	FeedbackText       *string `json:"feedbackText"`
+	ShareTaskContent   bool    `json:"shareTaskContent"`
+	IgnoreShareContent bool    `json:"-"`
 }
 
 type FeedbackResponse struct {
@@ -139,23 +143,37 @@ func (h *feedbackHandler) handleSubmit(w http.ResponseWriter, r *http.Request) {
 
 	userID := resolveUserID(r, h.core)
 
-	subject, ok := h.resolveOwnedTaskSubject(w, r, req.TaskID, userID)
-	if !ok {
-		return
-	}
-	if !h.requireOwnedFeedbackSession(w, r, req, userID) {
+	feedback, fail := h.recordFeedback(r.Context(), userID, req)
+	if fail != nil {
+		writeError(w, fail.status, fail.message)
 		return
 	}
 
-	result, err := entrypoint.RecordFeedback(r.Context(), h.feedbackRepo, store.FeedbackSubmission{
-		SessionID:      req.SessionID,
-		TaskID:         req.TaskID,
-		UserID:         userID,
-		Rating:         req.FeedbackType,
-		Comment:        req.FeedbackText,
-		SubjectID:      subject.ID,
-		SubjectType:    subject.Type,
-		EntrypointType: store.EntrypointTypeWebUI,
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":     feedback.ID,
+		"status": "received",
+	})
+}
+
+func (h *feedbackHandler) recordFeedback(ctx context.Context, userID string, req SubmitFeedbackRequest) (*store.Feedback, *sessionFailure) {
+	subject, fail := h.resolveOwnedTaskSubject(ctx, req.TaskID, userID)
+	if fail != nil {
+		return nil, fail
+	}
+	if fail := h.requireOwnedFeedbackSession(ctx, req, userID); fail != nil {
+		return nil, fail
+	}
+
+	result, err := entrypoint.RecordFeedback(ctx, h.feedbackRepo, store.FeedbackSubmission{
+		SessionID:          req.SessionID,
+		TaskID:             req.TaskID,
+		UserID:             userID,
+		Rating:             req.FeedbackType,
+		Comment:            req.FeedbackText,
+		IgnoreShareContent: req.IgnoreShareContent,
+		SubjectID:          subject.ID,
+		SubjectType:        subject.Type,
+		EntrypointType:     store.EntrypointTypeWebUI,
 	}, entrypoint.FeedbackPublishParams{
 		Core:           h.core,
 		TaskRepo:       h.taskRepo,
@@ -165,61 +183,46 @@ func (h *feedbackHandler) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	})
 	switch {
 	case errors.Is(err, store.ErrFeedbackConflict):
-		writeError(w, http.StatusConflict, msgFeedbackAlreadySubmitted)
-		return
+		return nil, failSession(http.StatusConflict, msgFeedbackAlreadySubmitted)
 	case err != nil:
-		h.logger.Error("save feedback error", "taskID", req.TaskID, "error", err)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
-		return
+		return nil, logFailure(h.logger, http.StatusInternalServerError, msgInternalErr, "save feedback error", err, "taskID", req.TaskID)
 	}
-	feedback := result.Feedback
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"id":     feedback.ID,
-		"status": "received",
-	})
+	return result.Feedback, nil
 }
 
-func (h *feedbackHandler) resolveOwnedTaskSubject(w http.ResponseWriter, r *http.Request, taskID, userID string) (entrypoint.FeedbackSubject, bool) {
-	subject, task, err := entrypoint.FeedbackSubjectForTask(r.Context(), h.taskRepo, taskID)
-	if task != nil && task.UserID != userID {
+func (h *feedbackHandler) resolveOwnedTaskSubject(ctx context.Context, taskID, userID string) (entrypoint.FeedbackSubject, *sessionFailure) {
+	subject, task, err := entrypoint.FeedbackSubjectForTask(ctx, h.taskRepo, taskID)
+	if task != nil && !artifact.SameOwner(task.UserID, userID) {
 		warnTaskAccessDenied(h.logger, userID, taskID, denyWriteNotOwner)
-		writeError(w, http.StatusNotFound, taskNotFoundMsg)
-		return entrypoint.FeedbackSubject{}, false
+		return entrypoint.FeedbackSubject{}, failSession(http.StatusNotFound, taskNotFoundMsg)
 	}
 	switch {
 	case errors.Is(err, entrypoint.ErrFeedbackTaskNotFound):
 		h.logger.Warn("feedback rejected: task not found", "taskID", taskID, "userID", userID)
-		writeError(w, http.StatusNotFound, taskNotFoundMsg)
+		return entrypoint.FeedbackSubject{}, failSession(http.StatusNotFound, taskNotFoundMsg)
 	case errors.Is(err, entrypoint.ErrFeedbackTaskUnclassified):
 		h.logger.Warn("feedback rejected: task has no classified handler to attribute", "taskID", taskID, "userID", userID)
-		writeError(w, http.StatusNotFound, taskNotFoundMsg)
+		return entrypoint.FeedbackSubject{}, failSession(http.StatusNotFound, taskNotFoundMsg)
 	case err != nil:
-		h.logger.Error("get task error", "taskID", taskID, "error", err)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
-	default:
-		return subject, true
+		return entrypoint.FeedbackSubject{}, logFailure(h.logger, http.StatusInternalServerError, msgInternalErr, "get task error", err, "taskID", taskID)
 	}
-	return entrypoint.FeedbackSubject{}, false
+	return subject, nil
 }
 
-func (h *feedbackHandler) requireOwnedFeedbackSession(w http.ResponseWriter, r *http.Request, req SubmitFeedbackRequest, userID string) bool {
-	session, err := h.sessRepo.GetByID(r.Context(), req.SessionID)
+func (h *feedbackHandler) requireOwnedFeedbackSession(ctx context.Context, req SubmitFeedbackRequest, userID string) *sessionFailure {
+	session, err := h.sessRepo.GetByID(ctx, req.SessionID)
 	if err != nil {
-		h.logger.Error("get session error", "sessionID", req.SessionID, "taskID", req.TaskID, "error", err)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
-		return false
+		return logFailure(h.logger, http.StatusInternalServerError, msgInternalErr, "get session error", err, "sessionID", req.SessionID, "taskID", req.TaskID)
 	}
 	switch {
 	case session == nil:
 		h.logger.Warn("feedback rejected: session not found", "sessionID", req.SessionID, "taskID", req.TaskID, "userID", userID)
-	case session.UserID != userID:
+	case !artifact.SameOwner(session.UserID, userID):
 		h.logger.Warn(msgFeedbackSessionNotOwned, "sessionID", req.SessionID, "taskID", req.TaskID, "userID", userID)
 	default:
-		return true
+		return nil
 	}
-	writeError(w, http.StatusNotFound, sessionNotFoundMsg)
-	return false
+	return failSession(http.StatusNotFound, sessionNotFoundMsg)
 }
 
 func (h *feedbackHandler) handleList(w http.ResponseWriter, r *http.Request) {
@@ -254,11 +257,10 @@ func (h *feedbackHandler) handleList(w http.ResponseWriter, r *http.Request) {
 	}
 
 	offset := (page - 1) * pageSize
-	feedbacks, err := h.feedbackRepo.Search(r.Context(), userID, startDate, endDate,
-		taskID, sessionID, rating, pageSize, offset)
+	feedbacks, err := h.feedbackRepo.Search(r.Context(),
+		store.FeedbackFilter{UserID: userID, StartDate: startDate, EndDate: endDate, TaskID: taskID, SessionID: sessionID, Rating: rating}, pageSize, offset)
 	if err != nil {
-		h.logger.Error("search feedback error", "error", err)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
+		writeInternalError(w, h.logger, msgInternalErr, "search feedback error", err)
 		return
 	}
 
@@ -284,20 +286,27 @@ func (h *feedbackHandler) handleList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *feedbackHandler) requireFilterTaskOwned(w http.ResponseWriter, r *http.Request, taskID, userID string) bool {
-	task, ok := loadTaskForOwnership(w, r, h.taskRepo, h.logger, taskID)
-	if !ok {
-		return false
-	}
-	if task == nil {
-		writeError(w, http.StatusNotFound, taskNotFoundMsg)
-		return false
-	}
-	if task.UserID != userID {
-		warnTaskAccessDenied(h.logger, userID, taskID, denyReadNotOwner)
-		writeError(w, http.StatusNotFound, taskNotFoundMsg)
+	if fail := h.checkFilterTaskOwned(r.Context(), taskID, userID); fail != nil {
+		writeError(w, fail.status, fail.message)
 		return false
 	}
 	return true
+}
+
+func (h *feedbackHandler) checkFilterTaskOwned(ctx context.Context, taskID, userID string) *sessionFailure {
+	task, err := h.taskRepo.GetByID(ctx, taskID)
+	if err != nil {
+		logOwnershipPreflightError(h.logger, taskID, err)
+		return failSession(http.StatusInternalServerError, errInternal)
+	}
+	if task == nil {
+		return failSession(http.StatusNotFound, taskNotFoundMsg)
+	}
+	if !artifact.SameOwner(task.UserID, userID) {
+		warnTaskAccessDenied(h.logger, userID, taskID, denyReadNotOwner)
+		return failSession(http.StatusNotFound, taskNotFoundMsg)
+	}
+	return nil
 }
 
 func (h *feedbackHandler) resolveSubjectName(subjectID, subjectType string) string {
@@ -380,8 +389,7 @@ func (h *feedbackHandler) handleListCrossUser(w http.ResponseWriter, r *http.Req
 		pageSize, (page-1)*pageSize,
 	)
 	if err != nil {
-		h.logger.Error("list cross-user feedback", "error", err)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
+		writeInternalError(w, h.logger, msgInternalErr, "list cross-user feedback", err)
 		return
 	}
 

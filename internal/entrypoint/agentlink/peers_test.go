@@ -68,6 +68,7 @@ func (r *rig) peerAnswers(peerTaskID string, kind string, payload []byte) {
 }
 
 func TestAPeerCallSendsTheRequestANativeAgentSends(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	requests := r.listen(a2a.AgentRequestTopic(testNS, peerName))
@@ -108,6 +109,7 @@ func TestAPeerCallSendsTheRequestANativeAgentSends(t *testing.T) {
 }
 
 func TestAPeersProgressIsForwardedIntoTheCallingTaskAndItsAnswerReturned(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	status := r.listen(statusTopic("T1"))
@@ -133,6 +135,7 @@ func TestAPeersProgressIsForwardedIntoTheCallingTaskAndItsAnswerReturned(t *test
 }
 
 func TestAPeersFailureOrRefusalComesBackAsItsResult(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	requests := r.listen(a2a.AgentRequestTopic(testNS, peerName))
@@ -200,6 +203,7 @@ func TestAPeerCallIsRefusedForAnUnconfiguredPeerAForeignTaskOrAUserWhoMayNotInvo
 }
 
 func TestAPeerCallCanBeCancelledAndEndsWithItsTask(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	requests := r.listen(a2a.AgentRequestTopic(testNS, peerName))
@@ -218,6 +222,7 @@ func TestAPeerCallCanBeCancelledAndEndsWithItsTask(t *testing.T) {
 }
 
 func TestAnAgentIsToldItsPeersAsTheyComeAndGo(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	r.offTheMesh()
 	c, _, err := r.dial(agentName, token)
@@ -254,6 +259,7 @@ func TestAnAgentIsToldItsPeersAsTheyComeAndGo(t *testing.T) {
 }
 
 func TestTwoLinkAgentsCallEachOther(t *testing.T) {
+	t.Parallel()
 	r := newRigAgents(t, []any{
 		map[string]any{"name": agentName, "token_sha256": digest(token), "peers": []any{peerName}},
 		map[string]any{"name": peerName, "token_sha256": digest(peerToken), "peers": []any{agentName}},
@@ -291,6 +297,7 @@ func hasSubtask(r *rig, subtaskID string) bool {
 }
 
 func TestAPeersPromptIsRelayedToTheUserAndTheAnswerBackToThePeer(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	status := r.listen(statusTopic("T1"))
@@ -343,6 +350,7 @@ func (identityRequired) AuthorizeAgent(_ context.Context, identity *auth.Identit
 }
 
 func TestAPeerCallOfATaskWithoutAnIdentityIsLeftToTheAuthorizer(t *testing.T) {
+	t.Parallel()
 	r := newRigAuth(t, []any{map[string]any{"name": agentName, "token_sha256": digest(token), "peers": []any{peerName}}},
 		emptyTokenAuth{}, identityRequired{})
 	c := r.connect()
@@ -355,6 +363,7 @@ func TestAPeerCallOfATaskWithoutAnIdentityIsLeftToTheAuthorizer(t *testing.T) {
 }
 
 func TestAPeerResultLargerThanTheFrameLimitIsCutToFitWithItsDataDropped(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	r.adapter.cfg.MaxFrameBytes = 8 << 10
 	c := r.connect()
@@ -372,6 +381,7 @@ func TestAPeerResultLargerThanTheFrameLimitIsCutToFitWithItsDataDropped(t *testi
 }
 
 func TestAPeersToolFailureAndArtifactNoticesDoNotReachTheAgent(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	requests := r.listen(a2a.AgentRequestTopic(testNS, peerName))
@@ -393,6 +403,7 @@ func TestAPeersToolFailureAndArtifactNoticesDoNotReachTheAgent(t *testing.T) {
 }
 
 func TestAPeersOutputWithFileLikeKeysReachesTheAgent(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	requests := r.listen(a2a.AgentRequestTopic(testNS, peerName))
@@ -405,6 +416,7 @@ func TestAPeersOutputWithFileLikeKeysReachesTheAgent(t *testing.T) {
 }
 
 func TestAPeersLongReplyIsCutByTheRedactorAndMarkedTruncated(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	requests := r.listen(a2a.AgentRequestTopic(testNS, peerName))
@@ -431,6 +443,7 @@ func TestAPeersLongReplyIsCutByTheRedactorAndMarkedTruncated(t *testing.T) {
 }
 
 func TestAToolNamedLikeADelegationIsPublishedUnderAPrefixUnlessItCallsAConfiguredPeer(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	status := r.listen(statusTopic("T1"))
@@ -461,6 +474,7 @@ func TestAToolNamedLikeADelegationIsPublishedUnderAPrefixUnlessItCallsAConfigure
 }
 
 func TestAPeersReplyIsMarkedTruncatedOnlyWhenTheRedactorCutIt(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	requests := r.listen(a2a.AgentRequestTopic(testNS, peerName))
@@ -490,6 +504,7 @@ func TestAPeersReplyIsMarkedTruncatedOnlyWhenTheRedactorCutIt(t *testing.T) {
 }
 
 func TestAPeersDataPartWithOtherMetadataReachesTheAgent(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	requests := r.listen(a2a.AgentRequestTopic(testNS, peerName))
@@ -524,6 +539,7 @@ func TestAPeerCallToAConfiguredPeerThatIsNotOnTheMeshIsRefusedAtOnceAndWarnedOnc
 }
 
 func TestAPeerCallToAWakeAgentOfTheSameLinkThatIsNotListedReachesItsQueue(t *testing.T) {
+	t.Parallel()
 	const sleeper = "claims-sleeper"
 	r := newRigAgents(t, []any{
 		map[string]any{"name": agentName, "token_sha256": digest(token), "peers": []any{peerName, sleeper}},
@@ -538,6 +554,7 @@ func TestAPeerCallToAWakeAgentOfTheSameLinkThatIsNotListedReachesItsQueue(t *tes
 }
 
 func TestAPeersLongTextOrErrorIsTruncatedEvenWhenItsCutHidesTheMark(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	requests := r.listen(a2a.AgentRequestTopic(testNS, peerName))
@@ -556,6 +573,7 @@ func TestAPeersLongTextOrErrorIsTruncatedEvenWhenItsCutHidesTheMark(t *testing.T
 }
 
 func TestAPeerCallToAnUnlistedAgentOfTheSameLinkThatCannotBeWokenIsRefused(t *testing.T) {
+	t.Parallel()
 	for name, sibling := range map[string]map[string]any{
 		"no wake":  {},
 		"disabled": {"enabled": false, "wake": map[string]any{"url": "http://127.0.0.1:1/wake", "on_start": false}},
@@ -582,6 +600,7 @@ func TestAPeerCallToAnUnlistedAgentOfTheSameLinkThatCannotBeWokenIsRefused(t *te
 }
 
 func TestTheGatewayReplyCallbacksOfAnAdapterThatNeverInitializedDoNotPanic(t *testing.T) {
+	t.Parallel()
 	adapter, err := New(map[string]any{"agents": []any{map[string]any{"name": agentName, "token_sha256": digest(token)}}})
 	if err != nil {
 		t.Fatal(err)

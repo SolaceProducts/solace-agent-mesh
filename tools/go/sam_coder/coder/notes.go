@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 )
 
+const elisionNotePrefix = "Older tool output was trimmed to save context."
+
 const (
 	notesReminderSteps  = 8
 	notesReviewMinSteps = 10
@@ -48,7 +50,7 @@ func (n *notesKeeper) reminder(step int) string {
 }
 
 func (n *notesKeeper) afterElision() string {
-	return fmt.Sprintf("Older tool output was trimmed to save context. Read %s to recover what you found and what is still open before you continue.", n.rel)
+	return fmt.Sprintf(elisionNotePrefix+" Read %s to recover what you found and what is still open before you continue.", n.rel)
 }
 
 func (n *notesKeeper) review(stepsLeft int) string {

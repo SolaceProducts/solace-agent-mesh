@@ -42,6 +42,7 @@ func sameJSON(t *testing.T, got, want []byte) {
 }
 
 func TestAnApprovalPromptShowsSAMsApprovalScreenAndReturnsTheAnswer(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	status := r.listen(statusTopic("T1"))
@@ -107,6 +108,7 @@ func approvalScreenMessage(t *testing.T, tool, message string) (string, string) 
 }
 
 func TestAnApprovalMessageIsShownAsWrittenAndNeverExecutedAsATemplate(t *testing.T) {
+	t.Parallel()
 	const message = "Pay {{range .rows}}{{range $.rows}}{{range $.rows}}{{.}}{{end}}{{end}}{{end}}?"
 	if shown, _ := approvalScreenMessage(t, "pay_claim", message); shown != message {
 		t.Fatalf("the approval message was shown as %d bytes: %.80q", len(shown), shown)
@@ -114,6 +116,7 @@ func TestAnApprovalMessageIsShownAsWrittenAndNeverExecutedAsATemplate(t *testing
 }
 
 func TestAnApprovalsMessageAndToolAreRedactedAndCapped(t *testing.T) {
+	t.Parallel()
 	shown, _ := approvalScreenMessage(t, "pay_claim", "Call https://api.example.com/pay?api_key=abcdef123456&amount=120 "+strings.Repeat("y", 4096))
 	if strings.Contains(shown, "abcdef123456") || !strings.Contains(shown, "amount=120") || len(shown) > 1024 {
 		t.Fatalf("the approval message was shown as %d bytes: %.120q", len(shown), shown)
@@ -124,6 +127,7 @@ func TestAnApprovalsMessageAndToolAreRedactedAndCapped(t *testing.T) {
 }
 
 func TestQuestionAnswersComeBackInQuestionOrder(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	status := r.listen(statusTopic("T1"))
@@ -155,6 +159,7 @@ func TestQuestionAnswersComeBackInQuestionOrder(t *testing.T) {
 }
 
 func TestACancelledPromptIsAnsweredCancelledWithNoAnswers(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	c.send(map[string]any{"type": typePrompt, "taskId": "T1", "requestId": "q-1", "questions": []any{map[string]any{"question": "Which policy?"}}})
@@ -170,6 +175,7 @@ func TestACancelledPromptIsAnsweredCancelledWithNoAnswers(t *testing.T) {
 }
 
 func TestAPromptNobodyAnswersTimesOut(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	c.send(approvalPrompt("hil-approval-1", 0.2))
@@ -181,6 +187,7 @@ func TestAPromptNobodyAnswersTimesOut(t *testing.T) {
 }
 
 func TestAPromptOnATaskWithNoStatusStreamIsAnsweredCancelled(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", map[string]string{a2a.PropA2AStatusTopic: ""})
 	c.send(approvalPrompt("hil-approval-1", 600))
@@ -190,6 +197,7 @@ func TestAPromptOnATaskWithNoStatusStreamIsAnsweredCancelled(t *testing.T) {
 }
 
 func TestAnAnswerFromSomeoneOtherThanTheTasksUserIsRefused(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	status := r.listen(statusTopic("T1"))
@@ -204,6 +212,7 @@ func TestAnAnswerFromSomeoneOtherThanTheTasksUserIsRefused(t *testing.T) {
 }
 
 func TestPromptsAreCheckedAndBounded(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	question := []any{map[string]any{"question": "Which?"}}
@@ -237,6 +246,7 @@ func TestPromptsAreCheckedAndBounded(t *testing.T) {
 }
 
 func TestAPromptOnAChannelThatCannotShowItIsAnsweredCancelledAtOnce(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	if task := r.taskOn(c, "T0", nil); !task.Task.CanPromptUser {
 		t.Fatalf("a chat task says it cannot prompt: %s", task.Raw)
@@ -254,6 +264,7 @@ func TestAPromptOnAChannelThatCannotShowItIsAnsweredCancelledAtOnce(t *testing.T
 }
 
 func TestAPromptIsBoundedAsAskUserQuestionBoundsItsQuestions(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	question := func(q map[string]any) map[string]any {
@@ -320,6 +331,7 @@ func TestAPromptForATaskThatIsNotOpenIsRefusedBeforeItsScreenIsBuilt(t *testing.
 }
 
 func TestAQuestionPromptsTextsAreRedacted(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	status := r.listen(statusTopic("T1"))
@@ -333,6 +345,7 @@ func TestAQuestionPromptsTextsAreRedacted(t *testing.T) {
 }
 
 func TestAMultiSelectQuestionIsAnsweredWithTheChoicesJoined(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	status := r.listen(statusTopic("T1"))

@@ -81,6 +81,7 @@ func TestExperiments_PatchMergesAndNullClears(t *testing.T) {
 	body["evaluatorIds"] = f.evaluators[:2]
 	body["primaryEvaluatorId"] = f.evaluators[1]
 	body["runAs"] = "nightly-evals"
+	f.api.seedServiceAccount("system:nightly-evals")
 	body["models"] = []map[string]any{{"modelConfigId": missingID, "model": "gpt-4o", "alias": "general"}}
 	created := expectCreated[Experiment](t, f.api.call(http.MethodPost, experimentsPath, body), "evaluations/experiments")
 	if created.RunAs == nil || *created.RunAs != "system:nightly-evals" {

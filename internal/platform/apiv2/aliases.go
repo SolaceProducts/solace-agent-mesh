@@ -31,6 +31,7 @@ type (
 	Accepted        = apicontract.Accepted
 	Download        = apicontract.Download
 	FileResponse    = apicontract.FileResponse
+	StreamedFile    = apicontract.StreamedFile
 	HTMLPage        = apicontract.HTMLPage
 	CallerError     = apicontract.CallerError
 	LocatedError    = apicontract.LocatedError

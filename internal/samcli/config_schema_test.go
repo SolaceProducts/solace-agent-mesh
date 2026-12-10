@@ -649,7 +649,7 @@ func TestConfigSchemaShowEntrypoint_HidesInternalDetails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("show entrypoint: %v", err)
 	}
-	for _, want := range []string{"# Kind: `entrypoint`", "- `slack`", "- `whatsapp`"} {
+	for _, want := range []string{"# Kind: `entrypoint`", "- `slack`", "- `whatsapp`", "- `google_chat`"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("expected released entrypoint schema content %q, got:\n%s", want, out)
 		}
@@ -659,7 +659,6 @@ func TestConfigSchemaShowEntrypoint_HidesInternalDetails(t *testing.T) {
 		"POST /entrypoints",
 		"map[string]any",
 		"- `email`",
-		"- `google_chat`",
 	} {
 		if strings.Contains(out, banned) {
 			t.Errorf("entrypoint schema leaks %q:\n%s", banned, out)

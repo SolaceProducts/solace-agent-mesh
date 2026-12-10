@@ -142,6 +142,7 @@ func TestActivityWatchLoop_ReannouncesUntilStopped(t *testing.T) {
 }
 
 func TestAdapterStartStop_RunsTheAnnounceLoop(t *testing.T) {
+	t.Parallel()
 	adapter, _, _ := setupTestAdapter(t)
 	pub := &recordingPublisher{}
 	adapter.streamPub = pub

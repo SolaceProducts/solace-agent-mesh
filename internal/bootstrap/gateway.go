@@ -140,22 +140,6 @@ func BuildGatewayRuntimeOptions(ctx context.Context, rootCfg map[string]any, app
 		logger.Warn("no artifact_service configured in any gateway app; artifact features will be disabled (chat attachments, file previews, embed resolution, slack/email uploads, session artifact listing)")
 	}
 
-	for _, app := range apps {
-		svcCfg, ok := app.AppConfig["volume_service"].(map[string]any)
-		if !ok {
-			continue
-		}
-		if !samapp.VolumeServiceConfigEnabled(svcCfg) {
-			break
-		}
-		svc, err := samapp.CreateVolumeService(svcCfg)
-		if err != nil {
-			return nil, fmt.Errorf("create volume service for app %q: %w", app.Name, err)
-		}
-		opts = append(opts, runtime.WithVolumes(svc))
-		break
-	}
-
 	flagRegistry := features.NewRegistry(cfg.featureRegistryOpts...)
 	if err := features.LoadFlags(flagRegistry); err != nil {
 		return nil, fmt.Errorf("load feature flags: %w", err)
@@ -166,6 +150,14 @@ func BuildGatewayRuntimeOptions(ctx context.Context, rootCfg map[string]any, app
 		}
 	}
 	opts = append(opts, runtime.WithFeatureRegistry(flagRegistry))
+
+	if volSvcCfg := resolveVolumeServiceConfig(rootCfg, apps, flagRegistry.IsEnabled(volumesFeatureKey)); volSvcCfg != nil {
+		svc, err := samapp.CreateVolumeServiceWithArtifacts(volSvcCfg, volumeServiceArtifactConfig(rootCfg, apps))
+		if err != nil {
+			return nil, fmt.Errorf("create volume service: %w", err)
+		}
+		opts = append(opts, runtime.WithVolumes(svc))
+	}
 
 	opts = append(opts, GatewayUsageReporterOptions(ctx, primary.AppConfig, logger)...)
 

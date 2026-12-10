@@ -111,6 +111,21 @@ func (r *ProjectRepo) ListAccessible(ctx context.Context, userID string, sharedI
 	return dbutil.QueryRowPtrs[Project](ctx, r.db, query, args...)
 }
 
+func (r *ProjectRepo) ListAccessiblePage(ctx context.Context, userID string, sharedIDs []string, limit, offset int) ([]*Project, int, error) {
+	where, args := "WHERE deleted_at IS NULL AND user_id = ?", []any{userID}
+	if len(sharedIDs) > 0 {
+		placeholders := make([]string, len(sharedIDs))
+		for i, id := range sharedIDs {
+			placeholders[i] = "?"
+			args = append(args, id)
+		}
+		where = "WHERE deleted_at IS NULL AND (user_id = ? OR id IN (" + strings.Join(placeholders, ", ") + "))"
+	}
+	return listPageWithDerivedTotal[Project](ctx, r.db,
+		`id, name, user_id, description, system_prompt, default_agent_id, is_pinned, created_at, updated_at, deleted_at, deleted_by`,
+		"projects", where, "created_at DESC, id DESC", args, limit, offset, "ProjectRepo.ListAccessiblePage")
+}
+
 func (r *ProjectRepo) SoftDeleteSessionsByProjectForUsers(ctx context.Context, projectID string, userIDs []string) error {
 	if len(userIDs) == 0 {
 		return nil

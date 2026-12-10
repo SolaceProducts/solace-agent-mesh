@@ -6,6 +6,10 @@
 package harness
 
 import (
+	"io"
+	"maps"
+	"net/http"
+	"net/url"
 	"slices"
 	"testing"
 
@@ -18,6 +22,8 @@ type ExpectedRendering struct {
 	TableRows []int `yaml:"table_rows"`
 
 	Cards []string `yaml:"cards"`
+
+	Downloads map[string]string `yaml:"downloads"`
 }
 
 const (
@@ -31,7 +37,8 @@ func (h *TestHarness) AssertRendering(t *testing.T, collected []CollectedEvent) 
 	if expected == nil {
 		return
 	}
-	if _, ok := h.gateway.(*HTTPGateway); !ok {
+	gateway, ok := h.gateway.(*HTTPGateway)
+	if !ok {
 		t.Error("expected_rendering requires go-http gateway mode")
 		return
 	}
@@ -78,5 +85,45 @@ func (h *TestHarness) AssertRendering(t *testing.T, collected []CollectedEvent) 
 	}
 	if expected.Cards != nil && !slices.Equal(cards, expected.Cards) {
 		t.Errorf("expected_rendering: cards = %v, want %v", cards, expected.Cards)
+	}
+	for _, filename := range slices.Sorted(maps.Keys(expected.Downloads)) {
+		assertRenderedArtifactDownload(t, gateway, h.effectiveUserID(), filename, expected.Downloads[filename])
+	}
+}
+
+func assertRenderedArtifactDownload(t *testing.T, gateway *HTTPGateway, userID, filename, want string) {
+	t.Helper()
+	gateway.mu.Lock()
+	sessionID := gateway.lastSessionID
+	gateway.mu.Unlock()
+	if sessionID == "" {
+		t.Errorf("expected_rendering: download %q: task has no session ID", filename)
+		return
+	}
+
+	endpoint := gateway.baseURL + "/api/v1/artifacts/" + url.PathEscape(sessionID) + "/" + url.PathEscape(filename)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, endpoint, nil)
+	if err != nil {
+		t.Errorf("expected_rendering: download %q: create request: %v", filename, err)
+		return
+	}
+	req.Header.Set("X-SAM-User-ID", userID)
+	resp, err := gateway.client.Do(req)
+	if err != nil {
+		t.Errorf("expected_rendering: download %q: %v", filename, err)
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("expected_rendering: download %q status = %d, want %d", filename, resp.StatusCode, http.StatusOK)
+		return
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Errorf("expected_rendering: download %q: read body: %v", filename, err)
+		return
+	}
+	if string(body) != want {
+		t.Errorf("expected_rendering: download %q content mismatch (got %d bytes, want %d)", filename, len(body), len(want))
 	}
 }

@@ -184,15 +184,31 @@ func TestEvalRunResultRepo_CreateWithFiles(t *testing.T) {
 	seed := seedEvalRun(t, db, "running")
 	results := NewEvalRunResultRepo(db)
 	res := &EvalRunResult{RunID: seed.runID, ExampleID: seed.exampleID}
+	agentFiles := EvalFileDeletes{AgentSessions: []EvalAgentSession{{AgentName: "agent", UserID: "u", SessionID: "task-1"}}}
+	var recorded EvalFileDeletes
 	if err := results.CreateWithFiles(ctx, res, func(context.Context) {
 		key := "k"
 		res.ExecutionDataKey = &key
-	}); err != nil {
+	}, agentFiles, recordInto(&recorded)); err != nil {
 		t.Fatal(err)
 	}
 	got, err := results.GetByID(ctx, res.ID)
 	if err != nil || got.ExecutionDataKey == nil || *got.ExecutionDataKey != "k" {
 		t.Errorf("saved row = %+v, %v; want the key the files step recorded", got, err)
+	}
+	if len(recorded.AgentSessions) != 1 || recorded.AgentSessions[0].SessionID != "task-1" {
+		t.Errorf("recorded deletes = %+v, want the trial's agent session", recorded)
+	}
+	if n := outboxCount(t, db); n != 1 {
+		t.Errorf("outbox events = %d, want 1: the saved trial deletes the agent's files", n)
+	}
+
+	bare := &EvalRunResult{RunID: seed.runID, ExampleID: seed.exampleID, TrialIndex: 2}
+	if err := results.CreateWithFiles(ctx, bare, nil, agentFiles, recordInto(&recorded)); err != nil {
+		t.Fatal(err)
+	}
+	if n := outboxCount(t, db); n != 2 {
+		t.Errorf("outbox events = %d, want 2: a trial saved without files still deletes the agent's files", n)
 	}
 
 	if _, err := db.ExecContext(ctx, `DELETE FROM eval_runs WHERE id = ?`, seed.runID); err != nil {
@@ -200,11 +216,14 @@ func TestEvalRunResultRepo_CreateWithFiles(t *testing.T) {
 	}
 	wrote := false
 	late := &EvalRunResult{RunID: seed.runID, ExampleID: seed.exampleID, TrialIndex: 1}
-	if err := results.CreateWithFiles(ctx, late, func(context.Context) { wrote = true }); err == nil {
+	if err := results.CreateWithFiles(ctx, late, func(context.Context) { wrote = true }, agentFiles, recordInto(&recorded)); err == nil {
 		t.Error("a trial of a deleted run was saved")
 	}
 	if wrote {
 		t.Error("a trial of a deleted run wrote files")
+	}
+	if n := outboxCount(t, db); n != 2 {
+		t.Errorf("outbox events = %d, want 2: a trial that was not saved deletes nothing", n)
 	}
 }
 

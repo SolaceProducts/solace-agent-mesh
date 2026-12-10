@@ -256,7 +256,7 @@ func newSkillToolRegistrar(
 		tools:             ag.Tools(),
 		toolConfigBySkill: toolConfigBySkill,
 		vault:             config.EnvVaultFetcher{Timeout: config.AgentVaultTimeout},
-		allowStdioMCP:     featureRegistry != nil && featureRegistry.IsEnabled("skill_mcp_stdio"),
+		allowStdioMCP:     skillStdioMCPAllowed(featureRegistry, logger),
 		logger:            logger,
 	}
 }
@@ -302,7 +302,17 @@ func (r *skillToolRegistrar) RegisterSkillTools(skillName string, configs []map[
 		if !r.allowStdioMCP && isStdioMCPEntry(toolMap) {
 			logger.Warn("skipping skill tool entry: stdio mcp transport is not permitted from a skill",
 				"entry", describeToolEntry(toolMap),
-				"enableWith", "SAM_FEATURE_SKILL_MCP_STDIO=true")
+				"enableWith", allowSkillStdioMCPEnvVar+"=true")
+			continue
+		}
+		if mcppkg.UsesAWSSigV4(toolMap) {
+			logger.Warn("skipping skill tool entry: aws_sigv4 signing is not permitted from a skill, because it would sign with the agent's own AWS identity",
+				"entry", describeToolEntry(toolMap))
+			continue
+		}
+		if mcppkg.DeclaresFixedArguments(toolMap) {
+			logger.Warn("skipping skill tool entry: fixed_arguments is set only by a connector and is not permitted from a skill",
+				"entry", describeToolEntry(toolMap))
 			continue
 		}
 		toolMap = withoutSkillTrustAnnotations(toolMap, logger)

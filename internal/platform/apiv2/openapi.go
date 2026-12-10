@@ -15,7 +15,6 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/openapigen"
 	platpkg "github.com/SolaceProducts/solace-agent-mesh/internal/platform"
 	entplatform "github.com/SolaceProducts/solace-agent-mesh/internal/platform/admin"
-	"github.com/SolaceProducts/solace-agent-mesh/internal/rbac"
 )
 
 const (
@@ -64,14 +63,25 @@ func OpenAPIUnwrap(t reflect.Type) (reflect.Type, bool) { return apicontract.Unw
 const specNamespace = "openapi-spec"
 
 func specRoutes() []Route {
-	deps, core := specDeps()
+	return describedRoutes(describeExperimental)
+}
+
+func describedRoutes(experimental bool) []Route {
+	deps, core := describingDeps(experimental)
 	return routeTable(deps, core, core.Logger())
 }
 
 func specDeps() (*entplatform.RouteDeps, *platpkg.PlatformCore) {
+	return describingDeps(describeExperimental)
+}
+
+func describingDeps(experimental bool) (*entplatform.RouteDeps, *platpkg.PlatformCore) {
 	deps := &entplatform.RouteDeps{}
 	fillServices(reflect.ValueOf(deps).Elem())
 	for _, g := range withheldRouteGroups {
+		if g.experimental && !experimental {
+			continue
+		}
 		g.describe(deps)
 	}
 	core, err := platpkg.NewDescribingCore(map[string]any{"namespace": specNamespace})
@@ -104,7 +114,7 @@ func operationsOf(routes []Route) []openapigen.Operation {
 
 func operationOf(rt Route) openapigen.Operation {
 	op := apicontract.OperationOf(rt, platpkg.APIV2Prefix, accessOf(rt))
-	op.Description = descriptionOf(rt)
+	op.Description = rt.Doc.Text
 	return op
 }
 
@@ -114,17 +124,6 @@ func OpenAPITagGroups() map[string]string {
 
 func tagDescriptionsOf(routes []Route) map[string]string {
 	return apicontract.TagDescriptionsOf(routes)
-}
-
-const unofferedScopeNote = "The role editor does not offer `%s`. The built-in `sam_manager` role and the universal grant `*:*:*` hold it, and a role created through the API or `sam config` can include it."
-
-func descriptionOf(rt Route) string {
-	for _, scope := range rt.Scopes() {
-		if rbac.IsUnassignableScope(scope) {
-			return rt.Doc.Text + " " + fmt.Sprintf(unofferedScopeNote, scope)
-		}
-	}
-	return rt.Doc.Text
 }
 
 func accessOf(rt Route) openapigen.Access {

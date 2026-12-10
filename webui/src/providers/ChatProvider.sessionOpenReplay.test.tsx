@@ -342,7 +342,7 @@ describe("ChatProvider session open", () => {
         expect(gateway.saves).toEqual([]);
     });
 
-    test("opening another session whose lookup is slow does not replay the first one into the cleared chat or save it", async () => {
+    test("opening another session whose lookup is slow finishes the first one's replay in its own session, not in the cleared chat", async () => {
         seed(SESSION, finishedWhileAway.tasks, finishedWhileAway.buffered);
         seed(OTHER_SESSION, [completeTask(OTHER_TASK, "other question", "other answer")]);
         gateway.sessionGetDelayMs[OTHER_SESSION] = 300;
@@ -353,7 +353,8 @@ describe("ChatProvider session open", () => {
         click("open-other");
         await waitForIdleWith("other answer");
 
-        expect(gateway.saves).toEqual([]);
+        expect(gateway.saves).toEqual([TASK]);
+        expect(gateway.tasks.get(OTHER_SESSION)?.map(t => t.id)).toEqual([OTHER_TASK]);
         expect(transcript()).not.toContain(READY);
     });
 

@@ -94,6 +94,8 @@ type AuditLogger interface {
 	LogConsentChange(ctx context.Context, event ConsentChangeEvent)
 
 	LogActivationChange(ctx context.Context, event ActivationChangeEvent)
+
+	LogVolumeChange(ctx context.Context, event VolumeChangeEvent)
 }
 
 type CredentialService interface {
@@ -208,6 +210,25 @@ type ActivationChangeEvent struct {
 	Subject        string
 	FreeModelTerms bool
 	AgreementID    string
+}
+
+const (
+	VolumeChangeCreate = "create"
+	VolumeChangeLink   = "link"
+	VolumeChangeSeed   = "seed"
+	VolumeChangeDelete = "delete"
+	VolumeChangeExpire = "expire"
+)
+
+const VolumeExpirySweepActor = "volume_expiry_sweep"
+
+type VolumeChangeEvent struct {
+	Actor       string
+	VolumeID    string
+	Action      string
+	OwnerID     string
+	CreatorType string
+	CreatorName string
 }
 
 const (

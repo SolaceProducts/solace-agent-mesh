@@ -11,6 +11,7 @@ import { PageLayout } from "@/common/layout/PageLayout";
 
 import { Button } from "@/ui/button";
 
+import { useIsServiceAccountsEnabled } from "@/hooks";
 import type { NavItemProps } from "@/ui";
 
 import { RoleDefaultDialog } from "./RoleDefaultDialog";
@@ -29,10 +30,11 @@ export function UserManagementLayout() {
     const { pathname } = useLocation();
     const activeTab = resolveActiveTab(pathname);
     const [manageDefaultOpen, setManageDefaultOpen] = useState(false);
+    const accountsTab = useIsServiceAccountsEnabled();
 
     const tabs: NavItemProps[] = [
         { id: "claim-mapping", label: "Claim Mappings", isActive: activeTab === "claimMapping", onClick: () => navigate(USER_MANAGEMENT_ROUTES.claimMapping) },
-        { id: "users", label: "Users", isActive: activeTab === "users", onClick: () => navigate(USER_MANAGEMENT_ROUTES.users) },
+        { id: "users", label: accountsTab ? "Accounts" : "Users", isActive: activeTab === "users", onClick: () => navigate(USER_MANAGEMENT_ROUTES.users) },
         { id: "roles", label: "Roles", isActive: activeTab === "roles", onClick: () => navigate(USER_MANAGEMENT_ROUTES.roles) },
     ];
 

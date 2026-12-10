@@ -5,7 +5,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 
-import { restorableBuilderSession } from "../builderSessionRestore";
+import { builderSessionReopenedOnLoad } from "../builderSessionRestore";
 
 const PENDING_AUTO_CREATE_KEY = "sam_builder_pending_autocreate";
 
@@ -28,7 +28,7 @@ function clearStored(): void {
     }
 }
 
-let approvedBeforeThisPageLoad: string | null = storedSessionId !== null && storedSessionId === restorableBuilderSession() ? storedSessionId : null;
+let approvedBeforeThisPageLoad: string | null = storedSessionId !== null && storedSessionId === builderSessionReopenedOnLoad() ? storedSessionId : null;
 let firstSessionSeen = false;
 
 if (storedSessionId !== null && approvedBeforeThisPageLoad === null) clearStored();

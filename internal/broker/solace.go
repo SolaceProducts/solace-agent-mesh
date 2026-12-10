@@ -65,6 +65,9 @@ type SolaceBrokerConfig struct {
 	ReconnectForever bool
 	TLSSkipVerify    bool
 	TrustStorePath   string
+
+	PreferTransportTraceContext  func() bool
+	CreationTraceContextFallback bool
 }
 
 func (cfg SolaceBrokerConfig) reconnectionStrategy() config.RetryStrategy {
@@ -173,6 +176,7 @@ type solaceReceiver struct {
 	maxRedelivery        uint
 	respectTTL           bool
 	quotaMB              uint
+	silentDiscard        bool
 	temporary            bool
 	consumeOnly          bool
 	topics               []string
@@ -239,9 +243,13 @@ func (b *SolaceBroker) enqueuePersistent(sr *solaceReceiver, msg *Message, rx fl
 	}
 }
 
+func (b *SolaceBroker) inboundTraceOptions() inboundTraceOptions {
+	return inboundTraceOptions{preferTransport: b.cfg.PreferTransportTraceContext, creationFallback: b.cfg.CreationTraceContextFallback}
+}
+
 func (b *SolaceBroker) persistentReceiveHandler(sr *solaceReceiver, receiver solace.PersistentMessageReceiver, queueName string) solace.MessageHandler {
 	return func(inMsg message.InboundMessage) {
-		msg := persistentInboundToMessage(inMsg,
+		msg := persistentInboundToMessage(inMsg, b.inboundTraceOptions(),
 			func() { _ = receiver.Ack(inMsg) },
 			func() {
 				if err := receiver.Settle(inMsg, config.PersistentReceiverFailedOutcome); err != nil {
@@ -839,6 +847,7 @@ func (b *SolaceBroker) CreateQueue(name string, opts QueueOptions) (Queue, error
 		maxRedelivery: opts.MaxRedelivery,
 		respectTTL:    opts.RespectTTL,
 		quotaMB:       opts.QuotaMB,
+		silentDiscard: opts.SilentDiscard,
 		onBindState:   opts.OnBindState,
 	}
 	b.receivers[name] = sr
@@ -862,10 +871,10 @@ func (b *SolaceBroker) ProvisionQueue(ctx context.Context, name string, opts Que
 	if svc == nil {
 		return errNotConnected
 	}
-	if opts.MaxRedelivery > 0 || opts.RespectTTL || opts.QuotaMB > 0 {
+	if opts.MaxRedelivery > 0 || opts.RespectTTL || opts.QuotaMB > 0 || opts.SilentDiscard {
 		b.provisionQueueEndpoint(svc, &solaceReceiver{
 			exclusive: opts.Exclusive, maxRedelivery: opts.MaxRedelivery,
-			respectTTL: opts.RespectTTL, quotaMB: opts.QuotaMB,
+			respectTTL: opts.RespectTTL, quotaMB: opts.QuotaMB, silentDiscard: opts.SilentDiscard,
 		}, name)
 	}
 	subs := make([]resource.Subscription, len(topics))
@@ -883,7 +892,7 @@ func (b *SolaceBroker) ProvisionQueue(ctx context.Context, name string, opts Que
 	done := make(chan error, 1)
 	go func() {
 		if err := receiver.Start(); err != nil {
-			done <- fmt.Errorf("solace broker: provision queue %q: start receiver: %w", name, err)
+			done <- fmt.Errorf("solace broker: provision queue %q: start receiver: %w", name, solaceErr(err))
 			return
 		}
 		if err := receiver.Terminate(provisionTerminateGrace(ctx)); err != nil {
@@ -1060,13 +1069,14 @@ func (b *SolaceBroker) BindExisting(name string) (BoundQueue, error) {
 	if err := rx.Start(); err != nil {
 		return nil, fmt.Errorf("solace broker: bind existing queue %q: %w", name, solaceErr(err))
 	}
-	return &solaceBoundQueue{name: name, rx: rx, logger: b.logger}, nil
+	return &solaceBoundQueue{name: name, rx: rx, logger: b.logger, trace: b.inboundTraceOptions()}, nil
 }
 
 type solaceBoundQueue struct {
 	name   string
 	rx     solace.PersistentMessageReceiver
 	logger *slog.Logger
+	trace  inboundTraceOptions
 }
 
 const boundReceiveSlice = 500 * time.Millisecond
@@ -1092,7 +1102,7 @@ func (q *solaceBoundQueue) Receive(ctx context.Context) (*Message, error) {
 		if err != nil {
 			return nil, fmt.Errorf("solace broker: receive from queue %q: %w", q.name, solaceErr(err))
 		}
-		return persistentInboundToMessage(in,
+		return persistentInboundToMessage(in, q.trace,
 			func() { _ = q.rx.Ack(in) },
 			func() {
 				if err := q.rx.Settle(in, config.PersistentReceiverFailedOutcome); err != nil {
@@ -1216,11 +1226,9 @@ func (b *SolaceBroker) Publish(_ context.Context, topic string, msg *Message) er
 		return errNotConnected
 	}
 
-	outMsg, err := svc.MessageBuilder().
-		FromConfigurationProvider(outboundProperties(msg, false)).
-		BuildWithByteArrayPayload(msg.Payload)
+	outMsg, err := buildTracedMessage(b.logger, svc.MessageBuilder().FromConfigurationProvider(outboundProperties(msg, false)), msg)
 	if err != nil {
-		return fmt.Errorf(errBuildMessage, err)
+		return err
 	}
 
 	if err := publisher.Publish(outMsg, resource.TopicOf(topic)); err != nil {
@@ -1243,11 +1251,9 @@ func (b *SolaceBroker) PublishGuaranteed(ctx context.Context, topic string, msg 
 		return err
 	}
 
-	outMsg, err := svc.MessageBuilder().
-		FromConfigurationProvider(outboundProperties(msg, true)).
-		BuildWithByteArrayPayload(msg.Payload)
+	outMsg, err := buildTracedMessage(b.logger, svc.MessageBuilder().FromConfigurationProvider(outboundProperties(msg, true)), msg)
 	if err != nil {
-		return fmt.Errorf(errBuildMessage, err)
+		return err
 	}
 
 	timeout := guaranteedPublishTimeout
@@ -1385,9 +1391,9 @@ func (b *SolaceBroker) RequestReplyInbox(ctx context.Context, topic string, msg 
 	for k, v := range msg.UserProperties {
 		builder = builder.WithProperty(config.MessageProperty(k), v)
 	}
-	outMsg, err := builder.BuildWithByteArrayPayload(msg.Payload)
+	outMsg, err := buildTracedMessage(b.logger, builder, msg)
 	if err != nil {
-		return nil, fmt.Errorf(errBuildMessage, err)
+		return nil, err
 	}
 
 	type result struct {
@@ -1405,7 +1411,7 @@ func (b *SolaceBroker) RequestReplyInbox(ctx context.Context, topic string, msg 
 		if r.err != nil {
 			return nil, fmt.Errorf("solace broker: request-reply to %s: %w", topic, r.err)
 		}
-		return inboundToMessage(r.msg, func() {}, func() {}), nil
+		return inboundToMessage(r.msg, b.inboundTraceOptions(), nil, nil), nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -1441,7 +1447,7 @@ func (b *SolaceBroker) subscribeDirectLocked(sr *solaceReceiver, queueName, topi
 			return fmt.Errorf("solace broker: start receiver: %w", err)
 		}
 		if err := receiver.ReceiveAsync(func(inMsg message.InboundMessage) {
-			msg := inboundToMessage(inMsg,
+			msg := inboundToMessage(inMsg, b.inboundTraceOptions(),
 				func() {},
 				func() {
 					b.logger.Warn("broker: NACK called on direct message — no-op (direct messaging does not support redelivery)",
@@ -1534,7 +1540,7 @@ func (b *SolaceBroker) bindPersistentReceiverLocked(sr *solaceReceiver, queueNam
 		subs[i] = resource.TopicSubscriptionOf(t)
 	}
 
-	if sr.named && !sr.temporary && (sr.maxRedelivery > 0 || sr.respectTTL || sr.quotaMB > 0) {
+	if sr.named && !sr.temporary && (sr.maxRedelivery > 0 || sr.respectTTL || sr.quotaMB > 0 || sr.silentDiscard) {
 		b.provisionQueueEndpoint(b.svc, sr, queueName)
 	}
 
@@ -1585,23 +1591,26 @@ func (b *SolaceBroker) provisionQueueEndpoint(svc solace.MessagingService, sr *s
 	if sr.quotaMB > 0 {
 		p = p.WithQuotaMB(sr.quotaMB)
 	}
+	if sr.silentDiscard {
+		p = p.WithDiscardNotification(false)
+	}
 	outcome := p.Provision(queueName, true)
 
 	if !outcome.GetStatus() {
-		b.logger.Info("solace broker: queue endpoint provision did not apply new properties (existing queue likely has different properties; hardening only takes effect on newly provisioned queues — see broker.QueueOptions.MaxRedelivery/RespectTTL/QuotaMB); binding with broker defaults",
+		b.logger.Info("solace broker: queue provision did not apply the requested properties; binding with the existing queue's properties",
 			"logger_name", logLoggerNameSolaceBroker, "queue", queueName,
-			"maxRedelivery", sr.maxRedelivery, "respectTTL", sr.respectTTL, "quotaMB", sr.quotaMB, "error", outcome.GetError())
+			"maxRedelivery", sr.maxRedelivery, "respectTTL", sr.respectTTL, "quotaMB", sr.quotaMB, "silentDiscard", sr.silentDiscard, "error", outcome.GetError())
 		return
 	}
 	if err := outcome.GetError(); err != nil {
 		b.logger.Debug("solace broker: queue already provisioned; hardening properties apply to new queues only",
 			"logger_name", logLoggerNameSolaceBroker, "queue", queueName,
-			"maxRedelivery", sr.maxRedelivery, "respectTTL", sr.respectTTL, "quotaMB", sr.quotaMB, "detail", err)
+			"maxRedelivery", sr.maxRedelivery, "respectTTL", sr.respectTTL, "quotaMB", sr.quotaMB, "silentDiscard", sr.silentDiscard, "detail", err)
 		return
 	}
 	b.logger.Debug("solace broker: provisioned queue with hardening properties",
 		"logger_name", logLoggerNameSolaceBroker, "queue", queueName,
-		"maxRedelivery", sr.maxRedelivery, "respectTTL", sr.respectTTL, "quotaMB", sr.quotaMB)
+		"maxRedelivery", sr.maxRedelivery, "respectTTL", sr.respectTTL, "quotaMB", sr.quotaMB, "silentDiscard", sr.silentDiscard)
 }
 
 func (b *SolaceBroker) onReceiverTermination(sr *solaceReceiver, queueName string, te solace.TerminationEvent) {
@@ -1694,13 +1703,13 @@ func payloadFromInbound(in inboundPayloadReader) []byte {
 	return nil
 }
 
-func persistentInboundToMessage(in message.InboundMessage, ack, nack func()) *Message {
-	msg := inboundToMessage(in, ack, nack)
+func persistentInboundToMessage(in message.InboundMessage, trace inboundTraceOptions, ack, nack func()) *Message {
+	msg := inboundToMessage(in, trace, ack, nack)
 	msg.nackRedelivers = true
 	return msg
 }
 
-func inboundToMessage(in message.InboundMessage, ack, nack func()) *Message {
+func inboundToMessage(in message.InboundMessage, trace inboundTraceOptions, ack, nack func()) *Message {
 	payload := payloadFromInbound(in)
 
 	props := make(map[string]string)
@@ -1708,6 +1717,7 @@ func inboundToMessage(in message.InboundMessage, ack, nack func()) *Message {
 	for k, v := range propMap {
 		props[k] = fmt.Sprint(v)
 	}
+	applyInboundTraceContext(in, props, trace)
 
 	msg := NewDeliveredMessage(
 		"",
@@ -1728,6 +1738,9 @@ func inboundToMessage(in message.InboundMessage, ack, nack func()) *Message {
 	msg.Redelivered = in.IsRedelivered()
 	if id, ok := in.GetReplicationGroupMessageID(); ok && id != nil {
 		msg.ReplicationGroupMessageID = id.String()
+	}
+	if sentAt, ok := in.GetSenderTimestamp(); ok {
+		msg.SentAt = sentAt
 	}
 
 	return msg

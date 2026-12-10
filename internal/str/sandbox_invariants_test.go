@@ -30,6 +30,7 @@ func invariantTestRunner(t *testing.T, freshProc bool) *SandboxRunner {
 		freshProc: freshProc,
 	}
 	r.cfg.setDefaults()
+	withSecretMountRoots(t, nil)
 	return r
 }
 
@@ -90,39 +91,51 @@ func TestBuildBwrapCommand_IsolationInvariants(t *testing.T) {
 	}
 }
 
-func TestBuildBwrapCommand_MasksFederatedTokenDir(t *testing.T) {
-	tokenDir := t.TempDir()
-	tokenFile := filepath.Join(tokenDir, "azure-identity-token")
-	if err := os.WriteFile(tokenFile, []byte("token"), 0o600); err != nil {
-		t.Fatal(err)
+func clearWorkloadIdentityTokenFiles(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{llm.AzureFederatedTokenFileEnv, "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"} {
+		t.Setenv(name, "")
 	}
-	wantDir, err := filepath.EvalSymlinks(tokenDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv(llm.AzureFederatedTokenFileEnv, tokenFile)
+}
 
-	runner := invariantTestRunner(t, true)
-	entry := &ManifestEntry{ToolName: "test-tool", SandboxProfile: "standard"}
-	cmd, err := runner.buildBwrapCommand(context.Background(), entry, []string{"/tmp/args.json"}, "/tmp/work", nil, "", slog.Default())
-	if err != nil {
-		t.Fatalf("buildBwrapCommand: %v", err)
-	}
-	args := cmd.Args
+func TestBuildBwrapCommand_MasksWorkloadIdentityTokenDir(t *testing.T) {
+	for _, envName := range []string{llm.AzureFederatedTokenFileEnv, "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"} {
+		t.Run(envName, func(t *testing.T) {
+			tokenDir := t.TempDir()
+			tokenFile := filepath.Join(tokenDir, "token")
+			if err := os.WriteFile(tokenFile, []byte("token"), 0o600); err != nil {
+				t.Fatalf("os.WriteFile(%s): %v", tokenFile, err)
+			}
+			wantDir, err := filepath.EvalSymlinks(tokenDir)
+			if err != nil {
+				t.Fatalf("filepath.EvalSymlinks(%s): %v", tokenDir, err)
+			}
+			clearWorkloadIdentityTokenFiles(t)
+			t.Setenv(envName, tokenFile)
 
-	mask := findFlagTriple(args, "--tmpfs", wantDir, "--remount-ro")
-	if mask < 0 || mask+3 >= len(args) || args[mask+3] != wantDir {
-		t.Fatalf("expected --tmpfs %s --remount-ro %s: %v", wantDir, wantDir, args)
-	}
-	for i := mask + 1; i < len(args); i++ {
-		if args[i] == bwrapFlagBind || args[i] == bwrapFlagROBind {
-			t.Errorf("bind at %d follows the token mask and could expose it again: %v", i, args)
-		}
+			runner := invariantTestRunner(t, true)
+			entry := &ManifestEntry{ToolName: "test-tool", SandboxProfile: "standard"}
+			cmd, err := runner.buildBwrapCommand(context.Background(), entry, []string{"/tmp/args.json"}, "/tmp/work", nil, "", slog.Default())
+			if err != nil {
+				t.Fatalf("buildBwrapCommand: %v", err)
+			}
+			args := cmd.Args
+
+			mask := findFlagTriple(args, "--tmpfs", wantDir, "--remount-ro")
+			if mask < 0 || mask+3 >= len(args) || args[mask+3] != wantDir {
+				t.Fatalf("%s=%s: expected --tmpfs %s --remount-ro %s: %v", envName, tokenFile, wantDir, wantDir, args)
+			}
+			for i := mask + 1; i < len(args); i++ {
+				if args[i] == bwrapFlagBind || args[i] == bwrapFlagROBind {
+					t.Errorf("bind at %d follows the token mask and could expose it again: %v", i, args)
+				}
+			}
+		})
 	}
 }
 
 func TestBuildBwrapCommand_NoFederatedTokenNoMask(t *testing.T) {
-	t.Setenv(llm.AzureFederatedTokenFileEnv, "")
+	clearWorkloadIdentityTokenFiles(t)
 
 	runner := invariantTestRunner(t, true)
 	entry := &ManifestEntry{ToolName: "test-tool", SandboxProfile: "standard"}

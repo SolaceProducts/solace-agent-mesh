@@ -23,6 +23,8 @@ import { SESSION_STORAGE_KEYS } from "@/utils/sessionStorageKeys";
 import { Button } from "@/ui/button";
 import type { MessageChip } from "@/types/chat";
 
+import { useSessionRoute } from "@/features/chat/hooks/useSessionRoute";
+
 import { useIsMobile } from "@/hooks";
 
 import { BuilderActions } from "./BuilderActions";
@@ -96,18 +98,9 @@ export function BuilderPage() {
     const { sessionId: currentChatSessionId, handleSwitchSession, handleSubmit, setSelectedAgentName, addNotification } = useChatContext();
     const { isLoading: agentsLoading } = useAgentCards();
     const redirectAppliedRef = useRef(false);
+    useSessionRoute({ scope: "builder" });
     useBuilderSessionRestore(agentsLoading, redirectAppliedRef);
     const pendingArtifactsRef = useRef(sessionStorage.getItem(SESSION_STORAGE_KEYS.REDIRECT_PENDING_ARTIFACTS));
-
-    const pendingBuilderSessionRef = useRef(sessionStorage.getItem("sam_agent_session_redirect"));
-    useEffect(() => {
-        if (!pendingBuilderSessionRef.current || agentsLoading) return;
-        const sid = pendingBuilderSessionRef.current;
-        pendingBuilderSessionRef.current = null;
-        sessionStorage.removeItem("sam_agent_session_redirect");
-        redirectAppliedRef.current = true;
-        handleSwitchSession(sid);
-    }, [agentsLoading, handleSwitchSession]);
 
     const [pinnedTestSessionId, setPinnedTestSessionId] = useState<string | null>(null);
     const pendingTestPinTargetRef = useRef<{ builderSessionId: string; componentName: string } | null>(null);
@@ -170,12 +163,6 @@ export function BuilderPage() {
                 if (pinSid) {
                     sessionStorage.removeItem("sam_test_session_pin");
                     void restorePinnedTestSession(pinSid);
-                    return;
-                }
-                const sid = sessionStorage.getItem("sam_agent_session_redirect");
-                if (sid) {
-                    sessionStorage.removeItem("sam_agent_session_redirect");
-                    handleSwitchSession(sid);
                 }
             }, 0);
         };
@@ -191,7 +178,7 @@ export function BuilderPage() {
             document.removeEventListener("click", checkRedirect);
             window.removeEventListener("agent-session-navigate", handleAgentNav);
         };
-    }, [handleSwitchSession, restorePinnedTestSession]);
+    }, [restorePinnedTestSession]);
 
     useEffect(() => {
         if (redirectAppliedRef.current || agentsLoading) return;
@@ -243,7 +230,7 @@ export function BuilderPage() {
                 try {
                     if (redirectSessionId) {
                         await applyArtifacts(redirectSessionId);
-                        await handleSwitchSession(redirectSessionId);
+                        await handleSwitchSession(redirectSessionId, { allowUncreated: true });
                     }
                     setSelectedAgentName("Builder");
                     const fakeEvent = { preventDefault: () => {} } as FormEvent;
@@ -261,7 +248,7 @@ export function BuilderPage() {
             (async () => {
                 try {
                     await applyArtifacts(redirectSessionId);
-                    const landed = await handleSwitchSession(redirectSessionId);
+                    const landed = await handleSwitchSession(redirectSessionId, { allowUncreated: true });
                     if (!landed) clearPendingPrefill();
                 } catch (err) {
                     clearPendingPrefill();

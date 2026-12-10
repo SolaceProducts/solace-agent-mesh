@@ -5,7 +5,7 @@
 
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { http, HttpResponse } from "msw";
-import { expect, userEvent, within } from "storybook/test";
+import { expect, userEvent, waitFor, within } from "storybook/test";
 
 import { ChatPage } from "@/features/chat/ChatPage";
 
@@ -461,5 +461,60 @@ export const ArtifactPanel: Story = {
         const openRightSidePanel = await canvas.findByTestId("expandPanel");
         openRightSidePanel.click();
         await canvas.findByText("test.md");
+    },
+};
+
+const SIDE_PANEL_SETTLE_TIMEOUT_MS = 2000;
+const SIDE_PANEL_SAMPLE_INTERVAL_MS = 100;
+
+async function settledSidePanelWidth(canvas: ReturnType<typeof within>, step: string, predicate: (width: number) => boolean): Promise<number> {
+    let previousWidth = Number.NaN;
+    let width = 0;
+    await waitFor(
+        () => {
+            previousWidth = width;
+            width = canvas.getByTestId("chatSidePanel").getBoundingClientRect().width;
+            expect(width, `${step}: side panel still resizing`).toBe(previousWidth);
+            expect(predicate(width), `${step}: side panel width ${width}px`).toBe(true);
+        },
+        { timeout: SIDE_PANEL_SETTLE_TIMEOUT_MS, interval: SIDE_PANEL_SAMPLE_INTERVAL_MS }
+    );
+    return width;
+}
+
+async function expectSidePanelReopensFullyFromIcon(canvasElement: HTMLElement, iconLabel: string) {
+    const canvas = within(canvasElement);
+    const collapsedWidth = await settledSidePanelWidth(canvas, "initial render", width => width > 0);
+
+    await userEvent.click(await canvas.findByTestId("expandPanel"));
+    const expandedWidth = await settledSidePanelWidth(canvas, `expand from ${collapsedWidth}px`, width => width > collapsedWidth * 3);
+
+    await userEvent.click(await canvas.findByTestId("collapsePanel"));
+    await settledSidePanelWidth(canvas, `collapse from ${expandedWidth}px`, width => width < expandedWidth / 3);
+
+    await userEvent.click(canvas.getByRole("button", { name: iconLabel }));
+    await settledSidePanelWidth(canvas, `reopen to ${expandedWidth}px`, width => Math.abs(width - expandedWidth) <= 2);
+
+    expect(await canvas.findByRole("tab", { name: iconLabel, selected: true })).toBeInTheDocument();
+}
+
+export const ReopenFromFilesAfterExpandAndCollapse: Story = {
+    decorators: [withSessionArtifacts(SESSION_ID, mockArtifacts)],
+    parameters: {
+        chatContext: defaultChatContext,
+        configContext: defaultConfigContext,
+    },
+    play: async ({ canvasElement }: { canvasElement: HTMLElement }) => {
+        await expectSidePanelReopensFullyFromIcon(canvasElement, "Files");
+    },
+};
+
+export const ReopenFromActivityAfterExpandAndCollapse: Story = {
+    parameters: {
+        chatContext: defaultChatContext,
+        configContext: defaultConfigContext,
+    },
+    play: async ({ canvasElement }: { canvasElement: HTMLElement }) => {
+        await expectSidePanelReopensFullyFromIcon(canvasElement, "Activity");
     },
 };

@@ -6,6 +6,7 @@
 package str
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,12 +15,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a/remotetool"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent/session"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/agentmemory"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/auth"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
@@ -28,6 +31,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/features"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/llm"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/runtime"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/strutil"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/volume"
 )
 
@@ -40,6 +44,7 @@ type testServices struct {
 	artifacts     *artifact.ScopedService
 	bindings      runtime.ModelBindings
 	logger        *slog.Logger
+	featureReg    *features.Registry
 }
 
 func (s *testServices) Broker() broker.Broker              { return s.brk }
@@ -51,6 +56,7 @@ func (s *testServices) Tracer() runtime.Tracer             { return runtime.Noop
 func (s *testServices) LLM(_ string) llm.Client            { return nil }
 func (s *testServices) Artifacts() *artifact.ScopedService { return s.artifacts }
 func (s *testServices) Sessions() session.Store            { return nil }
+func (s *testServices) AgentMemory() *agentmemory.Service  { return nil }
 
 func (s *testServices) Authenticator() auth.Authenticator {
 	if s.authenticator != nil {
@@ -87,7 +93,7 @@ func (s *testServices) ControlAuthorizer() auth.ControlAuthorizer {
 func (s *testServices) Volumes() volume.Service             { return nil }
 func (s *testServices) BudgetGate() *budget.Gate            { return s.budgetGate }
 func (s *testServices) HTTPClient() *http.Client            { return http.DefaultClient }
-func (s *testServices) FeatureRegistry() *features.Registry { return nil }
+func (s *testServices) FeatureRegistry() *features.Registry { return s.featureReg }
 
 func (s *testServices) UsageReporter() runtime.Component { return nil }
 func (s *testServices) ModelResolver() runtime.ModelAliasResolver {
@@ -124,7 +130,9 @@ func (r *recordingAuditLogger) LogShareLevelChange(_ context.Context, _ auth.Sha
 func (r *recordingAuditLogger) LogShareRevoke(_ context.Context, _ auth.ShareRevokeEvent)           {}
 func (r *recordingAuditLogger) LogTemplateDeleted(_ context.Context, _ auth.TemplateDeletedEvent)   {}
 func (r *recordingAuditLogger) LogActivationChange(_ context.Context, _ auth.ActivationChangeEvent) {}
-func (r *recordingAuditLogger) LogConsentChange(_ context.Context, _ auth.ConsentChangeEvent)       {}
+
+func (*recordingAuditLogger) LogVolumeChange(_ context.Context, _ auth.VolumeChangeEvent)     {}
+func (r *recordingAuditLogger) LogConsentChange(_ context.Context, _ auth.ConsentChangeEvent) {}
 
 type fakeAuthenticator struct {
 	identity *auth.Identity
@@ -451,6 +459,107 @@ func TestWorkerAuthenticationFailure(t *testing.T) {
 	}
 	if auditLog.authEvents[0].TaskID != "task-123" {
 		t.Errorf("auth event task_id = %q, want %q", auditLog.authEvents[0].TaskID, "task-123")
+	}
+}
+
+type lockedLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestWorkerLogsEveryAuthenticationFailure(t *testing.T) {
+	for name, tc := range map[string]struct {
+		token     string
+		auditOn   bool
+		wantMsg   string
+		wantError string
+	}{
+		"a bad token, audit off": {"bad-jwt-token", false, "tool call authentication failed", "invalid JWT signature"},
+		"a bad token, audit on":  {"bad-jwt-token", true, "tool call authentication failed", "invalid JWT signature"},
+		"no token, audit off":    {"", false, "tool call rejected: no auth token", ""},
+		"no token, audit on":     {"", true, "tool call rejected: no auth token", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			brk := newTestBroker(t)
+			manifestPath := writeTestManifest(t)
+
+			var logs lockedLogBuffer
+			svc := &testServices{
+				brk:           brk,
+				authenticator: &fakeAuthenticator{err: fmt.Errorf("invalid JWT signature")},
+				logger:        slog.New(slog.NewJSONHandler(&logs, nil)),
+			}
+			if tc.auditOn {
+				svc.auditLogger = &recordingAuditLogger{}
+			}
+			worker := newTestWorker(t, svc, manifestPath)
+
+			ctx := context.Background()
+			if err := worker.Init(ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := worker.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = worker.Stop(ctx) })
+
+			userProps := map[string]string{}
+			if tc.token != "" {
+				userProps[remotetool.PropAuthToken] = tc.token
+			}
+			const calls = 3
+			for range calls {
+				payload, err := invokeToolOverBroker(t, ctx, brk, "echo_tool", userProps)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if code, _ := parseErrorResponse(t, payload); code != remotetool.ErrAuthenticationFailed {
+					t.Fatalf("error code = %q, want %q", code, remotetool.ErrAuthenticationFailed)
+				}
+			}
+
+			var warnings int
+			for line := range strings.Lines(logs.String()) {
+				var rec map[string]any
+				if err := json.Unmarshal([]byte(line), &rec); err != nil {
+					t.Fatalf("log line is not JSON: %v", err)
+				}
+				if rec["msg"] != tc.wantMsg {
+					continue
+				}
+				warnings++
+				if rec["level"] != "WARN" {
+					t.Errorf("level = %v, want WARN", rec["level"])
+				}
+				if rec["userFP"] != strutil.PIIFingerprint("test-user") || rec["userID"] != nil {
+					t.Errorf("rejection line = %v, want the user as userFP only", rec)
+				}
+				if tc.wantError != "" && rec["error"] != tc.wantError {
+					t.Errorf("error = %v, want %q", rec["error"], tc.wantError)
+				}
+				if strings.Contains(line, "bad-jwt-token") || strings.Contains(line, "test-user") {
+					t.Errorf("rejection line logged the token or the raw user id: %s", line)
+				}
+			}
+			if warnings != calls {
+				t.Errorf("got %d %q lines for %d rejected calls", warnings, tc.wantMsg, calls)
+			}
+			if tc.auditOn && len(svc.auditLogger.authEvents) != calls {
+				t.Errorf("got %d audit events for %d rejected calls", len(svc.auditLogger.authEvents), calls)
+			}
+		})
 	}
 }
 

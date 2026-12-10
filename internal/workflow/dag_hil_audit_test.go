@@ -68,6 +68,7 @@ func (a *approvalAudit) only(tb testing.TB) auth.ToolExecutionEvent {
 }
 
 func TestWorkflowAudit_RecordsSelfCertifiedDispatch(t *testing.T) {
+	t.Parallel()
 	e, rec := newLivePauseExecutor(t)
 	audit := &approvalAudit{}
 	installAudit(t, e, audit, false)
@@ -89,6 +90,7 @@ func TestWorkflowAudit_RecordsSelfCertifiedDispatch(t *testing.T) {
 }
 
 func TestWorkflowAudit_OmitsReasonForAnUngatedTool(t *testing.T) {
+	t.Parallel()
 	e, _ := newLivePauseExecutor(t)
 	audit := &approvalAudit{}
 	installAudit(t, e, audit, false)
@@ -105,6 +107,7 @@ func TestWorkflowAudit_OmitsReasonForAnUngatedTool(t *testing.T) {
 }
 
 func TestEnforcementDisabled_WarnsOncePerTool(t *testing.T) {
+	t.Parallel()
 	e, _ := newLivePauseExecutor(t)
 	installAudit(t, e, &approvalAudit{}, false)
 	var logged strings.Builder
@@ -126,6 +129,7 @@ func TestEnforcementDisabled_WarnsOncePerTool(t *testing.T) {
 }
 
 func TestWorkflowAudit_ApprovedDispatchRecordsHuman(t *testing.T) {
+	t.Parallel()
 	e, rec := newLivePauseExecutor(t)
 	audit := &approvalAudit{}
 	installAudit(t, e, audit, true)
@@ -151,6 +155,7 @@ func TestWorkflowAudit_ApprovedDispatchRecordsHuman(t *testing.T) {
 }
 
 func TestWorkflowAudit_CarriesAttribution(t *testing.T) {
+	t.Parallel()
 	e, _ := newLivePauseExecutor(t)
 	audit := &approvalAudit{}
 	installAudit(t, e, audit, false)
@@ -176,6 +181,7 @@ func TestWorkflowAudit_CarriesAttribution(t *testing.T) {
 }
 
 func TestWorkflowAudit_RecordsRefusals(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		nodeStatus  string
@@ -221,6 +227,7 @@ func TestWorkflowAudit_RecordsRefusals(t *testing.T) {
 }
 
 func TestWorkflowAudit_RecordsApprovalUnreachable(t *testing.T) {
+	t.Parallel()
 	e, rec := newApprovalExecutor(t, requireApproval())
 	audit := &approvalAudit{}
 	installAudit(t, e, audit, true)
@@ -242,6 +249,7 @@ func TestWorkflowAudit_RecordsApprovalUnreachable(t *testing.T) {
 }
 
 func TestWorkflowAudit_ClassifiesFailuresLikeTheAgentLoop(t *testing.T) {
+	t.Parallel()
 	t.Run("a dispatch error is classified, not labelled", func(t *testing.T) {
 		e, _ := newLivePauseExecutor(t)
 		audit := &approvalAudit{}
@@ -286,6 +294,7 @@ func TestWorkflowAudit_ClassifiesFailuresLikeTheAgentLoop(t *testing.T) {
 }
 
 func TestWorkflowAudit_ToolCannotRewriteItsOwnAuthorisation(t *testing.T) {
+	t.Parallel()
 	e, _ := newLivePauseExecutor(t)
 	audit := &approvalAudit{}
 	installAudit(t, e, audit, false)
@@ -335,6 +344,7 @@ func (t *failingTool) Execute(context.Context, map[string]any, *tool.Context) (*
 }
 
 func TestWorkflowAudit_RecordsApprovalsAbandonedByAFinishedRun(t *testing.T) {
+	t.Parallel()
 	e, rec := newLivePauseExecutor(t)
 	audit := &approvalAudit{}
 	installAudit(t, e, audit, true)
@@ -370,6 +380,7 @@ func TestWorkflowAudit_RecordsApprovalsAbandonedByAFinishedRun(t *testing.T) {
 }
 
 func TestWorkflowAudit_DeferredResultPauseIsNotRecordedAsARefusal(t *testing.T) {
+	t.Parallel()
 	e, _ := newLivePauseExecutor(t)
 	audit := &approvalAudit{}
 	installAudit(t, e, audit, true)
@@ -389,6 +400,7 @@ func TestWorkflowAudit_DeferredResultPauseIsNotRecordedAsARefusal(t *testing.T) 
 }
 
 func TestWorkflowAudit_ApprovalAnsweredDuringRetirementIsNotRecordedAsAbandoned(t *testing.T) {
+	t.Parallel()
 	e, _ := newLivePauseExecutor(t)
 	audit := &approvalAudit{}
 	installAudit(t, e, audit, true)
@@ -413,6 +425,7 @@ func TestWorkflowAudit_ApprovalAnsweredDuringRetirementIsNotRecordedAsAbandoned(
 }
 
 func TestWorkflowAudit_ConfirmedAbandonmentIsStillRecorded(t *testing.T) {
+	t.Parallel()
 	e, _ := newLivePauseExecutor(t)
 	audit := &approvalAudit{}
 	installAudit(t, e, audit, true)
@@ -435,6 +448,7 @@ func TestWorkflowAudit_ConfirmedAbandonmentIsStillRecorded(t *testing.T) {
 }
 
 func TestWorkflowAudit_BackstopRefusalReachesTheRecord(t *testing.T) {
+	t.Parallel()
 	e, rec := newLivePauseExecutor(t)
 	audit := &approvalAudit{}
 	installAudit(t, e, audit, true)
@@ -455,6 +469,7 @@ func TestWorkflowAudit_BackstopRefusalReachesTheRecord(t *testing.T) {
 }
 
 func TestWorkflowAudit_UnconfirmableAbandonmentIsNotRecorded(t *testing.T) {
+	t.Parallel()
 	e, _ := newLivePauseExecutor(t)
 	audit := &approvalAudit{}
 	installAudit(t, e, audit, true)
@@ -488,6 +503,7 @@ func TestWorkflowAudit_UnconfirmableAbandonmentIsNotRecorded(t *testing.T) {
 }
 
 func TestWorkflowAudit_EqualCountsDoNotConfirmAnAnsweredApproval(t *testing.T) {
+	t.Parallel()
 	e, _ := newLivePauseExecutor(t)
 	audit := &approvalAudit{}
 	installAudit(t, e, audit, true)
@@ -526,6 +542,7 @@ func TestWorkflowAudit_EqualCountsDoNotConfirmAnAnsweredApproval(t *testing.T) {
 }
 
 func TestWorkflowAudit_UnattributableAbandonmentSaysSo(t *testing.T) {
+	t.Parallel()
 	e, _ := newLivePauseExecutor(t)
 	audit := &approvalAudit{}
 	installAudit(t, e, audit, true)
@@ -566,6 +583,7 @@ func TestWorkflowAudit_UnattributableAbandonmentSaysSo(t *testing.T) {
 }
 
 func TestWorkflowAudit_AbandonmentAttributesCallerAndRecipientSeparately(t *testing.T) {
+	t.Parallel()
 	e, _ := newLivePauseExecutor(t)
 	audit := &approvalAudit{}
 	installAudit(t, e, audit, true)
@@ -607,6 +625,7 @@ func TestWorkflowAudit_AbandonmentAttributesCallerAndRecipientSeparately(t *test
 }
 
 func TestAbandonmentConfirmed(t *testing.T) {
+	t.Parallel()
 	w := &WorkflowInstance{logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	row := wfstore.PausedWorkflow{RequestID: "req-1", ExecutionID: "exec-1"}
 	routing := persistedRouting{ToolName: "gated_call"}

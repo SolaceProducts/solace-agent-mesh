@@ -123,7 +123,11 @@ func (s *SkillService) readSkillZIP(ctx context.Context, id string) (*store.Skil
 	if s.resourceStore == nil {
 		return nil, nil, &ValidationError{Message: "skill ZIP storage is not configured"}
 	}
-	rc, err := getRuntimeZIP(ctx, s.resourceStore, skillRuntimeKey(s.namespace, skill.Name))
+	key, err := s.currentZipKey(ctx, skill.Name)
+	if err != nil {
+		return nil, nil, err
+	}
+	rc, err := getRuntimeZIP(ctx, s.resourceStore, key)
 	if err != nil {
 		if objectstore.IsNotFound(err) {
 			return nil, nil, errSkillBundleMissing

@@ -4,7 +4,7 @@
 // included in the LICENSE file.
 
 import React, { useEffect, useLayoutEffect, useRef } from "react";
-import { MessageSquarePlus } from "lucide-react";
+import { MessageCirclePlus } from "lucide-react";
 
 import { Button } from "@/ui";
 
@@ -94,7 +94,7 @@ export const AddCommentMenu: React.FC<AddCommentMenuProps> = ({ isOpen, position
         >
             <div className="w-auto max-w-[160px] rounded-md border bg-(--background-w10) p-1 shadow-lg">
                 <Button ref={buttonRef} variant="ghost" className="h-auto w-full justify-start gap-1.5 px-2 py-1.5 text-xs font-normal" onClick={onAddComment}>
-                    <MessageSquarePlus className="h-3.5 w-3.5 flex-shrink-0" />
+                    <MessageCirclePlus className="h-3.5 w-3.5 flex-shrink-0" />
                     <span className="truncate">Add Comment</span>
                 </Button>
             </div>

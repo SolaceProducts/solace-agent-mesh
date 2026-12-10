@@ -95,6 +95,7 @@ func TestSolaceBrokerCreateQueuePropagatesOptions(t *testing.T) {
 		{"named-redelivery", QueueOptions{Named: true, MaxRedelivery: 3}},
 		{"named-respect-ttl", QueueOptions{Named: true, RespectTTL: true}},
 		{"named-quota", QueueOptions{Named: true, QuotaMB: 1024}},
+		{"named-silent-discard", QueueOptions{Named: true, SilentDiscard: true}},
 		{"named-all", QueueOptions{Named: true, Exclusive: true, MaxRedelivery: 5, RespectTTL: true, QuotaMB: 256}},
 	}
 
@@ -125,6 +126,9 @@ func TestSolaceBrokerCreateQueuePropagatesOptions(t *testing.T) {
 			}
 			if sr.quotaMB != tt.opts.QuotaMB {
 				t.Errorf("quotaMB = %d, want %d", sr.quotaMB, tt.opts.QuotaMB)
+			}
+			if sr.silentDiscard != tt.opts.SilentDiscard {
+				t.Errorf("silentDiscard = %v, want %v", sr.silentDiscard, tt.opts.SilentDiscard)
 			}
 		})
 	}

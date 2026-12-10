@@ -43,6 +43,7 @@ func newUsageDecisionRun(t *testing.T, doc string, jev *fakeJev) (*decisionRun, 
 }
 
 func TestWorkflowReportsItsDecisionNodeTokenUsage(t *testing.T) {
+	t.Parallel()
 	t.Run("a routed run reports the call on its final response", func(t *testing.T) {
 		run, brk := newUsageDecisionRun(t, routedDecisionWorkflow, &fakeJev{respond: departmentAnswer("billing", 0.9)})
 		run.execute(t)

@@ -119,7 +119,7 @@ func TestShareLink_CreateAndGet(t *testing.T) {
 	seedSession(t, sessRepo, "user-1", sess1, "My Chat")
 
 	rec := httptest.NewRecorder()
-	req := reqWithUser("POST", "/api/v1/share/"+sess1, `{}`, "user-1", "user1@example.com")
+	req := reqWithUser("POST", "/api/v1/share/"+sess1, privateShareBody, "user-1", "user1@example.com")
 	mux.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusCreated {
@@ -139,8 +139,8 @@ func TestShareLink_CreateAndGet(t *testing.T) {
 	if createResp.Title != "My Chat" {
 		t.Errorf("title = %q, want 'My Chat'", createResp.Title)
 	}
-	if createResp.AccessType != "authenticated" {
-		t.Errorf("access_type = %q, want %q", "authenticated", createResp.AccessType)
+	if createResp.AccessType != "user_specific" || createResp.GeneralAccess != store.GeneralAccessInvited {
+		t.Errorf("create = {accessType:%q generalAccess:%q}, want {accessType:%q generalAccess:%q}", createResp.AccessType, createResp.GeneralAccess, "user_specific", store.GeneralAccessInvited)
 	}
 	if createResp.CreatedTime == "" {
 		t.Error("expected non-empty createdTime ISO 8601 string")
@@ -230,7 +230,7 @@ func TestShareLink_Create_DomainArray(t *testing.T) {
 	seedSession(t, sessRepo, "user-1", sess1, "Chat")
 
 	resp := createShareAs(t, mux, sess1, "user-1", "user1@example.com",
-		`{"allowedDomains":["example.com","test.com"]}`)
+		`{"generalAccess":"organization","allowedDomains":["example.com","test.com"]}`)
 	if resp.AccessType != "domain_restricted" {
 		t.Errorf("access_type = %q, want %q", "domain_restricted", resp.AccessType)
 	}
@@ -284,7 +284,7 @@ func TestShareLink_Update(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	req := reqWithUser("PATCH", "/api/v1/share/"+shareID,
-		`{"allowedDomains":["example.com"]}`, "user-1", "user1@example.com")
+		`{"generalAccess":"organization","allowedDomains":["example.com"]}`, "user-1", "user1@example.com")
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("update: expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -307,7 +307,7 @@ func TestShareLink_Update_NonOwnerForbidden(t *testing.T) {
 	resp := createShareAs(t, mux, sess1, "user-1", "user1@example.com", "")
 
 	rec := httptest.NewRecorder()
-	req := reqWithUser("PATCH", "/api/v1/share/"+resp.ID, `{"allowedDomains":["evil.com"]}`, "user-2", "user2@example.com")
+	req := reqWithUser("PATCH", "/api/v1/share/"+resp.ID, `{"generalAccess":"organization","allowedDomains":["evil.com"]}`, "user-2", "user2@example.com")
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusForbidden {
 		t.Errorf("expected 403 for non-owner update, got %d", rec.Code)
@@ -366,7 +366,7 @@ func TestShareLink_View_OwnerAccess(t *testing.T) {
 	loc := h.artSvc.Resolve("", "user-1", sess1, "report.txt")
 	_, _ = h.artSvc.Inner.Save(context.Background(), loc, []byte("hello"), "text/plain")
 
-	resp := createShareAs(t, mux, sess1, "user-1", "user1@example.com", "")
+	resp := createShareAs(t, mux, sess1, "user-1", "user1@example.com", privateShareBody)
 
 	rec := httptest.NewRecorder()
 	req := reqWithUser("GET", "/api/v1/share/"+resp.ID, "", "user-1", "user1@example.com")
@@ -388,14 +388,14 @@ func TestShareLink_View_OwnerAccess(t *testing.T) {
 	if view.SessionID == nil || *view.SessionID != sess1 {
 		t.Errorf("session_id = %v, want %q", view.SessionID, sess1)
 	}
-	if view.SnapshotTime != nil {
-		t.Error("owner view should not include snapshot_time")
+	if view.SnapshotTime == nil || view.HasUnsharedMessages == nil || *view.HasUnsharedMessages {
+		t.Errorf("owner view snapshotTime=%v hasUnsharedMessages=%v, want the link snapshot and false", view.SnapshotTime, view.HasUnsharedMessages)
 	}
 	if len(view.Tasks) != 1 {
 		t.Errorf("expected 1 anonymized task, got %d", len(view.Tasks))
 	}
-	if view.AccessType != "authenticated" {
-		t.Errorf("access_type = %q", view.AccessType)
+	if view.AccessType != "user_specific" {
+		t.Errorf("view.AccessType = %q, want %q", view.AccessType, "user_specific")
 	}
 	if view.Artifacts == nil {
 		t.Error("artifacts must be [] not null")
@@ -458,7 +458,7 @@ func TestShareLink_View_ViewerHasSnapshotTime(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
-	req = reqWithUser("POST", "/api/v1/share/"+resp.ID+"/updateSnapshot", `{}`, "user-2", "user2@example.com")
+	req = reqWithUser("POST", "/api/v1/share/"+resp.ID+"/updateSnapshot", `{"userEmail":"user2@example.com"}`, "user-1", "user1@example.com")
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("update-snapshot: %d %s", rec.Code, rec.Body.String())
@@ -487,7 +487,7 @@ func TestShareLink_View_LinkViewerSnapshotFrozenAtCreation(t *testing.T) {
 		UserMessage: strPtr(`before share`), MessageBubbles: `[]`, CreatedTime: 1000,
 	})
 
-	resp := createShareAs(t, mux, sess1, "user-1", "user1@example.com", "")
+	resp := createShareAs(t, mux, sess1, "user-1", "user1@example.com", orgShareBody)
 	if resp.SnapshotTime == "" {
 		t.Error("create response missing snapshotTime")
 	}
@@ -531,7 +531,7 @@ func TestShareLink_View_DomainViewerSnapshotFrozen(t *testing.T) {
 		UserMessage: strPtr(`before share`), MessageBubbles: `[]`, CreatedTime: 1000,
 	})
 
-	resp := createShareAs(t, mux, sess1, "user-1", "user1@example.com", `{"allowedDomains":["example.com"]}`)
+	resp := createShareAs(t, mux, sess1, "user-1", "user1@example.com", `{"generalAccess":"organization","allowedDomains":["example.com"]}`)
 
 	time.Sleep(2 * time.Millisecond)
 	_ = chatRepo.Create(context.Background(), &store.ChatTask{
@@ -545,41 +545,6 @@ func TestShareLink_View_DomainViewerSnapshotFrozen(t *testing.T) {
 	}
 	if len(view.Tasks) != 1 {
 		t.Errorf("domain viewer should see only the pre-share task, got %d", len(view.Tasks))
-	}
-}
-
-func TestShareLink_View_EditorSeesLivingChat(t *testing.T) {
-	sess1 := idgen.New()
-	_, mux, sessRepo, chatRepo := setupShareLinkTest(t)
-	seedSession(t, sessRepo, "user-1", sess1, "Original")
-	_ = chatRepo.Create(context.Background(), &store.ChatTask{
-		ID: idgen.New(), SessionID: sess1, UserID: "user-1",
-		UserMessage: strPtr(`before share`), MessageBubbles: `[]`, CreatedTime: 1000,
-	})
-
-	resp := createShareAs(t, mux, sess1, "user-1", "user1@example.com", "")
-
-	rec := httptest.NewRecorder()
-	req := reqWithUser("POST", "/api/v1/share/"+resp.ID+"/users",
-		`{"shares":[{"userEmail":"editor@example.com","accessLevel":"resource_editor"}]}`,
-		"user-1", "user1@example.com")
-	mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("add editor: %d %s", rec.Code, rec.Body.String())
-	}
-
-	time.Sleep(2 * time.Millisecond)
-	_ = chatRepo.Create(context.Background(), &store.ChatTask{
-		ID: idgen.New(), SessionID: sess1, UserID: "user-1",
-		UserMessage: strPtr(`after share`), MessageBubbles: `[]`,
-	})
-
-	view := viewShareAs(t, mux, resp.ID, "user-2", "editor@example.com")
-	if view.SnapshotTime != nil {
-		t.Error("editor view should not be frozen at a snapshot")
-	}
-	if len(view.Tasks) != 2 {
-		t.Errorf("editor should see the living chat (2 tasks), got %d", len(view.Tasks))
 	}
 }
 
@@ -639,7 +604,7 @@ func TestShareLink_View_DomainAccess(t *testing.T) {
 	seedSession(t, sessRepo, "user-1", sess1, "Chat")
 
 	resp := createShareAs(t, mux, sess1, "user-1", "user1@example.com",
-		`{"allowedDomains":["example.com","test.com"]}`)
+		`{"generalAccess":"organization","allowedDomains":["example.com","test.com"]}`)
 
 	rec := httptest.NewRecorder()
 	req := reqWithUser("GET", "/api/v1/share/"+resp.ID, "", "user-2", "alice@example.com")
@@ -695,7 +660,7 @@ func TestShareLink_Users_CRUD(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	req := reqWithUser("POST", "/api/v1/share/"+shareID+"/users",
-		`{"shares":[{"userEmail":"alice@example.com","accessLevel":"resource_viewer"},{"userEmail":"bob@example.com","accessLevel":"resource_editor"}]}`,
+		`{"shares":[{"userEmail":"alice@example.com","accessLevel":"resource_viewer"},{"userEmail":"bob@example.com","accessLevel":"resource_viewer"}]}`,
 		"user-1", "user1@example.com")
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -750,48 +715,11 @@ func TestShareLink_Users_CRUD(t *testing.T) {
 	}
 }
 
-func TestShareLink_Users_UpdateAccessLevelPreservesOriginals(t *testing.T) {
-	sess1 := idgen.New()
-	h, mux, sessRepo, _ := setupShareLinkTest(t)
-	seedSession(t, sessRepo, "user-1", sess1, "Chat")
-	resp := createShareAs(t, mux, sess1, "user-1", "user1@example.com", "")
-	shareID := resp.ID
-
-	rec := httptest.NewRecorder()
-	req := reqWithUser("POST", "/api/v1/share/"+shareID+"/users",
-		`{"shares":[{"userEmail":"alice@example.com","accessLevel":"resource_viewer"}]}`,
-		"user-1", "user1@example.com")
-	mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("add: %d %s", rec.Code, rec.Body.String())
-	}
-
-	rec = httptest.NewRecorder()
-	req = reqWithUser("POST", "/api/v1/share/"+shareID+"/users",
-		`{"shares":[{"userEmail":"alice@example.com","accessLevel":"resource_editor"}]}`,
-		"user-1", "user1@example.com")
-	mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("update: %d %s", rec.Code, rec.Body.String())
-	}
-
-	got, err := h.linkUserRepo.GetByShareAndEmail(context.Background(), shareID, "alice@example.com")
-	if err != nil || got == nil {
-		t.Fatalf("GetByShareAndEmail: got=%v err=%v", got, err)
-	}
-	if got.AccessLevel != "resource_editor" {
-		t.Errorf("AccessLevel = %q, want resource_editor", got.AccessLevel)
-	}
-	if got.OriginalAccessLevel == nil || *got.OriginalAccessLevel != "resource_viewer" {
-		t.Errorf("OriginalAccessLevel = %v, want resource_viewer", got.OriginalAccessLevel)
-	}
-}
-
 func TestShareLink_Users_NonOwnerForbidden(t *testing.T) {
 	sess1 := idgen.New()
 	_, mux, sessRepo, _ := setupShareLinkTest(t)
 	seedSession(t, sessRepo, "user-1", sess1, "Chat")
-	resp := createShareAs(t, mux, sess1, "user-1", "user1@example.com", "")
+	resp := createShareAs(t, mux, sess1, "user-1", "user1@example.com", privateShareBody)
 
 	rec := httptest.NewRecorder()
 	req := reqWithUser("GET", "/api/v1/share/"+resp.ID+"/users", "", "user-2", "user2@example.com")
@@ -916,9 +844,6 @@ func TestShareLink_SharedWithMe(t *testing.T) {
 	}
 	if it.ShareURL == "" {
 		t.Error("share_url missing")
-	}
-	if it.SessionID != nil {
-		t.Error("viewers should not receive session_id")
 	}
 }
 
@@ -1124,7 +1049,7 @@ func TestShareLink_Create_RejectsInvalidDomains(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	req := reqWithUser("POST", "/api/v1/share/"+sess1,
-		`{"allowedDomains":["localhost"]}`,
+		`{"generalAccess":"organization","allowedDomains":["localhost"]}`,
 		"user-1", "user1@example.com")
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
@@ -1137,11 +1062,11 @@ func TestShareLink_Update_ClearsAllowedDomains(t *testing.T) {
 	_, mux, sessRepo, _ := setupShareLinkTest(t)
 	seedSession(t, sessRepo, "user-1", sess1, "Chat")
 	resp := createShareAs(t, mux, sess1, "user-1", "user1@example.com",
-		`{"allowedDomains":["example.com"]}`)
+		`{"generalAccess":"organization","allowedDomains":["example.com"]}`)
 
 	rec := httptest.NewRecorder()
 	req := reqWithUser("PATCH", "/api/v1/share/"+resp.ID,
-		`{"allowedDomains":[]}`, "user-1", "user1@example.com")
+		`{"generalAccess":"organization","allowedDomains":[]}`, "user-1", "user1@example.com")
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("patch: %d %s", rec.Code, rec.Body.String())
@@ -1183,7 +1108,7 @@ func TestShareLink_Delete_MissingShareIs404(t *testing.T) {
 	}
 }
 
-func TestShareLink_UpdateSnapshot_ViewerSelfSuccess(t *testing.T) {
+func TestShareLink_UpdateSnapshot_ViewerCannotUpdateIt(t *testing.T) {
 	sess1 := idgen.New()
 	h, mux, sessRepo, _ := setupShareLinkTest(t)
 	seedSession(t, sessRepo, "user-1", sess1, "Chat")
@@ -1191,23 +1116,22 @@ func TestShareLink_UpdateSnapshot_ViewerSelfSuccess(t *testing.T) {
 	shareID := resp.ID
 
 	rec := httptest.NewRecorder()
-	req := reqWithUser("POST", "/api/v1/share/"+shareID+"/users",
+	mux.ServeHTTP(rec, reqWithUser("POST", "/api/v1/share/"+shareID+"/users",
 		`{"shares":[{"userEmail":"viewer@example.com","accessLevel":"resource_viewer"}]}`,
-		"user-1", "user1@example.com")
-	mux.ServeHTTP(rec, req)
+		"user-1", "user1@example.com"))
+	before, _ := h.linkRepo.GetByID(context.Background(), shareID)
+	invitee, _ := h.linkUserRepo.GetByShareAndEmail(context.Background(), shareID, "viewer@example.com")
 
 	rec = httptest.NewRecorder()
-	req = reqWithUser("POST", "/api/v1/share/"+shareID+"/updateSnapshot", "", "user-2", "viewer@example.com")
-	mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("viewer update-snapshot: %d %s", rec.Code, rec.Body.String())
+	mux.ServeHTTP(rec, reqWithUser("POST", "/api/v1/share/"+shareID+"/updateSnapshot", "", "user-2", "viewer@example.com"))
+
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("POST /api/v1/share/%s/updateSnapshot as a viewer = %d, want %d: %s", shareID, rec.Code, http.StatusForbidden, rec.Body.String())
 	}
-	var snap UpdateSnapshotResponse
-	_ = json.NewDecoder(rec.Body).Decode(&snap)
-	got, _ := h.linkUserRepo.GetByShareAndEmail(context.Background(), shareID, "viewer@example.com")
-	snapTs2, _ := time.Parse(time.RFC3339Nano, snap.SnapshotTime)
-	if got == nil || got.AddedAt != snapTs2.UnixMilli() {
-		t.Errorf("snapshot not persisted; got=%+v resp=%+v", got, snap)
+	after, _ := h.linkRepo.GetByID(context.Background(), shareID)
+	inviteeAfter, _ := h.linkUserRepo.GetByShareAndEmail(context.Background(), shareID, "viewer@example.com")
+	if after.SnapshotTime != before.SnapshotTime || inviteeAfter.AddedAt != invitee.AddedAt {
+		t.Fatalf("a refused viewer moved the snapshot: link %d -> %d, invitee %d -> %d", before.SnapshotTime, after.SnapshotTime, invitee.AddedAt, inviteeAfter.AddedAt)
 	}
 }
 
@@ -1264,7 +1188,7 @@ func TestShareLink_Fork_NonMemberIs403(t *testing.T) {
 	})
 
 	resp := createShareAs(t, mux, sess1, "user-1", "user1@example.com",
-		`{"allowedDomains":["example.com"]}`)
+		`{"generalAccess":"organization","allowedDomains":["example.com"]}`)
 
 	rec := httptest.NewRecorder()
 	req := reqWithUser("POST", "/api/v1/share/"+resp.ID+"/fork", "", "user-2", "stranger@other.com")
@@ -1444,7 +1368,7 @@ func TestShareLink_Update_RejectsInvalidDomain(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	req := reqWithUser("PATCH", "/api/v1/share/"+resp.ID,
-		`{"allowedDomains":["invalid domain"]}`, "user-1", "user1@example.com")
+		`{"generalAccess":"organization","allowedDomains":["invalid domain"]}`, "user-1", "user1@example.com")
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("expected 400 for invalid domain, got %d", rec.Code)
@@ -1764,7 +1688,7 @@ func TestShareLink_ArtifactContent_DomainMismatchForbidden(t *testing.T) {
 	loc := h.artSvc.Resolve("", "user-1", sess1, "report.txt")
 	_, _ = h.artSvc.Inner.Save(context.Background(), loc, []byte("hi"), "text/plain")
 	resp := createShareAs(t, mux, sess1, "user-1", "user1@example.com",
-		`{"allowedDomains":["example.com"]}`)
+		`{"generalAccess":"organization","allowedDomains":["example.com"]}`)
 
 	rec := httptest.NewRecorder()
 	req := reqWithUser("GET", "/api/v1/share/"+resp.ID+"/artifacts/report.txt", "", "user-2", "bob@other.com")
@@ -2052,7 +1976,7 @@ func TestShareLink_Fork_CopiesArtifacts(t *testing.T) {
 		t.Fatalf("seed artifact: %v", err)
 	}
 
-	share := createShareAs(t, mux, sess1, "user-1", "user1@example.com", "")
+	share := createShareAs(t, mux, sess1, "user-1", "user1@example.com", orgShareBody)
 
 	rec := httptest.NewRecorder()
 	req := reqWithUser("POST", "/api/v1/share/"+share.ID+"/fork", "", "user-2", "user2@example.com")
@@ -2069,7 +1993,7 @@ func TestShareLink_Fork_CopiesArtifacts(t *testing.T) {
 	}
 
 	forkLink := &store.SharedLink{UserID: "user-2", SessionID: forkResp.SessionID}
-	copied := h.listSharedArtifacts(ctx, forkLink, h.scopeFromLoadedTasks("user-2", forkLink, nil))
+	copied := h.listSharedArtifacts(ctx, forkLink, h.scopeFromLoadedTasks("user-2", forkLink, nil), noShareCutoff)
 	if len(copied) != 1 || copied[0].Filename != "report.txt" {
 		t.Fatalf("forked session must contain report.txt under the viewer's scope, got %+v", copied)
 	}
@@ -2103,7 +2027,7 @@ func TestShareLink_View_ViewerGetsTaskEvents(t *testing.T) {
 		t.Fatalf("seed chat task: %v", err)
 	}
 
-	share := createShareAs(t, mux, sess1, "user-1", "user1@example.com", "")
+	share := createShareAs(t, mux, sess1, "user-1", "user1@example.com", orgShareBody)
 	view := viewShareAs(t, mux, share.ID, "user-2", "user2@example.com")
 
 	if view.IsOwner {

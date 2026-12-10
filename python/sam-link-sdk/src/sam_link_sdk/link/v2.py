@@ -637,6 +637,7 @@ UI_ACTED_TYPES = frozenset(
         "workflow_node_execution_result",
         "workflow_map_progress",
         "workflow_execution_result",
+        "workflow_waiting",
         "deep_research_progress",
         "rag_info_update",
         "deep_research_report",

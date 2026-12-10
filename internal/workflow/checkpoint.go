@@ -13,10 +13,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"math/rand/v2"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -57,31 +60,164 @@ type checkpointCursor struct {
 	retired    bool
 }
 
+type breakerChange int
+
+const (
+	breakerUnchanged breakerChange = iota
+	breakerOpened
+	breakerReopened
+	breakerClosed
+)
+
 type checkpointBreaker struct {
 	mu        sync.Mutex
 	failures  int
 	openUntil time.Time
+	probing   bool
 }
 
-func (b *checkpointBreaker) allow(now time.Time) bool {
+func (b *checkpointBreaker) admit(now time.Time) (admitted, probe bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return !now.Before(b.openUntil)
+	switch {
+	case b.failures < checkpointBreakerFailures:
+		return true, false
+	case b.probing || now.Before(b.openUntil):
+		return false, false
+	}
+	b.probing = true
+	return true, true
 }
 
-func (b *checkpointBreaker) record(failed bool, now time.Time) (opened, closed bool) {
+func (b *checkpointBreaker) record(failed, probe bool, now time.Time) breakerChange {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if probe {
+		b.probing = false
+	}
 	if !failed {
-		closed = b.failures >= checkpointBreakerFailures
-		b.failures, b.openUntil = 0, time.Time{}
-		return false, closed
+		wasOpen := b.failures >= checkpointBreakerFailures
+		b.failures, b.openUntil, b.probing = 0, time.Time{}, false
+		if wasOpen {
+			return breakerClosed
+		}
+		return breakerUnchanged
 	}
 	b.failures++
-	if b.failures >= checkpointBreakerFailures {
-		b.openUntil = now.Add(checkpointBreakerCooldown)
+	if b.failures < checkpointBreakerFailures {
+		return breakerUnchanged
 	}
-	return b.failures == checkpointBreakerFailures, false
+	b.openUntil = now.Add(checkpointBreakerCooldown)
+	switch {
+	case probe:
+		return breakerReopened
+	case b.failures == checkpointBreakerFailures:
+		return breakerOpened
+	}
+	return breakerUnchanged
+}
+
+var (
+	errStoredNumberOutOfRange = errors.New("a stored number is out of range")
+	errDataAfterStoredJSON    = errors.New("unexpected data after the stored JSON value")
+)
+
+func decodeExactJSON(raw string, dst any) error {
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return errDataAfterStoredJSON
+	}
+	return nil
+}
+
+func decodeStateSnapshot(snapshot string) (*WorkflowExecutionState, error) {
+	state := &WorkflowExecutionState{}
+	if err := decodeExactJSON(snapshot, state); err != nil {
+		return nil, err
+	}
+	for id, out := range state.NodeOutputs {
+		restored, err := storedNumbers(out)
+		if err != nil {
+			return nil, fmt.Errorf("output of node %q: %w", id, err)
+		}
+		state.NodeOutputs[id], _ = restored.(map[string]any)
+	}
+	restored, err := storedNumbers(state.Metadata)
+	if err != nil {
+		return nil, fmt.Errorf("metadata: %w", err)
+	}
+	state.Metadata, _ = restored.(map[string]any)
+	return state, nil
+}
+
+func storedNumbers(v any) (any, error) {
+	switch x := v.(type) {
+	case json.Number:
+		return storedNumber(x)
+	case map[string]any:
+		for k, e := range x {
+			n, err := storedNumbers(e)
+			if err != nil {
+				return nil, err
+			}
+			x[k] = n
+		}
+	case []any:
+		for i, e := range x {
+			n, err := storedNumbers(e)
+			if err != nil {
+				return nil, err
+			}
+			x[i] = n
+		}
+	}
+	return v, nil
+}
+
+func storedNumber(n json.Number) (any, error) {
+	text := n.String()
+	if i, err := strconv.ParseInt(text, 10, 64); err == nil {
+		if i == 0 || reprintsAs(float64(i), text) {
+			return n.Float64()
+		}
+		return i, nil
+	}
+	if u, err := strconv.ParseUint(text, 10, 64); err == nil {
+		if reprintsAs(float64(u), text) {
+			return float64(u), nil
+		}
+		return u, nil
+	}
+	f, err := n.Float64()
+	if err != nil {
+		return nil, errStoredNumberOutOfRange
+	}
+	return f, nil
+}
+
+func reprintsAs(f float64, text string) bool {
+	return strconv.FormatFloat(f, 'f', -1, 64) == text
+}
+
+func asStoredItems(items []any) ([]any, error) {
+	raw, encodeErr := json.Marshal(items)
+	if encodeErr != nil {
+		return items, encodeErr
+	}
+	var decoded []any
+	if err := decodeExactJSON(string(raw), &decoded); err != nil {
+		return items, err
+	}
+	restored, err := storedNumbers(decoded)
+	if err != nil {
+		return items, err
+	}
+	decoded, _ = restored.([]any)
+	return decoded, nil
 }
 
 func restoreMetadataTypes(meta map[string]any, dag *DependencyGraph) {
@@ -237,13 +373,13 @@ func (e *DAGExecutor) runState(snapshot []byte, execContext string) wfstore.RunS
 
 func (e *DAGExecutor) storeCheckpointLocked(store *wfstore.RunRepo, snapshot []byte) bool {
 	c := &e.checkpoint
-	breaker := &e.instance.checkpointBreaker
-	if !breaker.allow(time.Now()) {
-		return false
-	}
 	execContext, err := e.instance.runExecContext(e.execCtx)
 	if err != nil {
 		e.stopCheckpointingLocked("the exec context does not encode", "error", err)
+		return false
+	}
+	admitted, probe := e.instance.checkpointBreaker.admit(time.Now())
+	if !admitted {
 		return false
 	}
 
@@ -252,11 +388,11 @@ func (e *DAGExecutor) storeCheckpointLocked(store *wfstore.RunRepo, snapshot []b
 	started := time.Now()
 	h, err := store.WriteStep(ctx, e.state.ExecutionID, e.execCtx.holderOf(), e.runState(snapshot, execContext))
 	if errors.Is(err, wfstore.ErrNotHolder) {
-		e.recordCheckpointWrite(nil)
+		e.instance.recordCheckpointWriteOutcome(nil, probe)
 		e.loseRunLocked("write a step")
 		return false
 	}
-	e.recordCheckpointWrite(err)
+	e.instance.recordCheckpointWriteOutcome(err, probe)
 	if err != nil {
 		e.logger.Warn("workflow checkpoint write failed; a restart repeats the work since the previous checkpoint",
 			"executionID", e.state.ExecutionID, "error", err)
@@ -270,14 +406,31 @@ func (e *DAGExecutor) storeCheckpointLocked(store *wfstore.RunRepo, snapshot []b
 	return true
 }
 
-func (e *DAGExecutor) recordCheckpointWrite(err error) {
-	opened, closed := e.instance.checkpointBreaker.record(err != nil, time.Now())
-	switch {
-	case opened:
-		e.instance.logger.Warn("workflow checkpoint writes paused after repeated failures",
-			"failures", checkpointBreakerFailures, "pauseSeconds", int(checkpointBreakerCooldown.Seconds()))
-	case closed:
-		e.instance.logger.Info("workflow checkpoint writes resumed")
+func (w *WorkflowInstance) recordCheckpointWriteOutcome(err error, probe bool) {
+	switch w.checkpointBreaker.record(err != nil, probe, time.Now()) {
+	case breakerOpened:
+		w.logger.Warn("workflow checkpoint writes paused after repeated failures",
+			"failures", checkpointBreakerFailures, "pauseSeconds", int(checkpointBreakerCooldown.Seconds()), "error", err)
+	case breakerReopened:
+		w.logger.Warn("workflow checkpoint trial write after the pause failed; pausing writes again",
+			"pauseSeconds", int(checkpointBreakerCooldown.Seconds()), "error", err)
+	case breakerClosed:
+		w.logger.Info("workflow checkpoint writes resumed")
+	case breakerUnchanged:
+	}
+}
+
+func (w *WorkflowInstance) recordStoredRunLookupOutcome(err error, probe bool) {
+	switch w.storedRunLookupBreaker.record(err != nil, probe, time.Now()) {
+	case breakerOpened:
+		w.logger.Warn("workflow stored-run lookups for first deliveries paused after repeated failures",
+			"failures", checkpointBreakerFailures, "pauseSeconds", int(checkpointBreakerCooldown.Seconds()), "error", err)
+	case breakerReopened:
+		w.logger.Warn("workflow stored-run trial lookup after the pause failed; pausing first-delivery lookups again",
+			"pauseSeconds", int(checkpointBreakerCooldown.Seconds()), "error", err)
+	case breakerClosed:
+		w.logger.Info("workflow stored-run lookups for first deliveries resumed")
+	case breakerUnchanged:
 	}
 }
 
@@ -316,11 +469,14 @@ func (e *DAGExecutor) redispatchInFlightSteps() {
 		return
 	}
 	retrying := map[string]bool{}
+	delaying := map[string]bool{}
 	timing := map[string]bool{}
 	for _, t := range e.state.Timers {
 		switch t.Kind {
 		case TimerKindRetry:
 			retrying[t.NodeID] = true
+		case TimerKindLoopDelay:
+			delaying[t.NodeID] = true
 		case TimerKindWake:
 			if n := e.dag.Nodes[t.NodeID]; n != nil && n.Type == NodeTypeTimer {
 				timing[t.NodeID] = true
@@ -328,43 +484,94 @@ func (e *DAGExecutor) redispatchInFlightSteps() {
 		}
 	}
 	parkedNodes, parkedSubTasks := e.parkedStepSets()
-	redispatched := 0
+	var restored restoredSteps
 	for _, nodeID := range slices.Sorted(maps.Keys(e.state.PendingNodes)) {
 		if e.state.Finalized {
 			break
 		}
-		if !retrying[nodeID] && !timing[nodeID] && !parkedNodes[nodeID] {
-			redispatched += e.redispatchPendingNode(nodeID, parkedSubTasks)
+		if !retrying[nodeID] && !delaying[nodeID] && !timing[nodeID] && !parkedNodes[nodeID] {
+			restored.add(e.redispatchPendingNode(nodeID, parkedSubTasks))
 		}
 	}
 	e.logger.Info("workflow run restored from its checkpoint",
 		"executionID", e.state.ExecutionID,
 		"completedNodes", len(e.state.CompletedNodes),
-		"redispatchedSteps", redispatched,
+		"redispatchedSteps", restored.redispatched,
+		"reattachedSteps", restored.reattached,
 		"retryingNodes", len(retrying),
+		"delayedLoops", len(delaying),
 		"timerNodes", len(timing),
 		"parkedSteps", len(parkedNodes)+len(parkedSubTasks))
 }
 
-func (e *DAGExecutor) redispatchPendingNode(nodeID string, parkedSubTasks map[string]bool) int {
+type restoredSteps struct {
+	redispatched int
+	reattached   int
+}
+
+func (r *restoredSteps) add(other restoredSteps) {
+	r.redispatched += other.redispatched
+	r.reattached += other.reattached
+}
+
+var (
+	oneRedispatched = restoredSteps{redispatched: 1}
+	oneReattached   = restoredSteps{reattached: 1}
+)
+
+func (e *DAGExecutor) redispatchPendingNode(nodeID string, parkedSubTasks map[string]bool) restoredSteps {
 	node := e.dag.Nodes[nodeID]
 	switch {
 	case node == nil:
 		e.handleNodeError(nodeID, fmt.Errorf("node %q of the restored run is not in the workflow", nodeID))
-		return 0
+		return restoredSteps{}
 	case e.state.InExitHandler && e.isExitHandlerNode(nodeID):
+		if e.reattachNodeStep(node.ID) {
+			return oneReattached
+		}
 		e.redispatchExitHandler(node)
-		return 1
+		return oneRedispatched
 	case e.state.InExitHandler:
-		return 0
+		return restoredSteps{}
 	case node.Type == "map":
 		return e.redispatchMapBranches(node, parkedSubTasks)
 	case node.Type == "loop":
 		return e.redispatchLoopIteration(node, parkedSubTasks)
+	case e.reattachNodeStep(node.ID):
+		return oneReattached
 	default:
 		e.redispatchTopLevelNode(node)
-		return 1
+		return oneRedispatched
 	}
+}
+
+func (e *DAGExecutor) reattachNodeStep(nodeID string) bool {
+	subTaskID, ok := e.state.SubTaskForNode(nodeID)
+	return ok && e.reattachSubTask(subTaskID)
+}
+
+func (e *DAGExecutor) reattachSubTask(subTaskID string) bool {
+	target, ok := e.state.TargetForSubTask(subTaskID)
+	if !ok || target == "" {
+		return false
+	}
+	nodeID, tracked := e.state.NodeForSubTask(subTaskID)
+	if !tracked {
+		return false
+	}
+	e.instance.trackSubTask(subTaskID, e.execCtx.TaskID)
+	e.reattachedSubTasks = append(e.reattachedSubTasks, subTaskID)
+	e.logger.Debug("workflow step still running on its agent after a restore; waiting for its reply",
+		"executionID", e.state.ExecutionID, "node", nodeID, "subTaskID", subTaskID, "target", target)
+	return true
+}
+
+func (e *DAGExecutor) takeReattachedSubTasks() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	taken := e.reattachedSubTasks
+	e.reattachedSubTasks = nil
+	return taken
 }
 
 func (e *DAGExecutor) countRestoredAttempt(group string) {
@@ -419,12 +626,17 @@ func (e *DAGExecutor) redispatchExitHandler(node *NodeConfig) {
 	e.dispatchExitHandler(node.ID)
 }
 
-func (e *DAGExecutor) redispatchMapBranches(mapNode *NodeConfig, parkedSubTasks map[string]bool) int {
+func (e *DAGExecutor) redispatchMapBranches(mapNode *NodeConfig, parkedSubTasks map[string]bool) restoredSteps {
 	done, _ := e.state.Metadata[mapNode.ID+"_done"].([]bool)
 	items, _ := e.state.Metadata[mapNode.ID+"_items"].([]any)
+	var restored restoredSteps
 	var relaunch []int
 	for _, b := range e.state.ActiveBranches[mapNode.ID] {
 		if (b.Index < len(done) && done[b.Index]) || parkedSubTasks[b.SubTaskID] || b.Index >= len(items) {
+			continue
+		}
+		if e.reattachSubTask(b.SubTaskID) {
+			restored.reattached++
 			continue
 		}
 		e.supersedeSubTask(b.SubTaskID)
@@ -433,16 +645,15 @@ func (e *DAGExecutor) redispatchMapBranches(mapNode *NodeConfig, parkedSubTasks 
 	dctx, dcancel := e.dispatchCtx()
 	defer dcancel()
 	parentGroup := e.state.RetryGroupFor(mapNode.ID)
-	launched := 0
 	for _, index := range relaunch {
 		if !e.state.PendingNodes[mapNode.ID] || e.cancelRequested() {
 			break
 		}
 		e.countRestoredAttempt(iterationRetryGroup(parentGroup, index))
 		e.launchMapIteration(dctx, mapNode, items[index], index)
-		launched++
+		restored.redispatched++
 	}
-	return launched
+	return restored
 }
 
 func (e *DAGExecutor) recordMapBranch(mapNodeID string, branch BranchInfo) {
@@ -456,15 +667,18 @@ func (e *DAGExecutor) recordMapBranch(mapNodeID string, branch BranchInfo) {
 	e.state.ActiveBranches[mapNodeID] = append(branches, branch)
 }
 
-func (e *DAGExecutor) redispatchLoopIteration(loopNode *NodeConfig, parkedSubTasks map[string]bool) int {
+func (e *DAGExecutor) redispatchLoopIteration(loopNode *NodeConfig, parkedSubTasks map[string]bool) restoredSteps {
 	branches := e.state.ActiveBranches[loopNode.ID]
 	if len(branches) == 0 {
 		e.handleNodeError(loopNode.ID, fmt.Errorf("loop %q of the restored run has no iteration to dispatch again", loopNode.ID))
-		return 0
+		return restoredSteps{}
 	}
 	current := branches[len(branches)-1]
 	if parkedSubTasks[current.SubTaskID] {
-		return 0
+		return restoredSteps{}
+	}
+	if e.reattachSubTask(current.SubTaskID) {
+		return oneReattached
 	}
 	e.supersedeSubTask(current.SubTaskID)
 	e.state.ActiveBranches[loopNode.ID] = branches[:len(branches)-1]
@@ -472,7 +686,7 @@ func (e *DAGExecutor) redispatchLoopIteration(loopNode *NodeConfig, parkedSubTas
 	dctx, dcancel := e.dispatchCtx()
 	defer dcancel()
 	e.dispatchLoopIteration(dctx, loopNode, current.Iteration)
-	return 1
+	return oneRedispatched
 }
 
 func errNotRedispatchable(node *NodeConfig) error {
@@ -495,6 +709,7 @@ const (
 	requestNoRun
 	requestRestored
 	requestDropped
+	requestReturned
 )
 
 func (w *WorkflowInstance) settleDeliveredRequest(ctx context.Context, taskID string, identity *auth.Identity, msg *broker.Message, logger *slog.Logger) requestOutcome {
@@ -502,10 +717,24 @@ func (w *WorkflowInstance) settleDeliveredRequest(ctx context.Context, taskID st
 	if runs == nil {
 		return requestNoRun
 	}
-	lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), redeliveryLookupTimeout)
+	probe := false
+	if !msg.Redelivered {
+		admitted, trial := w.storedRunLookupBreaker.admit(time.Now())
+		if !admitted {
+			logger.Warn("workflow stored-run lookups for first deliveries are paused after repeated failures; starting the run without one")
+			return requestStart
+		}
+		probe = trial
+	}
+	lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storedRunLookupTimeout(msg.Redelivered))
 	defer cancel()
-	res, err := settleTaskRequestWithRetry(lookupCtx, runs, taskID, w.checkpointStore() != nil)
+	store := w.requestStore(runs)
+	res, err := settleTaskRequestWithRetry(lookupCtx, store, taskID, w.checkpointStore() != nil)
+	w.recordStoredRunLookupOutcome(err, probe)
 	if err != nil {
+		if w.returnedAfterStoreOutage(ctx, msg, store, logger, err) {
+			return requestReturned
+		}
 		logger.Warn("workflow: could not read the task's run for a delivered request; starting the run",
 			"redelivered", msg.Redelivered, "error", err)
 		return requestStart
@@ -530,7 +759,14 @@ func (w *WorkflowInstance) settleDeliveredRequest(ctx context.Context, taskID st
 	return requestNoRun
 }
 
-func settleTaskRequestWithRetry(ctx context.Context, runs *wfstore.RunRepo, taskID string, restore bool) (wfstore.RequestResult, error) {
+func storedRunLookupTimeout(redelivered bool) time.Duration {
+	if redelivered {
+		return redeliveryLookupTimeout
+	}
+	return checkpointWriteTimeout
+}
+
+func settleTaskRequestWithRetry(ctx context.Context, runs runTakeoverStore, taskID string, restore bool) (wfstore.RequestResult, error) {
 	backoff := 50 * time.Millisecond
 	var err error
 	for attempt := range settleRequestAttempts {
@@ -553,65 +789,87 @@ func settleTaskRequestWithRetry(ctx context.Context, runs *wfstore.RunRepo, task
 
 func (w *WorkflowInstance) restoreHeldRun(ctx context.Context, runs *wfstore.RunRepo, run *wfstore.WorkflowRun, identity *auth.Identity, msg *broker.Message, logger *slog.Logger) requestOutcome {
 	delivered := a2a.DecodeUserProperties(msg.UserProperties)
-	if !deliveredByOwner(run.ExecContext, delivered, identity) {
-		logger.Warn("workflow task request for a stored run delivered by another user; dropping it",
-			"executionID", run.ExecutionID, "redelivered", msg.Redelivered)
+	if w.refusedForAnotherUser(ctx, run, delivered, identity, msg.Redelivered, logger) {
 		return requestDropped
 	}
-	reason := ""
 	switch {
 	case run.WorkflowName != w.cfg.Name:
-		reason = "the stored run belongs to another workflow"
+		closed := w.closeHeldRun(ctx, runs, run, logger)
+		logger.Warn("workflow: the stored run belongs to another workflow; starting it over",
+			"executionID", run.ExecutionID, "storedWorkflow", run.WorkflowName, "closedPauses", closed)
+		return requestStart
 	case run.DefinitionHash != w.definitionHash:
-		reason = "the workflow definition changed since the run's state was stored"
-	default:
-		if err := decodableRun(run); err != nil {
-			reason = err.Error()
-		}
+		closed := w.closeHeldRun(ctx, runs, run, logger)
+		logger.Warn("workflow: the workflow definition changed since the run's state was stored; starting it over",
+			"executionID", run.ExecutionID, "closedPauses", closed)
+		return requestStart
 	}
-	if reason != "" {
-		return w.restartHeldRun(ctx, runs, run, logger, reason)
+	if err := decodableRun(run); err != nil {
+		closed := w.closeHeldRun(ctx, runs, run, logger)
+		logger.Warn("workflow: the stored run does not decode; starting it over",
+			"executionID", run.ExecutionID, "error", err, "closedPauses", closed)
+		return requestStart
 	}
-	retaken, closed, err := runs.Retake(ctx, run.ExecutionID, wfstore.HeldByRequest, statusClosedForRestart)
+	store := w.requestStore(runs)
+	retaken, closed, err := store.Retake(ctx, run.ExecutionID, wfstore.HeldByRequest, statusClosedForRestart)
 	switch {
 	case errors.Is(err, wfstore.ErrNotHolder):
 		logger.Info("workflow task request delivered again after its run moved on; dropping it",
 			"executionID", run.ExecutionID)
 		return requestDropped
+	case err != nil && w.returnedAfterStoreOutage(ctx, msg, store, logger.With("executionID", run.ExecutionID), err):
+		return requestReturned
 	case err != nil:
-		return w.restartHeldRun(ctx, runs, run, logger, err.Error())
+		closedOnRestart := w.closeHeldRun(ctx, runs, run, logger)
+		logger.Warn("workflow: could not take over the stored run; starting it over",
+			"executionID", run.ExecutionID, "error", err, "closedPauses", closedOnRestart)
+		return requestStart
 	}
 	logger.Warn("workflow: the AWE running this run died; continuing it from its last stored step",
 		"executionID", run.ExecutionID, "redelivered", msg.Redelivered, "closedPauses", closed)
-	w.continueRun(ctx, retaken, msg, wfstore.HeldByRequest, func(exec *WorkflowExecution) {
-		if delivered.AuthToken != "" {
-			exec.Context.UserProps.AuthToken = delivered.AuthToken
-		}
+	w.continueRun(ctx, retaken, msg, wfstore.HeldByRequest, nil, func(exec *WorkflowExecution) {
+		exec.Context.UserProps = deliveredOverStored(delivered, exec.Context.UserProps)
 		if identity != nil {
 			exec.Context.Identity = identity
 		}
-		if err := exec.Executor.Advance(ctx, &EventRestore{}); err != nil {
-			exec.Executor.logger.Error("restore Advance failed", "executionID", run.ExecutionID, "error", err)
+		if w.cancelledWhileItsAWEWasDead(ctx, exec, retaken, wfstore.HeldByRequest, nil) {
+			return
 		}
+		w.restoreRun(ctx, exec, run.ExecutionID)
 		w.cleanupIfFinalized(exec)
 	})
 	return requestRestored
 }
 
-func (w *WorkflowInstance) restartHeldRun(ctx context.Context, runs *wfstore.RunRepo, run *wfstore.WorkflowRun, logger *slog.Logger, reason string) requestOutcome {
+func deliveredOverStored(delivered, stored a2a.UserProperties) a2a.UserProperties {
+	merged := delivered
+	fillZeroFields(reflect.ValueOf(&merged).Elem(), reflect.ValueOf(stored))
+	return merged
+}
+
+func fillZeroFields(dst, fallback reflect.Value) {
+	for i := range dst.NumField() {
+		field := dst.Field(i)
+		switch {
+		case field.Kind() == reflect.Struct:
+			fillZeroFields(field, fallback.Field(i))
+		case field.IsZero() && field.CanSet():
+			field.Set(fallback.Field(i))
+		}
+	}
+}
+
+func (w *WorkflowInstance) closeHeldRun(ctx context.Context, runs *wfstore.RunRepo, run *wfstore.WorkflowRun, logger *slog.Logger) int64 {
 	closed, err := runs.Restart(ctx, run.ExecutionID, statusClosedForRestart)
 	if err != nil {
 		logger.Warn("workflow: could not close the run before starting it over",
 			"executionID", run.ExecutionID, "error", err)
 	}
-	logger.Warn("workflow: the stored run cannot be continued; starting it over",
-		"executionID", run.ExecutionID, "reason", reason, "closedPauses", closed)
-	return requestStart
+	return closed
 }
 
 func decodableRun(run *wfstore.WorkflowRun) error {
-	var state WorkflowExecutionState
-	if err := json.Unmarshal([]byte(run.StateSnapshot), &state); err != nil {
+	if _, err := decodeStateSnapshot(run.StateSnapshot); err != nil {
 		return fmt.Errorf("the stored state does not decode: %w", err)
 	}
 	var ec persistedExecContext
@@ -621,15 +879,66 @@ func decodableRun(run *wfstore.WorkflowRun) error {
 	return nil
 }
 
-func deliveredByOwner(execContext string, delivered a2a.UserProperties, identity *auth.Identity) bool {
+type deliveryOwner int
+
+const (
+	deliveredByTheRunsUser deliveryOwner = iota
+	deliveredForAnotherUserID
+	deliveredWithoutAnIdentity
+	deliveredByAnotherIdentity
+)
+
+const (
+	auditReasonStoredRunOtherUserID   = "task request for a stored workflow run names another user id"
+	auditReasonStoredRunNoIdentity    = "task request for a stored workflow run carries no authenticated identity"
+	auditReasonStoredRunOtherIdentity = "task request for a stored workflow run is authenticated as another user"
+)
+
+func ownerOfDelivery(execContext string, delivered a2a.UserProperties, identity *auth.Identity) deliveryOwner {
 	var ec persistedExecContext
 	if json.Unmarshal([]byte(execContext), &ec) != nil {
+		return deliveredByTheRunsUser
+	}
+	switch {
+	case ec.UserProps.UserID != delivered.UserID:
+		return deliveredForAnotherUserID
+	case ec.Identity == nil:
+		return deliveredByTheRunsUser
+	case identity == nil:
+		return deliveredWithoutAnIdentity
+	case identity.UserID != ec.Identity.UserID:
+		return deliveredByAnotherIdentity
+	}
+	return deliveredByTheRunsUser
+}
+
+func (w *WorkflowInstance) refusedForAnotherUser(ctx context.Context, run *wfstore.WorkflowRun, delivered a2a.UserProperties, identity *auth.Identity, redelivered bool, logger *slog.Logger) bool {
+	var reason string
+	switch ownerOfDelivery(run.ExecContext, delivered, identity) {
+	case deliveredByTheRunsUser:
+		return false
+	case deliveredForAnotherUserID:
+		reason = auditReasonStoredRunOtherUserID
+		logger.Warn("workflow task request for a stored run names another user id; dropping it",
+			"executionID", run.ExecutionID, "redelivered", redelivered)
+	case deliveredWithoutAnIdentity:
+		reason = auditReasonStoredRunNoIdentity
+		logger.Warn("workflow task request for a stored run carries no authenticated identity; dropping it",
+			"executionID", run.ExecutionID, "redelivered", redelivered)
+	case deliveredByAnotherIdentity:
+		reason = auditReasonStoredRunOtherIdentity
+		logger.Warn("workflow task request for a stored run is authenticated as another user; dropping it",
+			"executionID", run.ExecutionID, "redelivered", redelivered)
+	}
+	if w.svc == nil || w.svc.AuditLogger() == nil {
 		return true
 	}
-	if ec.UserProps.UserID != delivered.UserID {
-		return false
+	event := auth.AuthEvent{UserID: delivered.UserID, TaskID: run.TaskID, Success: false, Reason: reason}
+	if identity != nil {
+		event.UserID, event.CredentialID = identity.UserID, identity.CredentialID
 	}
-	return ec.Identity == nil || (identity != nil && identity.UserID == ec.Identity.UserID)
+	w.svc.AuditLogger().LogAuth(ctx, event)
+	return true
 }
 
 func (w *WorkflowInstance) checkpointPurgeLoop(ctx context.Context) {
@@ -663,8 +972,9 @@ func (w *WorkflowInstance) purgeExpiredCheckpoints(ctx context.Context) {
 	held := purgeRuns(ctx, w, now.Add(-checkpointDeadlineMargin).UnixMilli(), runs.DeleteHeldPastDeadline)
 	idle := purgeRuns(ctx, w, now.Add(-checkpointMaxIdle).UnixMilli(), runs.DeleteHeldIdleOlderThan)
 	ended := purgeRuns(ctx, w, now.Add(-resolvedPausedAge).UnixMilli(), runs.DeleteEndedOlderThan)
-	if held > 0 || idle > 0 || ended > 0 {
-		w.logger.Info("workflow: removed stored runs", "heldPastDeadline", held, "heldIdle", idle, "ended", ended)
+	stepReplies := purgeRuns(ctx, w, now.Add(-stepReplyRetention).UnixMilli(), runs.DeleteStepRepliesOlderThan)
+	if held > 0 || idle > 0 || ended > 0 || stepReplies > 0 {
+		w.logger.Info("workflow: removed stored runs", "heldPastDeadline", held, "heldIdle", idle, "ended", ended, "stepReplies", stepReplies)
 	}
 }
 

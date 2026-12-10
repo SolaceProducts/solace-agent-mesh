@@ -28,7 +28,15 @@ type ackCounter struct{ n atomic.Int32 }
 func (c *ackCounter) acks() int { return int(c.n.Load()) }
 
 func deliveredRequest(taskID string, acks *ackCounter, redelivered bool) (*a2a.Request, *broker.Message) {
-	req, bmsg := authzTaskMessage(taskID, a2a.UserProperties{UserID: "alice", ReplyTo: requestAckReplyTo})
+	return deliveredRequestFor(taskID, callerProps(), acks, redelivered)
+}
+
+func callerProps() a2a.UserProperties {
+	return a2a.UserProperties{UserID: "alice", ReplyTo: requestAckReplyTo}
+}
+
+func deliveredRequestFor(taskID string, props a2a.UserProperties, acks *ackCounter, redelivered bool) (*a2a.Request, *broker.Message) {
+	req, bmsg := authzTaskMessage(taskID, props)
 	msg := broker.NewDeliveredMessage("m-"+taskID, "", bmsg.Payload, func() { acks.n.Add(1) }, func() {})
 	msg.UserProperties = bmsg.UserProperties
 	msg.Redelivered = redelivered
@@ -86,6 +94,7 @@ func onlyPausedRow(t *testing.T, w *WorkflowInstance, taskID string) wfstore.Tas
 }
 
 func TestRequest_HeldWhileRunningAndAckedAtEnd(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{
 		Name:      "ack-at-end",
 		Namespace: "test-ns",
@@ -113,6 +122,7 @@ func TestRequest_HeldWhileRunningAndAckedAtEnd(t *testing.T) {
 }
 
 func TestRequest_AckedOnlyWhenTheWholeRunIsParked(t *testing.T) {
+	t.Parallel()
 	w, _ := newHILWorkflow(t, gatedCallNode(), otherAgentNode())
 	const taskID = "task-park"
 	var acks ackCounter
@@ -140,6 +150,7 @@ func TestRequest_AckedOnlyWhenTheWholeRunIsParked(t *testing.T) {
 }
 
 func TestRequest_ResumedHereStaysHeldUntilTheRunEnds(t *testing.T) {
+	t.Parallel()
 	w, rec := newHILWorkflow(t, gatedCallNode(), otherAgentNode())
 	const taskID = "task-resume-here"
 	var acks ackCounter
@@ -165,6 +176,7 @@ func TestRequest_ResumedHereStaysHeldUntilTheRunEnds(t *testing.T) {
 }
 
 func TestRequest_AnswerPassedOnIsAppliedByTheAWERunningTheRun(t *testing.T) {
+	t.Parallel()
 	w, rec := newHILWorkflow(t, gatedCallNode(), otherAgentNode())
 	const taskID = "task-answer-passed-on"
 	var acks ackCounter
@@ -210,6 +222,7 @@ func insertPausedRow(t *testing.T, w *WorkflowInstance, taskID, requestID string
 }
 
 func TestRedelivery_RunResumedElsewhereIsDropped(t *testing.T) {
+	t.Parallel()
 	w, _ := newHILWorkflow(t, otherAgentNode())
 	const taskID = "task-redelivered-carried"
 	insertPausedRow(t, w, taskID, "req-answered")
@@ -235,6 +248,7 @@ func TestRedelivery_RunResumedElsewhereIsDropped(t *testing.T) {
 }
 
 func TestRequest_ResumedByTheHolderKeepsTheRunHeldByItsRequest(t *testing.T) {
+	t.Parallel()
 	w, _ := newHILWorkflow(t, gatedCallNode(), otherAgentNode())
 	const taskID = "task-resumed-by-holder"
 	var acks ackCounter
@@ -255,6 +269,7 @@ func TestRequest_ResumedByTheHolderKeepsTheRunHeldByItsRequest(t *testing.T) {
 }
 
 func TestRequest_DuplicateAnswerDuringTheHoldersClaimKeepsTheRequest(t *testing.T) {
+	t.Parallel()
 	w, _ := newHILWorkflow(t, gatedCallNode(), otherAgentNode())
 	const taskID = "task-duplicate-answer"
 	var acks ackCounter
@@ -276,6 +291,7 @@ func TestRequest_DuplicateAnswerDuringTheHoldersClaimKeepsTheRequest(t *testing.
 }
 
 func TestRedelivery_RunWhoseHolderResumedAStepStartsOver(t *testing.T) {
+	t.Parallel()
 	w, _ := newHILWorkflow(t, otherAgentNode())
 	const taskID = "task-redelivered-holder-gone"
 	insertPausedRow(t, w, taskID, "req-answered")
@@ -301,6 +317,7 @@ func TestRedelivery_RunWhoseHolderResumedAStepStartsOver(t *testing.T) {
 }
 
 func TestRedelivery_RowsClosedByAnEarlierRestartStartTheRunOver(t *testing.T) {
+	t.Parallel()
 	w, _ := newHILWorkflow(t, otherAgentNode())
 	const taskID = "task-restarted-twice"
 	insertPausedRow(t, w, taskID, "req-a")
@@ -318,6 +335,7 @@ func TestRedelivery_RowsClosedByAnEarlierRestartStartTheRunOver(t *testing.T) {
 }
 
 func TestRedelivery_AllRowsPausedClosesThemAndStartsOver(t *testing.T) {
+	t.Parallel()
 	w, _ := newHILWorkflow(t, otherAgentNode())
 	const taskID = "task-redelivered-parked"
 	insertPausedRow(t, w, taskID, "req-a")
@@ -349,6 +367,7 @@ func TestRedelivery_AllRowsPausedClosesThemAndStartsOver(t *testing.T) {
 }
 
 func TestRedelivery_NoRowsStartsOver(t *testing.T) {
+	t.Parallel()
 	w, _ := newHILWorkflow(t, otherAgentNode())
 	const taskID = "task-redelivered-fresh"
 	var acks ackCounter
@@ -367,6 +386,7 @@ func TestRedelivery_NoRowsStartsOver(t *testing.T) {
 }
 
 func TestRedelivery_ResidentRunKeepsTheNewDelivery(t *testing.T) {
+	t.Parallel()
 	w, _ := newHILWorkflow(t, otherAgentNode())
 	const taskID = "task-resident"
 	var first, second ackCounter
@@ -400,6 +420,7 @@ func removalCards(msgs []capturedMessage) int {
 }
 
 func TestStopForProcessExit_LeavesRunningRunAtDeadline(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{
 		Name:      "process-exit-deadline",
 		Namespace: "test-ns",
@@ -438,6 +459,7 @@ func TestStopForProcessExit_LeavesRunningRunAtDeadline(t *testing.T) {
 }
 
 func TestStopForProcessExit_RunCutByTheExitIsNotAnsweredOrAcknowledged(t *testing.T) {
+	t.Parallel()
 	brk := &capturingBroker{}
 	w := NewWorkflowInstance(&WorkflowConfig{
 		Name:      "process-exit-cut",
@@ -476,7 +498,72 @@ func TestStopForProcessExit_RunCutByTheExitIsNotAnsweredOrAcknowledged(t *testin
 	}
 }
 
+func TestStopForProcessExit_RunCutDuringAnAdvanceIsLeftNotCancelled(t *testing.T) {
+	t.Parallel()
+	cfg := &WorkflowConfig{
+		Name:      "process-exit-mid-advance",
+		Namespace: "test-ns",
+		Nodes: []*NodeConfig{
+			{ID: "first", Type: "agent", AgentName: "firstAgent"},
+			{ID: "second", Type: "agent", AgentName: "secondAgent", DependsOn: []string{"first"}},
+		},
+	}
+	w, brk := startedWorkflowInstance(t, cfg)
+	t.Cleanup(func() { _ = w.Stop(context.Background()) })
+	const taskID = "019e0000-0000-7000-8000-0000000a0006"
+	var acks ackCounter
+	req, msg := deliveredRequest(taskID, &acks, false)
+	w.handleTaskRequest(t.Context(), *req, msg)
+	exec := executionFor(w, taskID)
+	firstSubTask := subTaskOf(t, exec, "first")
+
+	w.processStopping.Store(true)
+	exec.Context.Cancel()
+	deliverSubTaskResult(t, w, firstSubTask, a2a.TaskStateCompleted)
+
+	msgs := brk.snapshot()
+	if final := finalTaskOn(t, msgs, requestAckReplyTo); final != nil {
+		t.Errorf("the caller was answered %s for a run its AWE was stopping under", final.Status.State)
+	}
+	if acks.acks() != 0 {
+		t.Errorf("request of the run left by the stopping AWE acknowledged %d times, want 0", acks.acks())
+	}
+	if got := cancelRequestsTo(msgs, a2a.AgentRequestTopic("test-ns", "secondAgent")); got != 0 {
+		t.Errorf("%d tasks/cancel sent while leaving the run, want 0", got)
+	}
+}
+
+func TestStopForProcessExit_UserCancelWhileTheAWEStopsStillEndsTheRunCancelled(t *testing.T) {
+	t.Parallel()
+	cfg := &WorkflowConfig{
+		Name:      "process-exit-user-cancel",
+		Namespace: "test-ns",
+		Nodes:     []*NodeConfig{{ID: "step", Type: "agent", AgentName: "stepAgent"}},
+	}
+	w, brk := startedWorkflowInstance(t, cfg)
+	t.Cleanup(func() { _ = w.Stop(context.Background()) })
+	const taskID = "019e0000-0000-7000-8000-0000000a0007"
+	var acks ackCounter
+	req, msg := deliveredRequest(taskID, &acks, false)
+	w.handleTaskRequest(t.Context(), *req, msg)
+	exec := executionFor(w, taskID)
+
+	w.processStopping.Store(true)
+	exec.Context.Cancel()
+	cancelMsg := broker.NewDeliveredMessage("cancel-"+taskID, "", nil, func() {}, func() {})
+	w.handleCancelRequest(t.Context(), a2a.Request{Method: "tasks/cancel", Params: map[string]any{"id": taskID}}, cancelMsg)
+
+	final := finalTaskOn(t, brk.snapshot(), requestAckReplyTo)
+	if final == nil || final.Status.State != a2a.TaskStateCancelled {
+		t.Fatalf("final response = %+v, want cancelled", final)
+	}
+	if acks.acks() != 1 {
+		t.Errorf("request of the cancelled run acknowledged %d times, want 1", acks.acks())
+	}
+}
+
 func TestStopForProcessExit_ReturnsOnceTheRunEnds(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{
 		Name:      "process-exit-drain",
 		Namespace: "test-ns",
@@ -553,6 +640,7 @@ func TestStopForProcessExit_ParkedRunDoesNotHoldTheExit(t *testing.T) {
 }
 
 func TestHealth_RequestReceiveLoopLossNeedsRestart(t *testing.T) {
+	t.Parallel()
 	brk := broker.NewDevBroker()
 	if err := brk.Connect(t.Context()); err != nil {
 		t.Fatalf("connect: %v", err)

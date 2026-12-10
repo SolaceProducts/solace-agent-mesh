@@ -521,6 +521,51 @@ func TestWebRequest_TimeoutRetriedOnlyWithoutSideEffects(t *testing.T) {
 			if result.ErrorCode != timeoutCode {
 				t.Errorf("error code = %q, want %q", result.ErrorCode, timeoutCode)
 			}
+			if want := "did not answer in time"; !strings.Contains(result.Message, want) {
+				t.Errorf("message = %q, want it to say %q", result.Message, want)
+			}
+		})
+	}
+}
+
+func TestWebRequest_ErrorStatusTellsTheAgentWhatToDoNext(t *testing.T) {
+	cases := map[string]struct {
+		status int
+		want   string
+	}{
+		"forbidden":    {http.StatusForbidden, "refuses requests from this tool"},
+		"unauthorized": {http.StatusUnauthorized, "refuses requests from this tool"},
+		"not found":    {http.StatusNotFound, "Do not guess other addresses"},
+		"gone":         {http.StatusGone, "Do not guess other addresses"},
+		"too many":     {http.StatusTooManyRequests, "limiting how often"},
+		"server error": {http.StatusInternalServerError, ""},
+		"bad request":  {http.StatusBadRequest, ""},
+		"success":      {http.StatusOK, ""},
+	}
+	hints := []string{"refuses requests from this tool", "Do not guess other addresses", "limiting how often"}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/plain")
+				w.WriteHeader(tc.status)
+				_, _ = fmt.Fprint(w, "body")
+			}))
+			defer srv.Close()
+
+			wt := &WebRequestTool{}
+			toolCtx := &tool.Context{ToolConfig: map[string]any{"allow_loopback": true}}
+			result, err := wt.Execute(t.Context(), map[string]any{"url": srv.URL}, toolCtx)
+			if err != nil {
+				t.Fatalf("Execute error: %v", err)
+			}
+			if result.Status != tool.StatusSuccess {
+				t.Fatalf("status = %q, want success (the body is saved as an artifact)", result.Status)
+			}
+			for _, hint := range hints {
+				if got, want := strings.Contains(result.Message, hint), hint == tc.want; got != want {
+					t.Errorf("message = %q, contains %q = %v, want %v", result.Message, hint, got, want)
+				}
+			}
 		})
 	}
 }
@@ -611,6 +656,25 @@ func TestWebRequest_CallerCancelDuringBackoffIsNotATimeout(t *testing.T) {
 	}
 	if result.ErrorCode != "" {
 		t.Errorf("error code = %q, want none for a caller cancellation", result.ErrorCode)
+	}
+}
+
+func TestContextCauseOnly(t *testing.T) {
+	attemptErr := &url.Error{Op: "Get", URL: "http://x", Err: context.DeadlineExceeded}
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got := contextCauseOnly(canceled, errors.Join(context.Canceled, attemptErr)); got != context.Canceled {
+		t.Errorf("joined cancel: got %v, want context.Canceled alone", got)
+	}
+	if got := contextCauseOnly(canceled, attemptErr); got != attemptErr {
+		t.Errorf("unjoined error: got %v, want it unchanged", got)
+	}
+	if got := contextCauseOnly(t.Context(), attemptErr); got != attemptErr {
+		t.Errorf("live context: got %v, want the error unchanged", got)
+	}
+	if code := requestFailureCode(contextCauseOnly(canceled, errors.Join(context.Canceled, attemptErr))); code != "" {
+		t.Errorf("error code = %q, want none for a caller cancellation", code)
 	}
 }
 

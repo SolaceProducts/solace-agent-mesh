@@ -114,9 +114,9 @@ The `icon` field tells the UI which service-specific icon to display on the buil
 
 ## MCP Connectors
 
-**Subtypes**: `remote`
+**Subtypes**: `remote`, `aws_context`
 
-Connects to a remote MCP (Model Context Protocol) server.
+`remote` connects to any remote MCP (Model Context Protocol) server; `aws_context` is a preset for AWS Context, described after the `remote` example.
 
 ### Base fields
 
@@ -175,6 +175,39 @@ Connects to a remote MCP (Model Context Protocol) server.
     "auth_apikey_location": "header",
     "auth_apikey_name": "Authorization",
     "auth_apikey_value": "<<__SAM_REQUIRED__>>"
+  }
+}
+```
+
+### Subtype `aws_context`
+
+Connects to one AWS Context agent context through AWS's hosted MCP server. Experimental and on by default; when an operator turns it off, the subtype is missing from the connector schemas and creating one fails. The platform fills in the server URL and either AWS Signature Version 4 signing or each user's own AWS sign-in, and sends `agent_context_id` on every tool call, so the agent's instructions need not mention it. The platform never lists its tools at save; with a shared identity the agent lists them when it starts, and with `aws_sign_in` it uses built-in definitions of the read tools. With an empty `allow_list`, agents get only the read tools `context___SearchAgentContext`, `context___TraverseAgentContext`, `context___AgenticRetrieve` and `context___GetAgentContext`; to allow a tool that changes the agent context, list every tool the agents need. A workflow `tool` node cannot bind it; use an agent node.
+
+| Field | Type | Required | Default | Description |
+|-------|------|----------|---------|-------------|
+| `region` | select | yes | `us-east-1` | `us-east-1`, `us-west-2` or `eu-west-1` |
+| `agent_context_id` | string | yes | — | The agent context ID, `ac-` followed by letters and digits |
+| `auth_type` | select | yes | — | `workload_identity` (the agent's IRSA, EKS Pod Identity or EC2 instance profile), `access_key`, or `aws_sign_in` (each user signs in with AWS and agents act with that user's permissions; read tools only) |
+| `aws_access_key_id` | password | when `access_key` | — | Long-term access key ID (secret) |
+| `aws_secret_access_key` | password | when `access_key` | — | Secret access key (secret) |
+| `role_arn` | string | no | — | IAM role to assume on top of the credentials above; not allowed with `aws_sign_in` |
+| `external_id` | password | no | — | External ID for the role (secret); needs `role_arn` |
+| `session_name` | string | no | — | CloudTrail session name for the role; needs `role_arn` |
+| `allow_list` | string | no | the read tools | Comma-separated AWS Context tools to expose; with `aws_sign_in`, only read tools |
+| `hil` | object | no | — | Per-tool approval gates, keyed by AWS Context tool names |
+
+**Example:**
+```json
+{
+  "name": "Customer Context",
+  "description": "Customer knowledge from AWS Context",
+  "type": "mcp",
+  "subtype": "aws_context",
+  "values": {
+    "region": "us-east-1",
+    "agent_context_id": "ac-0123456789abcdef0123456789abcdef",
+    "auth_type": "workload_identity",
+    "allow_list": "context___SearchAgentContext, context___AgenticRetrieve"
   }
 }
 ```

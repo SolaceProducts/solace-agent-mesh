@@ -39,8 +39,10 @@ type ProxyInstance struct {
 	adapter  ProtocolAdapter
 	tasks    *TaskStore
 	queue    broker.Queue
+	forward  broker.Queue
 	cancelFn context.CancelFunc
 	started  chan struct{}
+	runCtx   atomic.Pointer[context.Context]
 
 	cachedCard         atomic.Pointer[a2a.AgentCard]
 	cardHealthy        atomic.Bool
@@ -129,10 +131,11 @@ func (p *ProxyInstance) Start(ctx context.Context) error {
 
 	ctx, cancel := context.WithCancel(ctx)
 	p.cancelFn = cancel
+	p.runCtx.Store(&ctx)
 
 	q, err := p.svc.Broker().CreateQueue(a2a.QueueName(p.cfg.Namespace, "proxy", p.cfg.Name), broker.QueueOptions{
 		Named:         true,
-		MaxRedelivery: 1,
+		MaxRedelivery: broker.DefaultMaxRedelivery,
 		RespectTTL:    true,
 	})
 	if err != nil {
@@ -142,11 +145,19 @@ func (p *ProxyInstance) Start(ctx context.Context) error {
 	p.queue = q
 
 	topic := a2a.AgentRequestTopic(p.cfg.Namespace, p.cfg.Name)
-	if err := p.svc.Broker().Subscribe(q, topic); err != nil {
+	if err = p.svc.Broker().Subscribe(q, topic); err != nil {
 		_ = p.svc.Broker().DeleteQueue(q.Name())
 		cancel()
 		return fmt.Errorf("subscribe: %w", err)
 	}
+
+	fq, err := p.subscribeForwarded()
+	if err != nil {
+		_ = p.svc.Broker().DeleteQueue(q.Name())
+		cancel()
+		return err
+	}
+	p.forward = fq
 
 	started := make(chan struct{})
 	p.started = started
@@ -165,6 +176,7 @@ func (p *ProxyInstance) Start(ctx context.Context) error {
 		p.startDiscoveryTimer(ctx)
 		p.startCleanupTimer(ctx)
 		go p.receiveLoop(ctx, q)
+		go p.receiveForwardedLoop(ctx, fq)
 	}()
 	return nil
 }
@@ -174,14 +186,24 @@ func (p *ProxyInstance) Stop(_ context.Context) error {
 		p.cancelFn()
 	}
 	detachedCtx, cancelPub := context.WithTimeout(context.Background(), 2*time.Second)
-	p.publishRemovalCard(detachedCtx)
+	p.PublishRemovalCard(detachedCtx)
 	cancelPub()
+	return p.release()
+}
+
+func (p *ProxyInstance) release() error {
 	if p.queue != nil && p.svc != nil {
 		if brk := p.svc.Broker(); brk != nil {
 			if err := brk.DeleteQueue(p.queue.Name()); err != nil && p.logger != nil {
 				p.logger.Warn("delete proxy queue failed", "queue", p.queue.Name(), "error", err)
 			}
 		}
+	}
+	if p.forward != nil && p.svc != nil {
+		if brk := p.svc.Broker(); brk != nil {
+			_ = brk.DeleteQueue(p.forward.Name())
+		}
+		p.forward = nil
 	}
 	if p.adapter != nil {
 		return p.adapter.Close()
@@ -199,7 +221,14 @@ func (p *ProxyInstance) StopForReplace(ctx context.Context) error {
 			"remaining", remaining)
 	}
 	p.handingOff.Store(true)
-	return p.Stop(ctx)
+	if p.cancelFn != nil {
+		p.cancelFn()
+	}
+	return p.release()
+}
+
+func (p *ProxyInstance) FirstCardAttempted() <-chan struct{} {
+	return p.started
 }
 
 func (p *ProxyInstance) waitForRequests(ctx context.Context) int64 {
@@ -243,7 +272,7 @@ func (p *ProxyInstance) Remove(ctx context.Context) error {
 	return stopErr
 }
 
-func (p *ProxyInstance) publishRemovalCard(ctx context.Context) {
+func (p *ProxyInstance) PublishRemovalCard(ctx context.Context) {
 	if p.svc == nil || p.svc.Broker() == nil || p.cfg == nil {
 		return
 	}
@@ -467,18 +496,31 @@ func stopMonitorForTerminalState(monitor *observability.Monitor, state a2a.TaskS
 }
 
 func (p *ProxyInstance) handleCancel(ctx context.Context, msg *broker.Message, req *a2a.Request) {
-	defer msg.Ack()
-
-	tc := p.tasks.Get(req.ID)
-	if tc == nil {
+	if req.ID == "" || p.cancelHere(ctx, req.ID) {
+		msg.Ack()
 		return
+	}
+	stored := p.storeCancel(req.ID)
+	p.passOn(ctx, msg.Payload, msg.UserProperties, req.ID)
+	if stored {
+		msg.Ack()
+		return
+	}
+	msg.Nack()
+}
+
+func (p *ProxyInstance) cancelHere(ctx context.Context, taskID string) bool {
+	tc := p.tasks.Get(taskID)
+	if tc == nil {
+		return false
 	}
 
 	if err := p.adapter.CancelTask(ctx, tc); err != nil {
-		p.logger.Warn("cancel forwarding failed", "taskID", req.ID, "error", err)
+		p.logger.Warn("cancel forwarding failed", "taskID", taskID, "error", err)
 	}
 
 	p.tasks.Remove(tc.TaskID)
+	return true
 }
 
 func (p *ProxyInstance) publishStatusUpdate(ctx context.Context, tc *TaskContext, su *a2a.TaskStatusUpdateEvent) {
@@ -1145,11 +1187,14 @@ func (p *ProxyInstance) handleAuthResponse(ctx context.Context, msg *broker.Mess
 
 	tc := p.tasks.Get(authResp.TargetAgentTaskID)
 	if tc == nil {
-		p.logger.Warn("auth_response for unknown/expired task", "taskID", authResp.TargetAgentTaskID)
+		p.passOn(ctx, msg.Payload, msg.UserProperties, authResp.TargetAgentTaskID)
 		return
 	}
+	p.applySignIn(ctx, tc, a2a.DecodeUserProperties(msg.UserProperties).UserID, authResp)
+}
 
-	if sender := a2a.DecodeUserProperties(msg.UserProperties).UserID; !artifact.SameOwner(tc.UserID, sender) {
+func (p *ProxyInstance) applySignIn(ctx context.Context, tc *TaskContext, sender string, authResp *a2a.AuthResponseData) {
+	if !artifact.SameOwner(tc.UserID, sender) {
 		p.logger.Warn("auth_response refused: sender does not own the paused task",
 			"taskID", tc.TaskID, "userID", sender)
 		return

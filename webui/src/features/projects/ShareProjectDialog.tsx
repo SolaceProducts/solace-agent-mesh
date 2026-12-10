@@ -4,19 +4,19 @@
 // included in the LICENSE file.
 
 import { useCallback, useMemo } from "react";
-import { Eye } from "lucide-react";
 
 import { useCreateProjectShares, useDeleteProjectShares, useProjectShares } from "@/api/projects/hooks";
 
 import { useChatContext, useConfigContext } from "@/providers/contexts";
 
-import { type AccessLevelOption, ShareResourceDialog, type ShareResourceEntry, type ShareSaveSummary } from "@/common/dialogs/ShareResourceDialog";
+import { ShareDialog } from "@/common/share/ShareDialog";
+import { buildAppUrl, useCopyLink } from "@/common/share/useCopyLink";
 
 import type { Project } from "@/types/projects";
 
-type ProjectAccessLevel = "resource_viewer";
-
-const PROJECT_ACCESS_LEVELS: AccessLevelOption<ProjectAccessLevel>[] = [{ value: "resource_viewer", label: "Viewer", icon: <Eye className="h-4 w-4" />, description: "Can view the items in the project" }];
+const VIEWER_ACCESS_LEVEL = "resource_viewer";
+const VIEWER_ROLE = "Viewer";
+const PROJECT_LINK_STATUS = "Only people with access can open this link";
 
 interface ShareProjectDialogProps {
     isOpen: boolean;
@@ -24,83 +24,71 @@ interface ShareProjectDialogProps {
     project: Project;
 }
 
+const errorText = (error: unknown) => (error instanceof Error && error.message ? error.message : "unknown error");
+const peopleCount = (count: number) => (count === 1 ? "1 person" : `${count} people`);
+
+const buildProjectUrl = (projectId: string) => buildAppUrl(`/projects/${projectId}`);
+
 export function ShareProjectDialog({ isOpen, onClose, project }: Readonly<ShareProjectDialogProps>) {
     const { identityServiceType } = useConfigContext();
     const { addNotification } = useChatContext();
 
-    const { data: sharesData, isLoading } = useProjectShares(project.id);
+    const sharesQuery = useProjectShares(project.id);
     const createShares = useCreateProjectShares();
     const deleteShares = useDeleteProjectShares();
+    const { copied, copy } = useCopyLink({ url: buildProjectUrl(project.id), isOpen, onNotify: addNotification });
 
-    const sharedUsers = useMemo(() => sharesData?.shares ?? [], [sharesData?.shares]);
-    const ownerEmail = sharesData?.ownerEmail;
+    const people = useMemo(() => (sharesQuery.data?.shares ?? []).map(s => ({ email: s.userEmail, role: VIEWER_ROLE })), [sharesQuery.data?.shares]);
 
-    const shares: ShareResourceEntry<ProjectAccessLevel>[] = useMemo(() => sharedUsers.map(s => ({ id: s.id, userEmail: s.userEmail, accessLevel: "resource_viewer" })), [sharedUsers]);
-
-    const userByEmail = useMemo(() => new Map(sharedUsers.map(s => [s.userEmail, s])), [sharedUsers]);
-
-    const handleCreate = useCallback(
-        async (entries: Array<{ userEmail: string; accessLevel: ProjectAccessLevel }>) => {
-            await createShares.mutateAsync({
-                projectId: project.id,
-                data: { shares: entries.map(e => ({ userEmail: e.userEmail, accessLevel: e.accessLevel })) },
-            });
-        },
-        [createShares, project.id]
-    );
-
-    const handleReplace = useCallback(
-        async (desired: Array<{ userEmail: string; accessLevel: ProjectAccessLevel }>) => {
-            const desiredByEmail = new Map(desired.map(e => [e.userEmail, e.accessLevel]));
-            const toRemove = sharedUsers.filter(u => !desiredByEmail.has(u.userEmail)).map(u => u.userEmail);
-            const toAdd = desired.filter(e => userByEmail.get(e.userEmail)?.accessLevel !== e.accessLevel);
-
-            if (toAdd.length > 0) {
-                await createShares.mutateAsync({
-                    projectId: project.id,
-                    data: { shares: toAdd.map(e => ({ userEmail: e.userEmail, accessLevel: e.accessLevel })) },
-                });
-            }
-            if (toRemove.length > 0) {
-                await deleteShares.mutateAsync({
-                    projectId: project.id,
-                    data: { userEmails: toRemove },
-                });
+    const addPeople = useCallback(
+        async (emails: string[]): Promise<boolean> => {
+            try {
+                await createShares.mutateAsync({ projectId: project.id, data: { shares: emails.map(userEmail => ({ userEmail, accessLevel: VIEWER_ACCESS_LEVEL })) } });
+                addNotification(`${peopleCount(emails.length)} added`, "success");
+                return true;
+            } catch (error) {
+                addNotification(`Couldn't add people: ${errorText(error)}`, "warning");
+                return false;
             }
         },
-        [sharedUsers, userByEmail, createShares, deleteShares, project.id]
+        [createShares, project.id, addNotification]
     );
 
-    const handleSuccess = ({ added, removed }: ShareSaveSummary) => {
-        if (added.length > 0) {
-            const userText = added.length === 1 ? "user" : "users";
-            addNotification(`${added.length} ${userText} added to project`, "success");
-        }
-        if (removed.length > 0) {
-            const userText = removed.length === 1 ? "user" : "users";
-            addNotification(`${removed.length} ${userText} removed from project`, "success");
-        }
-    };
+    const removePerson = useCallback(
+        async (email: string) => {
+            try {
+                await deleteShares.mutateAsync({ projectId: project.id, data: { userEmails: [email] } });
+                addNotification(`${email} removed`, "success");
+            } catch (error) {
+                addNotification(`Couldn't remove ${email}: ${errorText(error)}`, "warning");
+            }
+        },
+        [deleteShares, project.id, addNotification]
+    );
+
+    const removeEveryone = useCallback(
+        async (emails: string[]) => {
+            try {
+                await deleteShares.mutateAsync({ projectId: project.id, data: { userEmails: emails } });
+                addNotification(`${peopleCount(emails.length)} removed`, "success");
+            } catch (error) {
+                addNotification(`Couldn't remove everyone: ${errorText(error)}`, "warning");
+            }
+        },
+        [deleteShares, project.id, addNotification]
+    );
 
     return (
-        <ShareResourceDialog<ProjectAccessLevel>
-            isOpen={isOpen}
-            onClose={onClose}
-            resourceLabel="Project"
+        <ShareDialog
+            open={isOpen}
+            onOpenChange={open => !open && onClose()}
             resourceName={project.name}
-            ownerEmail={ownerEmail}
-            shares={shares}
-            isLoading={isLoading}
-            identityServiceType={identityServiceType}
-            accessLevels={PROJECT_ACCESS_LEVELS}
-            onCreate={handleCreate}
-            onReplace={handleReplace}
-            onSuccess={handleSuccess}
-            description={
-                <>
-                    Invite others to collaborate on <strong>{project.name}</strong>.
-                </>
-            }
+            owner={{ email: sharesQuery.data?.ownerEmail ?? "" }}
+            people={people}
+            isLoadingPeople={sharesQuery.isLoading}
+            peopleError={sharesQuery.error ? "Couldn't load who has access to this project." : undefined}
+            manage={{ searchPeople: identityServiceType !== null, isRemoving: deleteShares.isPending, onAdd: addPeople, onRemove: removePerson, onRemoveAll: removeEveryone }}
+            link={{ status: PROJECT_LINK_STATUS, copyLabel: "Copy Link", copied, onCopy: copy }}
         />
     );
 }

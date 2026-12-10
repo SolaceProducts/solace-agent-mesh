@@ -104,7 +104,7 @@ func (h *AuthHandler) tokenToRefresh(ctx context.Context, toolCtx *tool.Context,
 	}
 	if deferred := h.deferredRefreshFailure(newRefreshFailureKey(toolCtx)); deferred != nil {
 		taskLogger.Debug("token refresh deferred after a recent transient failure")
-		return nil, stored, true, deferred
+		return nil, stored, true, outageStaysTransient(toolCtx, deferred)
 	}
 	return token, stored, false, nil
 }
@@ -174,7 +174,7 @@ func (h *AuthHandler) refreshStored(ctx context.Context, toolCtx *tool.Context, 
 		} else {
 			taskLogger.Warn("token refresh failed due to transient error, preserving credential", RefreshFailureLogAttrs(err)...)
 		}
-		return nil, failure
+		return nil, outageStaysTransient(toolCtx, failure)
 	}
 	h.forgetRefreshFailure(failureKey)
 	if current := h.freshTokenAfterRejectedRefresh(ctx, toolCtx, stored); current != nil {

@@ -27,6 +27,10 @@ func clientGone(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
+func clientCanceled(err error) bool {
+	return errors.Is(err, context.Canceled)
+}
+
 type taskHandler struct {
 	core         *entrypoint.GatewayCore
 	taskRepo     *store.TaskRepo
@@ -256,8 +260,7 @@ func (h *taskHandler) handleList(w http.ResponseWriter, r *http.Request) {
 		SortDir:    sortDir,
 	}, pageSize, offset)
 	if err != nil {
-		h.logger.Error("search tasks error", "error", err)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
+		writeInternalError(w, h.logger, msgInternalErr, "search tasks error", err)
 		return
 	}
 	auditCrossUserTaskList(h.logger, userID, visibility, tasks)
@@ -401,11 +404,7 @@ func (h *taskHandler) handleEvents(w http.ResponseWriter, r *http.Request) {
 
 	decision, err := resolveTraceAccess(r, h.traceDeps(), task, callerUserID)
 	if err != nil {
-		if clientGone(err) {
-			return
-		}
-		h.logger.Error("resolve trace access", "taskID", taskID, "error", err)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
+		writeInternalError(w, h.logger, msgInternalErr, "resolve trace access", err, "taskID", taskID)
 		return
 	}
 	if decision.tier == traceDenied {
@@ -427,12 +426,7 @@ func (h *taskHandler) handleEvents(w http.ResponseWriter, r *http.Request) {
 		entries, tasks, err = collectTaskEvents(ctx, h.taskRepo, h.eventRepo, []string{taskID}, true, h.logger)
 	}
 	if err != nil {
-		if clientGone(err) {
-			h.logger.Debug("collect task events canceled by client", "taskID", taskID)
-			return
-		}
-		h.logger.Error("collect task events error", "taskID", taskID, "error", err)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
+		writeInternalError(w, h.logger, msgInternalErr, "collect task events error", err, "taskID", taskID)
 		return
 	}
 
@@ -834,12 +828,7 @@ func (h *taskHandler) handleGetTask(w http.ResponseWriter, r *http.Request) {
 func (h *taskHandler) serveStimExport(w http.ResponseWriter, r *http.Request, task *store.Task, authorizedIDs []string) {
 	data, rootID, err := h.buildStimExport(r.Context(), task, authorizedIDs)
 	if err != nil {
-		if clientGone(err) {
-			h.logger.Debug("stim export canceled by client", "taskID", task.ID)
-			return
-		}
-		h.logger.Error("build stim export", "error", err, "taskID", task.ID)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
+		writeInternalError(w, h.logger, msgInternalErr, "build stim export", err, "taskID", task.ID)
 		return
 	}
 
@@ -964,6 +953,9 @@ func taskToStatusResponse(t *store.Task) map[string]any {
 	}
 	if t.TotalOutputTokens != nil {
 		resp["totalOutputTokens"] = *t.TotalOutputTokens
+	}
+	if t.TraceID != nil {
+		resp["traceId"] = *t.TraceID
 	}
 	if trigger := taskTriggerResponse(t); len(trigger) > 0 {
 		resp["trigger"] = trigger

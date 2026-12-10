@@ -29,6 +29,7 @@ type MCPTool struct {
 	parameters   *tool.JSONSchema
 	resultSchema *tool.JSONSchema
 	hints        ToolHints
+	fixedArgs    map[string]any
 
 	trustAnnotations bool
 	manager          *Manager
@@ -66,7 +67,7 @@ func newMCPTool(
 	}
 	t.hints = hintsFromBifrost(ct.Annotations)
 
-	return t
+	return t.bindFixedArguments(cfg.FixedArguments)
 }
 
 func newDirectMCPTool(
@@ -92,7 +93,7 @@ func newDirectMCPTool(
 		trustAnnotations: cfg.TrustAnnotations,
 	}
 
-	return t
+	return t.bindFixedArguments(cfg.FixedArguments)
 }
 
 func newManifestMCPTool(
@@ -144,7 +145,7 @@ func newManifestMCPTool(
 		trustAnnotations: cfg.TrustAnnotations,
 	}
 
-	return t
+	return t.bindFixedArguments(cfg.FixedArguments)
 }
 
 func (t *MCPTool) ResultSchema() *tool.JSONSchema { return t.resultSchema }
@@ -221,6 +222,8 @@ func mcpGoInputSchemaToJSON(in mcpgo.ToolInputSchema) *tool.JSONSchema {
 
 func (t *MCPTool) Name() string { return t.name }
 
+func (t *MCPTool) ToolKind() tool.Kind { return tool.KindMCP }
+
 func (t *MCPTool) Description() string { return t.description }
 
 func (t *MCPTool) Parameters() *tool.JSONSchema { return t.parameters }
@@ -252,7 +255,7 @@ func (t *MCPTool) ExecuteResolved(ctx context.Context, args map[string]any, tool
 		emitAuditResult(t.logger, auditID, time.Since(start), res, retErr)
 	}()
 
-	args = resolveLateEmbedsInArgs(ctx, args, toolCtx, t.logger)
+	args = withFixedArguments(resolveLateEmbedsInArgs(ctx, args, toolCtx, t.logger), t.fixedArgs)
 
 	var result *rawCallToolResult
 	var err error
@@ -278,7 +281,7 @@ func (t *MCPTool) ExecuteResolved(ctx context.Context, args map[string]any, tool
 		if t.authHandler != nil && (IsAuthError(result) || IsScopeError(result)) {
 			pa, triggerErr := t.startAuthFlow(ctx, args, toolCtx, extractErrorText(result), sentAccessToken)
 			if triggerErr != nil {
-				t.logger.Error("failed to trigger auth flow on auth/scope error",
+				t.logger.ErrorContext(ctx, "failed to trigger auth flow on auth/scope error",
 					"error", triggerErr,
 					"traceID", toolCtx.TraceID,
 					"taskID", toolCtx.ParentTaskID,
@@ -462,7 +465,7 @@ func (t *MCPTool) rejectedTokenWasReplaced(ctx context.Context, toolCtx *tool.Co
 	if !rejected || !t.authHandler.StoredTokenReplaces(ctx, toolCtx, sentAccessToken) {
 		return false
 	}
-	t.logger.Debug("tool server rejected a token another writer has replaced; retrying with the stored token",
+	t.logger.DebugContext(ctx, "tool server rejected a token another writer has replaced; retrying with the stored token",
 		"traceID", toolCtx.TraceID, "taskID", toolCtx.ParentTaskID, "toolName", t.name)
 	return true
 }
@@ -479,7 +482,7 @@ func (t *MCPTool) startAuthFlow(ctx context.Context, args map[string]any, toolCt
 	}
 
 	if toolCtx.AuthGaveUp != nil && toolCtx.AuthGaveUp(toolCtx.UserID, toolCtx.TraceID, credKey) {
-		t.logger.Warn("auth flow given up — failing tool without re-prompting",
+		t.logger.WarnContext(ctx, "auth flow given up — failing tool without re-prompting",
 			"traceID", toolCtx.TraceID,
 			"taskID", toolCtx.ParentTaskID,
 			"credentialKey", credKey,
@@ -489,7 +492,7 @@ func (t *MCPTool) startAuthFlow(ctx context.Context, args map[string]any, toolCt
 	}
 
 	if toolCtx.BeginAuthFlow != nil && !toolCtx.BeginAuthFlow(toolCtx.UserID, toolCtx.TraceID, credKey) {
-		t.logger.Info("auth flow coalesced (follower)",
+		t.logger.InfoContext(ctx, "auth flow coalesced (follower)",
 			"traceID", toolCtx.TraceID,
 			"taskID", toolCtx.ParentTaskID,
 			"credentialKey", credKey,
@@ -507,7 +510,7 @@ func (t *MCPTool) startAuthFlow(ctx context.Context, args map[string]any, toolCt
 	}()
 
 	if clearErr := t.authHandler.ClearCredentialForReauth(ctx, toolCtx, rejectedAccessToken); clearErr != nil {
-		t.logger.Debug("failed to clear credential before auth flow", "error", clearErr)
+		t.logger.DebugContext(ctx, "failed to clear credential before auth flow", "error", clearErr)
 	}
 
 	signal, err := t.authHandler.BuildAuthSignal(ctx, toolCtx)
@@ -516,7 +519,7 @@ func (t *MCPTool) startAuthFlow(ctx context.Context, args map[string]any, toolCt
 	}
 
 	if toolCtx.SendSignal == nil {
-		t.logger.Warn("SendSignal not available, cannot publish authentication_required",
+		t.logger.WarnContext(ctx, "SendSignal not available, cannot publish authentication_required",
 			"traceID", toolCtx.TraceID,
 			"taskID", toolCtx.ParentTaskID,
 		)
@@ -526,7 +529,7 @@ func (t *MCPTool) startAuthFlow(ctx context.Context, args map[string]any, toolCt
 		return tool.AuthPromptUndelivered(sigErr), nil
 	}
 
-	t.logger.Info("auth flow paused",
+	t.logger.InfoContext(ctx, "auth flow paused",
 		"traceID", toolCtx.TraceID,
 		"taskID", toolCtx.ParentTaskID,
 		"credentialKey", credKey,
@@ -667,7 +670,7 @@ func resolveArgValue(ctx context.Context, v any, resolver *embed.Resolver, logge
 		}
 		resolved, _, err := resolver.ResolveEmbedsInString(ctx, val, embed.RecursiveArtifactContent)
 		if err != nil {
-			logger.Debug("late embed resolution failed", "error", err)
+			logger.DebugContext(ctx, "late embed resolution failed", "error", err)
 			return val
 		}
 		return resolved

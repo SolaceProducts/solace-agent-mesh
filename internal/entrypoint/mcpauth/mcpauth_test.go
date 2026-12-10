@@ -362,6 +362,7 @@ func TestHandleAuthorize_RedirectsToIDP(t *testing.T) {
 		OAuthStateTTLSeconds: 300,
 		Logger:               slog.New(slog.NewTextHandler(io.Discard, nil)),
 		RequirePKCE:          true,
+		AllowedRedirectURIs:  []string{"http://client/cb"},
 	})
 	req := httptest.NewRequest("GET",
 		"/oauth/authorize?response_type=code&client_id=c1"+
@@ -746,6 +747,7 @@ func TestFullFlow_AuthorizeCallbackToken(t *testing.T) {
 		OAuthCodeTTLSeconds:  300,
 		Logger:               slog.New(slog.NewTextHandler(io.Discard, nil)),
 		RequirePKCE:          true,
+		AllowedRedirectURIs:  []string{"http://client/cb"},
 	})
 
 	clientVerifier := "client-verifier-abc-1234567890"
@@ -1163,6 +1165,7 @@ func TestHandleAuthorize_BuildAuthURLFailureReturns503(t *testing.T) {
 		Host:                 "localhost",
 		Port:                 8090,
 		Logger:               slog.New(slog.NewTextHandler(io.Discard, nil)),
+		AllowedRedirectURIs:  []string{"https://client.example.com/cb"},
 	})
 
 	before := mem(h).statesLen()
@@ -1279,29 +1282,61 @@ func TestHandleAuthorize_RejectsUnlistedRedirectURI(t *testing.T) {
 	}
 }
 
-func TestHandleAuthorize_EmptyAllowlistPreservesBackwardCompat(t *testing.T) {
-	h := New(Config{
-		EnableAuth:     true,
-		IDPClient:      fakeIDPClient{},
-		SAMTokenMinter: &fakeMinter{},
-		AuthzResolver:  fakeResolver{},
-		Issuer:         "http://127.0.0.1:8090",
-		GatewayID:      "test-gw",
-		Host:           "localhost",
-		Port:           8090,
-		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
-	})
+func TestHandleAuthorize_EmptyAllowlistAcceptsOnlyLoopback(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name        string
+		redirectURI string
+		wantStatus  int
+	}{
+		{"attacker domain", "https://evil.example.com/cb", http.StatusBadRequest},
+		{"loopback-looking subdomain", "http://127.0.0.1.evil.com/callback", http.StatusBadRequest},
+		{"loopback as userinfo", "http://localhost@evil.example.com/cb", http.StatusBadRequest},
+		{"custom scheme, non-loopback host", "myapp://callback", http.StatusBadRequest},
+		{"custom scheme, loopback host", "myapp://localhost/cb", http.StatusBadRequest},
+		{"scheme-relative loopback", "//localhost/cb", http.StatusBadRequest},
+		{"unparseable URI", "http://evil.example.com/%zz", http.StatusBadRequest},
+		{"127.0.0.1 any port", "http://127.0.0.1:54321/callback", http.StatusFound},
+		{"https loopback", "https://localhost:8443/cb", http.StatusFound},
+		{"localhost any port", "http://localhost:6274/oauth/callback", http.StatusFound},
+		{"ipv6 loopback", "http://[::1]:9000/cb", http.StatusFound},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := New(Config{
+				EnableAuth:     true,
+				IDPClient:      fakeIDPClient{},
+				SAMTokenMinter: &fakeMinter{},
+				AuthzResolver:  fakeResolver{},
+				Issuer:         "http://127.0.0.1:8090",
+				GatewayID:      "test-gw",
+				Host:           "localhost",
+				Port:           8090,
+				Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
+			})
+			q := url.Values{}
+			q.Set("redirect_uri", tc.redirectURI)
+			q.Set("state", "s1")
+			q.Set("code_challenge", "challenge")
+			q.Set("code_challenge_method", "S256")
+			rr := httptest.NewRecorder()
+			h.HandleAuthorize(rr, httptest.NewRequest("GET", "/oauth/authorize?"+q.Encode(), nil))
 
-	q := url.Values{}
-	q.Set("redirect_uri", "https://anywhere.example.com/cb")
-	q.Set("state", "s1")
-	q.Set("code_challenge", "challenge")
-	q.Set("code_challenge_method", "S256")
-	req := httptest.NewRequest("GET", "/oauth/authorize?"+q.Encode(), nil)
-	rr := httptest.NewRecorder()
-	h.HandleAuthorize(rr, req)
-	if rr.Code != http.StatusFound {
-		t.Errorf("status = %d (want 302); empty allowlist should accept any URI", rr.Code)
+			if rr.Code != tc.wantStatus {
+				t.Fatalf("HandleAuthorize(redirect_uri=%q) status = %d, want %d (body=%s)", tc.redirectURI, rr.Code, tc.wantStatus, rr.Body.String())
+			}
+			if tc.wantStatus != http.StatusBadRequest {
+				return
+			}
+			var resp map[string]any
+			if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil || resp["error"] != "invalid_request" {
+				t.Errorf("HandleAuthorize(redirect_uri=%q) body = %s, want error invalid_request", tc.redirectURI, rr.Body.String())
+			}
+			if n := mem(h).statesLen(); n != 0 {
+				t.Errorf("HandleAuthorize(redirect_uri=%q) stored %d authorization states, want 0", tc.redirectURI, n)
+			}
+		})
 	}
 }
 

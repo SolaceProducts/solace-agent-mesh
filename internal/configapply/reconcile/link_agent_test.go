@@ -127,6 +127,19 @@ func TestPlanLinkAgents_ComparesAFileWithWhatThePlatformStores(t *testing.T) {
 			spec:   map[string]any{"peers": []any{"policy-desk", "billing-desk"}},
 			stored: func(a *wire.LinkAgentResponse) { a.Peers = []string{"billing-desk", "policy-desk"} },
 		},
+		{name: "an allowed tool scope added", spec: map[string]any{"allowedToolScopes": []any{"tool:claims_*:invoke"}}, wantUpdate: true},
+		{
+			name:       "an allowed tool scope the file no longer names",
+			stored:     func(a *wire.LinkAgentResponse) { a.AllowedToolScopes = []string{"tool:claims_*:invoke"} },
+			wantUpdate: true,
+		},
+		{
+			name: "allowed tool scopes in another order",
+			spec: map[string]any{"allowedToolScopes": []any{"tool:claims_*:invoke", "tool:policy_*:invoke"}},
+			stored: func(a *wire.LinkAgentResponse) {
+				a.AllowedToolScopes = []string{"tool:policy_*:invoke", "tool:claims_*:invoke"}
+			},
+		},
 		{name: "a token digest the file leaves out", spec: map[string]any{"tokenSha256": nil}},
 		{
 			name:   "wake settings whose defaults the file leaves out",

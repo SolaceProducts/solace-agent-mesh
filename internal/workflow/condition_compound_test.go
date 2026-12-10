@@ -12,6 +12,7 @@ import (
 )
 
 func TestEvaluateCondition_CompoundAnswersWhenResolvedArmsSettleIt(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		cond string
 		want bool
@@ -46,6 +47,7 @@ func TestEvaluateCondition_CompoundAnswersWhenResolvedArmsSettleIt(t *testing.T)
 }
 
 func TestEvaluateCondition_StaleArmThatWouldDecideAbstains(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"and with negated stale arm":      `'{{find_user.output.status}}' == 'success' and '{{find_user.output.hits}}' != '0'`,
 		"or with negated stale arm":       `'{{find_user.output.status}}' == 'nope' or '{{find_user.output.hits}}' != '0'`,
@@ -69,6 +71,7 @@ func TestEvaluateCondition_StaleArmThatWouldDecideAbstains(t *testing.T) {
 }
 
 func TestEvaluateCondition_EveryReferenceStaleStillFailsClosed(t *testing.T) {
+	t.Parallel()
 	matched, stale, err := evaluateCondition(
 		`'{{find_user.output.a}}' == '' or '{{find_user.output.b}}' == ''`, presentNodeOutputs(), nil)
 	if !errors.Is(err, ErrUnresolvedReference) {
@@ -83,6 +86,7 @@ func TestEvaluateCondition_EveryReferenceStaleStillFailsClosed(t *testing.T) {
 }
 
 func TestEvaluateCondition_MissingNodeCannotRescueAStaleField(t *testing.T) {
+	t.Parallel()
 	matched, _, err := evaluateCondition(
 		`'{{find_user.output.hits}}' != '{{nosuchnode.output.x}}'`, presentNodeOutputs(), nil)
 	if !errors.Is(err, ErrUnresolvedReference) {
@@ -94,6 +98,7 @@ func TestEvaluateCondition_MissingNodeCannotRescueAStaleField(t *testing.T) {
 }
 
 func TestEvaluateCondition_FullyResolvedCompoundReportsNoStale(t *testing.T) {
+	t.Parallel()
 	matched, stale, err := evaluateCondition(
 		`'{{find_user.output.status}}' == 'success' and '{{find_user.output.message}}' != ''`,
 		presentNodeOutputs(), nil)

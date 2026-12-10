@@ -13,6 +13,7 @@ import (
 )
 
 func TestEvaluateCondition_NothingHereCannotCertifyAStaleField(t *testing.T) {
+	t.Parallel()
 	staleFieldOutputs := func() map[string]map[string]any {
 		return map[string]map[string]any{
 			"find_user":      {"output": map[string]any{"status": "success"}},
@@ -40,6 +41,7 @@ func TestEvaluateCondition_NothingHereCannotCertifyAStaleField(t *testing.T) {
 }
 
 func TestEvaluateCondition_RealDataStillSettlesTheAnswer(t *testing.T) {
+	t.Parallel()
 	outputs := map[string]map[string]any{
 		"find_user":      {"output": map[string]any{"status": "success"}},
 		"workflow_input": {"output": map[string]any{"dry_run": "true"}},
@@ -59,6 +61,7 @@ func TestEvaluateCondition_RealDataStillSettlesTheAnswer(t *testing.T) {
 }
 
 func TestEvaluateCondition_UnsuppliedInputAloneAbstains(t *testing.T) {
+	t.Parallel()
 	outputs := map[string]map[string]any{
 		"workflow_input": {"output": map[string]any{"segments": []any{"s1"}}},
 	}
@@ -93,6 +96,7 @@ func TestEvaluateCondition_UnsuppliedInputAloneAbstains(t *testing.T) {
 }
 
 func TestEvaluateCondition_InputSuppliedAsNullAbstains(t *testing.T) {
+	t.Parallel()
 	outputs := map[string]map[string]any{
 		"workflow_input": {"output": map[string]any{"call_id": nil}},
 	}
@@ -106,6 +110,7 @@ func TestEvaluateCondition_InputSuppliedAsNullAbstains(t *testing.T) {
 }
 
 func TestEvaluateCondition_ManyOptionalInputsPastTheAtomCap(t *testing.T) {
+	t.Parallel()
 	var arms []string
 	for i := range maxStaleAtoms + 2 {
 		arms = append(arms, fmt.Sprintf("'{{workflow.input.f%d}}' != ''", i))
@@ -151,6 +156,7 @@ func TestEvaluateCondition_ManyOptionalInputsPastTheAtomCap(t *testing.T) {
 }
 
 func TestEvaluateCondition_BrokenPredicateOverUnsuppliedInputStillFails(t *testing.T) {
+	t.Parallel()
 	outputs := map[string]map[string]any{"workflow_input": {"output": map[string]any{}}}
 
 	_, _, err := evaluateCondition(`'{{workflow.input.call_id}}' != '' and (`, outputs, nil)
@@ -168,6 +174,7 @@ func causeOf(err error, cond string) string {
 }
 
 func TestEvaluateCondition_MissingInputBesideAStaleField(t *testing.T) {
+	t.Parallel()
 	const cond = `'{{find_user.output.hits}}' == '0' or '{{workflow.input.call_id}}' != ''`
 	outputs := map[string]map[string]any{
 		"find_user":      {"output": map[string]any{"status": "success"}},
@@ -186,6 +193,7 @@ func TestEvaluateCondition_MissingInputBesideAStaleField(t *testing.T) {
 }
 
 func TestEvaluateCondition_MissingInputBesideANodeThatDidNotRun(t *testing.T) {
+	t.Parallel()
 	outputs := map[string]map[string]any{
 		"gate":           {"output": map[string]any{"mode": "b"}},
 		"workflow_input": {"output": map[string]any{}},
@@ -217,6 +225,7 @@ func TestEvaluateCondition_MissingInputBesideANodeThatDidNotRun(t *testing.T) {
 }
 
 func TestEvaluateCondition_ArmFailingOnlyPastAMissingInputAbstains(t *testing.T) {
+	t.Parallel()
 	outputs := map[string]map[string]any{
 		"fetch":          {"output": map[string]any{"v": "abc"}},
 		"workflow_input": {"output": map[string]any{}},
@@ -242,6 +251,7 @@ func TestEvaluateCondition_ArmFailingOnlyPastAMissingInputAbstains(t *testing.T)
 }
 
 func TestEvaluateCondition_StaleFieldBesideAFailingArmAbstains(t *testing.T) {
+	t.Parallel()
 	outputs := map[string]map[string]any{"fetch": {"output": map[string]any{"v": "abc"}}}
 	matched, stale, err := evaluateCondition(`'{{fetch.output.nope}}' == 'x' and int('{{fetch.output.v}}') > 0`, outputs, nil)
 	if !errors.Is(err, ErrUnresolvedReference) || isOrdinaryNotMatched(err) {
@@ -261,6 +271,7 @@ func manyInputArms(n int) string {
 }
 
 func TestEvaluateCondition_ArmFailingInEveryRowStillFails(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		cond  string
 		input map[string]any
@@ -288,6 +299,7 @@ func TestEvaluateCondition_ArmFailingInEveryRowStillFails(t *testing.T) {
 }
 
 func TestEvaluateCondition_UnplacedMissingInputFailsClosed(t *testing.T) {
+	t.Parallel()
 	outputs := map[string]map[string]any{
 		"a":              {"output": map[string]any{"b": "x"}},
 		"workflow_input": {"output": map[string]any{}},
@@ -318,6 +330,7 @@ func TestEvaluateCondition_UnplacedMissingInputFailsClosed(t *testing.T) {
 }
 
 func TestEvaluateCondition_MixedRowDecides(t *testing.T) {
+	t.Parallel()
 	const inputs = `'{{workflow.input.a}}' == 'x' or not ('{{workflow.input.b}}' == 'y')`
 	const fields = `'{{fetch.output.a}}' == 'x' or not ('{{fetch.output.b}}' == 'y')`
 	outputs := map[string]map[string]any{
@@ -340,6 +353,7 @@ func TestEvaluateCondition_MixedRowDecides(t *testing.T) {
 }
 
 func TestEvaluateCondition_EscapedReferenceCopiesFailClosed(t *testing.T) {
+	t.Parallel()
 	outputs := map[string]map[string]any{
 		"a":              {"output": map[string]any{"v": `{{workflow.input.\\x78}}`}},
 		"workflow_input": {"output": map[string]any{}},
@@ -362,6 +376,7 @@ func TestEvaluateCondition_EscapedReferenceCopiesFailClosed(t *testing.T) {
 }
 
 func TestEvaluateCondition_StalePathUnplacedReferenceAbstains(t *testing.T) {
+	t.Parallel()
 	outputs := map[string]map[string]any{
 		"fetch":          {"output": map[string]any{"v": "1"}},
 		"workflow_input": {"output": map[string]any{}},
@@ -383,6 +398,7 @@ func TestEvaluateCondition_StalePathUnplacedReferenceAbstains(t *testing.T) {
 }
 
 func TestEvaluateCondition_QuotingSurvivesTrickyLiterals(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		cond  string
 		fetch map[string]any
@@ -409,6 +425,7 @@ func TestEvaluateCondition_QuotingSurvivesTrickyLiterals(t *testing.T) {
 }
 
 func TestEvaluateCondition_SuppliedInputStillDecides(t *testing.T) {
+	t.Parallel()
 	const gate = `'{{workflow.input.call_id}}' != '' or '{{workflow.input.text}}' != ''`
 
 	cases := []struct {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/config"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/httputil"
 )
 
 type NotifyConfig struct {
@@ -49,14 +50,14 @@ func ParseNotifyConfig(appConfig map[string]any) (*NotifyConfig, error) {
 		return nil, fmt.Errorf("invalid namespace: %w", err)
 	}
 
-	if origins, ok := appConfig["cors_allowed_origins"].([]any); ok {
+	if origins, ok := appConfig[httputil.CORSOriginsKey].([]any); ok {
 		for _, o := range origins {
 			if s, ok := o.(string); ok {
 				cfg.CORSAllowedOrigins = append(cfg.CORSAllowedOrigins, s)
 			}
 		}
 	}
-	if rx, ok := appConfig["cors_allowed_origin_regex"].(string); ok {
+	if rx, ok := appConfig[httputil.CORSOriginRegexKey].(string); ok {
 		cfg.CORSAllowedOriginRegex = rx
 	}
 

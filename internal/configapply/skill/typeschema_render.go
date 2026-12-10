@@ -303,7 +303,7 @@ func exampleEffectiveValue(f typeschema.TypeFieldSchema) (string, bool) {
 	case "bool":
 		d, _ := f.Default.(bool)
 		return fmt.Sprint(d), true
-	case "select":
+	case "select", "radio":
 		v := selectExampleValue(f)
 		return v, v != ""
 	}
@@ -352,7 +352,7 @@ func writeTypeFieldExample(buf *bytes.Buffer, indent string, f typeschema.TypeFi
 	}
 	if f.Secret {
 		placeholder := fmt.Sprintf("${%s_%s}", upperResourceName, strings.ToUpper(strings.ReplaceAll(f.Name, "-", "_")))
-		fmt.Fprintf(buf, "%s%s: %s  # secret — provide via env var\n", indent, f.Name, placeholder)
+		fmt.Fprintf(buf, "%s%s: %s  # secret — provide via env var\n", prefix, f.Name, placeholder)
 		return
 	}
 	if c, ok := typeschema.LookupCustomType(f.Type); ok && c.Example != "" {
@@ -391,7 +391,7 @@ func writeTypeFieldExample(buf *bytes.Buffer, indent string, f typeschema.TypeFi
 			v = d
 		}
 		fmt.Fprintf(buf, "%s%s: %t\n", prefix, f.Name, v)
-	case "select":
+	case "select", "radio":
 		val := selectExampleValue(f)
 		if val == "" {
 			val = "..."
@@ -436,8 +436,22 @@ func stringExampleValue(f typeschema.TypeFieldSchema) string {
 	if f.Placeholder != "" {
 		return f.Placeholder
 	}
+	if v := hintSampleValue(f.Hint); v != "" {
+		return v
+	}
 	if f.MinLen > 0 {
 		return strings.Repeat("x", f.MinLen)
+	}
+	return ""
+}
+
+var hintSampleMarkers = []string{"Example: ", "Default: "}
+
+func hintSampleValue(hint string) string {
+	for _, marker := range hintSampleMarkers {
+		if _, after, found := strings.Cut(hint, marker); found {
+			return strings.TrimSpace(after)
+		}
 	}
 	return ""
 }

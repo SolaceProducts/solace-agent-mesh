@@ -16,6 +16,7 @@ import (
 )
 
 func TestDispatchAgentNode_WorkflowTargetUnresolvedFailsFast(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{{ID: "detect_1", Type: "workflow", WorkflowName: "DetectCountsFromUrl"}}
 	cfg := &WorkflowConfig{Name: parentInstanceName, Namespace: "test-ns", Nodes: nodes}
 	dag, err := BuildDependencyGraph(nodes)
@@ -44,6 +45,7 @@ func TestDispatchAgentNode_WorkflowTargetUnresolvedFailsFast(t *testing.T) {
 }
 
 func TestDispatchAgentNode_WorkflowTargetInstanceNameFormPassesThrough(t *testing.T) {
+	t.Parallel()
 	instanceName := a2a.InstanceName(a2a.KindWorkflow, "019f910e-7e42-737a-87eb-c300c9672a4e")
 	nodes := []*NodeConfig{{ID: "detect_1", Type: "workflow", WorkflowName: instanceName}}
 	cfg := &WorkflowConfig{Name: "Parent", Namespace: "test-ns", Nodes: nodes}
@@ -69,6 +71,7 @@ func TestDispatchAgentNode_WorkflowTargetInstanceNameFormPassesThrough(t *testin
 }
 
 func TestDispatchWorkflowNode_PlainNameColdCachePublishes(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{{ID: "child", Type: "workflow", WorkflowName: "SiblingWorkflow"}}
 	cfg := &WorkflowConfig{Name: "ParentWorkflow", Namespace: "test-ns", Nodes: nodes}
 	dag, err := BuildDependencyGraph(nodes)
@@ -94,6 +97,7 @@ func TestDispatchWorkflowNode_PlainNameColdCachePublishes(t *testing.T) {
 }
 
 func TestDispatchWorkflowNode_SelfReferencePublishesBecauseOwnCardIsNeverCached(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{{ID: "recurse", Type: "workflow", WorkflowName: "SelfWorkflow"}}
 	cfg := &WorkflowConfig{Name: "SelfWorkflow", Namespace: "test-ns", Nodes: nodes}
 	dag, err := BuildDependencyGraph(nodes)
@@ -121,6 +125,7 @@ func TestDispatchWorkflowNode_SelfReferencePublishesBecauseOwnCardIsNeverCached(
 }
 
 func TestResolveNodeTarget_DisplayNameCollision(t *testing.T) {
+	t.Parallel()
 	const (
 		stale      = "agent_01a0d489_1edb_7e38_8fe3_ae989b624e5e"
 		current    = "agent_01a0d48a_a94a_75c4_a782_5f3649365416"
@@ -204,6 +209,7 @@ func TestResolveNodeTarget_DisplayNameCollision(t *testing.T) {
 }
 
 func TestDispatchAgentNode_AmbiguousTargetFailsFast(t *testing.T) {
+	t.Parallel()
 	const (
 		stale   = "agent_01a0d489_1edb_7e38_8fe3_ae989b624e5e"
 		current = "agent_01a0d48a_a94a_75c4_a782_5f3649365416"
@@ -237,6 +243,7 @@ func TestDispatchAgentNode_AmbiguousTargetFailsFast(t *testing.T) {
 }
 
 func TestResolveNodeTarget_KindMismatch(t *testing.T) {
+	t.Parallel()
 	const (
 		agentCard    = "agent_01a0d48a_a94a_75c4_a782_5f3649365416"
 		workflowCard = "workflow_01a0d48c_0000_7000_8000_000000000002"
@@ -275,6 +282,7 @@ func TestResolveNodeTarget_KindMismatch(t *testing.T) {
 }
 
 func TestDispatchWorkflowNode_ConsidersOnlyWorkflowCards(t *testing.T) {
+	t.Parallel()
 	const (
 		workflowCard = "workflow_01a0d48c_0000_7000_8000_000000000002"
 		agentCard    = "agent_01a0d48a_a94a_75c4_a782_5f3649365416"
@@ -308,6 +316,7 @@ func TestDispatchWorkflowNode_ConsidersOnlyWorkflowCards(t *testing.T) {
 }
 
 func TestDispatchWorkflowNode_AmbiguousTargetFailsFast(t *testing.T) {
+	t.Parallel()
 	const (
 		stale   = "workflow_01a0d489_1edb_7e38_8fe3_ae989b624e5e"
 		current = "workflow_01a0d48a_a94a_75c4_a782_5f3649365416"
@@ -335,6 +344,7 @@ func TestDispatchWorkflowNode_AmbiguousTargetFailsFast(t *testing.T) {
 }
 
 func TestDispatchAgentNode_WorkflowOnlyMatchFailsFast(t *testing.T) {
+	t.Parallel()
 	const workflowCard = "workflow_01a0d48c_0000_7000_8000_000000000002"
 	nodes := []*NodeConfig{{ID: "n1", Type: "agent", AgentName: "Child"}}
 	cfg := &WorkflowConfig{Name: "Parent", Namespace: "test-ns", Nodes: nodes}
@@ -358,6 +368,7 @@ func TestDispatchAgentNode_WorkflowOnlyMatchFailsFast(t *testing.T) {
 }
 
 func TestDispatchAgentNode_SchemaFromDispatchedTarget(t *testing.T) {
+	t.Parallel()
 	const (
 		ephemeralBroker = "agent_01a0d48b_0000_7000_8000_000000000001"
 		realBroker      = "agent_01a0d48c_0000_7000_8000_000000000002"

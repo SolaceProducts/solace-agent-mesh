@@ -29,6 +29,7 @@ func newSkipCauseExecutor(t *testing.T) *DAGExecutor {
 }
 
 func TestSkipCauseCascadeKeepsTheRootCause(t *testing.T) {
+	t.Parallel()
 	t.Run("from a prune", func(t *testing.T) {
 		e := newSkipCauseExecutor(t)
 		e.skipBranch("root", &NodeConfig{ID: "sw", Type: "switch"}, SkipCauseNotSelected, false)
@@ -62,6 +63,7 @@ func TestSkipCauseCascadeKeepsTheRootCause(t *testing.T) {
 }
 
 func TestSkipCauseOfAJoinIsTheGravestOfItsDependencies(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "f", Type: "agent", AgentName: "a"},
 		{ID: "b", Type: "agent", AgentName: "a", DependsOn: []string{"f"}},
@@ -83,6 +85,7 @@ func TestSkipCauseOfAJoinIsTheGravestOfItsDependencies(t *testing.T) {
 }
 
 func TestRoutesOfAnEscalationWhoseWhenCouldNotBeEvaluatedAreNotPruned(t *testing.T) {
+	t.Parallel()
 	doc := strings.Replace(escalationRoutedWorkflow,
 		"  - {id: reclassify, type: tool, tool_name: reclassify_tool, depends_on: [triage]}\n",
 		"  - {id: reclassify, type: tool, tool_name: reclassify_tool, depends_on: [triage], when: \"'{{triage.output.missing}}' == 'x'\"}\n", 1)
@@ -99,6 +102,7 @@ func TestRoutesOfAnEscalationWhoseWhenCouldNotBeEvaluatedAreNotPruned(t *testing
 }
 
 func TestSkipCauseOfABranchADecisionChoseAgainstIsNotSelected(t *testing.T) {
+	t.Parallel()
 	t.Run("the decision's own answer", func(t *testing.T) {
 		run := newDecisionRun(t, routedDecisionWorkflow, &fakeJev{respond: departmentAnswer("billing", 0.9)}, true)
 		run.execute(t)
@@ -120,6 +124,7 @@ func TestSkipCauseOfABranchADecisionChoseAgainstIsNotSelected(t *testing.T) {
 }
 
 func TestSkipCauseOfADiamondBelowAFailureIsUpstreamFailed(t *testing.T) {
+	t.Parallel()
 	for name, xDeps := range map[string][]string{"f first": {"f", "b"}, "b first": {"b", "f"}} {
 		t.Run(name, func(t *testing.T) {
 			nodes := []*NodeConfig{
@@ -143,6 +148,7 @@ func TestSkipCauseOfADiamondBelowAFailureIsUpstreamFailed(t *testing.T) {
 }
 
 func TestSkipCausesInAPersistedSnapshot(t *testing.T) {
+	t.Parallel()
 	state := NewExecutionState("wf", "e1")
 	state.markSkipped("pruned", "condition not met", SkipCauseConditionFalse)
 	raw, err := json.Marshal(state)

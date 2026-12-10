@@ -10,6 +10,8 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+
+	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
 )
 
 type PlatformConfig struct {
@@ -117,6 +119,9 @@ func ParsePlatformConfig(m map[string]any) (*PlatformConfig, error) {
 	cfg.Namespace = getString(m, "namespace")
 	if cfg.Namespace == "" {
 		return nil, fmt.Errorf("platform config: 'namespace' is required")
+	}
+	if err := artifact.CheckReservedAppName(cfg.Namespace); err != nil {
+		return nil, fmt.Errorf("platform config: %w", err)
 	}
 
 	if v := getString(m, "fastapi_host"); v != "" {

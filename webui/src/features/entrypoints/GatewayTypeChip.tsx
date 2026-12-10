@@ -3,7 +3,9 @@
 // Use of this software is governed by the Business Source License (BUSL-1.1)
 // included in the LICENSE file.
 
-import { Webhook } from "lucide-react";
+import { Link2, Webhook } from "lucide-react";
+
+import { ENTRYPOINT_TYPE_LABELS } from "@/utils/entrypointTypes";
 
 import { Badge } from "@/ui/badge";
 
@@ -91,44 +93,47 @@ export const McpIcon = ({ size = "48" }) => (
 
 export const WebhookIcon = ({ size = "48" }) => <Webhook size={size} />;
 
+export const AgentLinkIcon = ({ size = "48" }) => <Link2 size={size} />;
+
 export const GATEWAY_TYPE_INFO: Record<string, { label: string; icon?: any }> = {
     rest: {
-        label: "REST API",
+        label: ENTRYPOINT_TYPE_LABELS.rest,
     },
     webhook: {
-        label: "Webhook",
+        label: ENTRYPOINT_TYPE_LABELS.webhook,
         icon: WebhookIcon,
     },
     slack: {
-        label: "Slack",
+        label: ENTRYPOINT_TYPE_LABELS.slack,
         icon: SlackIcon,
     },
     teams: {
-        label: "Microsoft Teams",
+        label: ENTRYPOINT_TYPE_LABELS.teams,
         icon: TeamsIcon,
     },
     event_mesh: {
-        label: "Event Mesh",
+        label: ENTRYPOINT_TYPE_LABELS.event_mesh,
         icon: EventMeshIcon,
     },
     email: {
-        label: "Email",
+        label: ENTRYPOINT_TYPE_LABELS.email,
         icon: EmailIcon,
     },
     whatsapp: {
-        label: "WhatsApp",
+        label: ENTRYPOINT_TYPE_LABELS.whatsapp,
         icon: WhatsAppIcon,
     },
     google_chat: {
-        label: "Google Chat",
+        label: ENTRYPOINT_TYPE_LABELS.google_chat,
         icon: GoogleChatIcon,
     },
     mcp: {
-        label: "MCP",
+        label: ENTRYPOINT_TYPE_LABELS.mcp,
         icon: McpIcon,
     },
     agent_link: {
-        label: "Agent Link",
+        label: ENTRYPOINT_TYPE_LABELS.agent_link,
+        icon: AgentLinkIcon,
     },
 };
 

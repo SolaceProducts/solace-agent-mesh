@@ -99,25 +99,3 @@ func TestRebroadcast_StopsOnContextCancel(t *testing.T) {
 		t.Error("rebroadcastLoop did not stop within 500ms after context cancel")
 	}
 }
-
-func TestSplitPackageToolName(t *testing.T) {
-	tests := []struct {
-		input    string
-		wantPkg  string
-		wantBare string
-	}{
-		{"pkg__tool", "pkg", "tool"},
-		{"tool-only", "", "tool-only"},
-		{"a__b__c", "a", "b__c"},
-		{"__tool", "", "tool"},
-	}
-	for _, tt := range tests {
-		pkg, bare := splitPackageToolName(tt.input)
-		if pkg != tt.wantPkg {
-			t.Errorf("splitPackageToolName(%q) pkg = %q, want %q", tt.input, pkg, tt.wantPkg)
-		}
-		if bare != tt.wantBare {
-			t.Errorf("splitPackageToolName(%q) bare = %q, want %q", tt.input, bare, tt.wantBare)
-		}
-	}
-}

@@ -3,191 +3,151 @@
 // Use of this software is governed by the Business Source License (BUSL-1.1)
 // included in the LICENSE file.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
-import { useCreateShareLink, useDeleteShareLink, useShareLink } from "@/api/share";
+import { useCreateShareLink, useShareLink, useShareUsers, useUpdateShareGeneralAccess } from "@/api/share";
+
+import { DEFAULT_GENERAL_ACCESS, PRIVATE_LINK_COPIED_MESSAGE, type ShareFooterVariant } from "@/common/share/generalAccess";
+import type { ShareNotify } from "@/common/share/types";
+import { useCopiedFeedback } from "@/common/share/useCopiedFeedback";
 
 import { copyDeferredToClipboard, copyToClipboard } from "@/utils/clipboard";
 
-import type { ShareLink } from "@/types/share";
+import type { SharedLinkUserInfo, ShareGeneralAccess, ShareLink } from "@/types/share";
 
 interface UseChatShareLinkOptions {
     sessionId: string;
     isOpen: boolean;
-    defaultShowPublicLink?: boolean;
-    onError?: (error: { title: string; message: string }) => void;
-    onSuccess?: (message: string) => void;
+    onNotify?: ShareNotify;
 }
 
-interface UseChatShareLinkResult {
+export interface UseChatShareLinkResult {
     shareLink: ShareLink | null;
+    generalAccess: ShareGeneralAccess;
+    invitees: SharedLinkUserInfo[];
+    inviteesOwnerEmail?: string;
     isLoading: boolean;
-    isNewlyCreatedLink: boolean;
-    isCreatingLink: boolean;
-    publicLinkCopied: boolean;
-    footerLinkCopied: boolean;
-    showPublicLink: boolean;
-    setShowPublicLink: (open: boolean) => void;
-    copyOrCreatePublicLink: () => Promise<void>;
-    deletePublicLink: () => Promise<void>;
-    ensureLinkForInvite: () => Promise<ShareLink | null>;
-    discardIfNew: () => Promise<void>;
-    clearNewlyCreated: () => void;
+    loadFailed: boolean;
+    isAccessKnown: boolean;
+    isCopying: boolean;
+    copied: boolean;
+    isUpdatingGeneralAccess: boolean;
+    ensureLink: () => Promise<ShareLink | null>;
+    copyLink: (variant: ShareFooterVariant) => Promise<void>;
+    changeGeneralAccess: (generalAccess: ShareGeneralAccess) => Promise<boolean>;
 }
 
-export function useChatShareLink({ sessionId, isOpen, defaultShowPublicLink = false, onError, onSuccess }: UseChatShareLinkOptions): UseChatShareLinkResult {
-    const shareLinkQuery = useShareLink(sessionId);
+const GENERAL_ACCESS_CHANGED_MESSAGE: Record<ShareGeneralAccess, string> = {
+    invited: "Only people invited can open this link now",
+    organization: "Anyone in your organization with the link can view now",
+};
+
+async function copyWhenReady(urlPromise: Promise<string>): Promise<boolean> {
+    const deferredCopy = copyDeferredToClipboard(urlPromise).catch(() => false);
+    const url = await urlPromise;
+    return (await deferredCopy) || copyToClipboard(url);
+}
+
+const NO_INVITEES: SharedLinkUserInfo[] = [];
+
+const errorText = (error: unknown, fallback: string) => (error instanceof Error && error.message ? error.message : fallback);
+
+export function useChatShareLink({ sessionId, isOpen, onNotify }: UseChatShareLinkOptions): UseChatShareLinkResult {
+    const shareLinkQuery = useShareLink(sessionId, { refetchOnFocus: isOpen });
     const createLink = useCreateShareLink();
-    const deleteLink = useDeleteShareLink();
+    const updateGeneralAccess = useUpdateShareGeneralAccess();
+    const { copied, markCopied, reset: resetCopied } = useCopiedFeedback();
+
+    const [isCopying, setIsCopying] = useState(false);
 
     const shareLink = shareLinkQuery.data ?? null;
-    const isLoading = shareLinkQuery.isLoading;
+    const usersQuery = useShareUsers(shareLink?.id, { refetchOnFocus: isOpen });
+    const isLoading = shareLinkQuery.isLoading || (!!shareLink && usersQuery.isLoading);
+    const loadFailed = shareLinkQuery.isError || usersQuery.isError;
+    const isLinkUnknown = isLoading || loadFailed;
+    const refetchShareLink = shareLinkQuery.refetch;
+    const refetchUsers = usersQuery.refetch;
+    const hasLinkId = !!shareLink?.id;
 
-    const [isNewlyCreatedLink, setIsNewlyCreatedLink] = useState(false);
-    const [isCreatingLink, setIsCreatingLink] = useState(false);
-    const [publicLinkCopied, setPublicLinkCopied] = useState(false);
-    const [footerLinkCopied, setFooterLinkCopied] = useState(false);
-    const [showPublicLink, setShowPublicLink] = useState(defaultShowPublicLink);
-
-    const newlyCreatedIdRef = useRef<string | null>(null);
-    const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-    useEffect(() => {
-        return () => {
-            if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
-        };
-    }, []);
-
-    const shareLinkRefetch = shareLinkQuery.refetch;
     useEffect(() => {
         if (!isOpen) return;
-        setIsNewlyCreatedLink(false);
-        setShowPublicLink(defaultShowPublicLink);
-        setFooterLinkCopied(false);
-        setPublicLinkCopied(false);
-        setIsCreatingLink(false);
-        newlyCreatedIdRef.current = null;
-        if (copiedTimerRef.current) {
-            clearTimeout(copiedTimerRef.current);
-            copiedTimerRef.current = null;
-        }
-        shareLinkRefetch();
-    }, [isOpen, defaultShowPublicLink, shareLinkRefetch]);
+        resetCopied();
+        refetchShareLink();
+    }, [isOpen, resetCopied, refetchShareLink]);
 
     useEffect(() => {
-        if (isOpen && shareLinkQuery.data && !isNewlyCreatedLink) {
-            setShowPublicLink(true);
-        }
-    }, [isOpen, shareLinkQuery.data, isNewlyCreatedLink]);
+        if (isOpen && hasLinkId) refetchUsers();
+    }, [isOpen, hasLinkId, refetchUsers]);
 
-    const copyOrCreatePublicLink = useCallback(async () => {
-        if (shareLink) {
-            const success = await copyToClipboard(shareLink.shareUrl);
-            if (success) {
-                setPublicLinkCopied(true);
-                if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
-                copiedTimerRef.current = setTimeout(() => {
-                    copiedTimerRef.current = null;
-                    setPublicLinkCopied(false);
-                }, 2000);
-                setShowPublicLink(true);
-                onSuccess?.("Link copied to clipboard");
-            }
-            return;
-        }
+    const createPrivateLink = useCallback(() => createLink.mutateAsync({ sessionId, options: { generalAccess: DEFAULT_GENERAL_ACCESS } }), [createLink, sessionId]);
 
-        setIsCreatingLink(true);
-        const linkPromise = createLink.mutateAsync({ sessionId, options: { requireAuthentication: false } });
-        const clipboardOk = copyDeferredToClipboard(linkPromise.then(link => link.shareUrl));
+    const ensureLink = useCallback(async (): Promise<ShareLink | null> => {
+        if (shareLink) return shareLink;
         try {
-            const newLink = await linkPromise;
-            newlyCreatedIdRef.current = newLink.id;
-            setIsNewlyCreatedLink(true);
-            const success = await clipboardOk;
-            if (success) {
-                setFooterLinkCopied(true);
-                setPublicLinkCopied(true);
-                onSuccess?.("Public link created and copied to clipboard");
-                copiedTimerRef.current = setTimeout(() => {
-                    copiedTimerRef.current = null;
-                    setFooterLinkCopied(false);
-                    setPublicLinkCopied(false);
-                    setShowPublicLink(true);
-                }, 1500);
-            } else {
-                setShowPublicLink(true);
-                onSuccess?.("Public link created");
-            }
+            return await createPrivateLink();
         } catch (error) {
-            onError?.({ title: "Failed to Create Public Link", message: error instanceof Error ? error.message : "Unknown error" });
-        } finally {
-            setIsCreatingLink(false);
-        }
-    }, [shareLink, createLink, sessionId, onError, onSuccess]);
-
-    const deletePublicLink = useCallback(async () => {
-        if (shareLink?.id) {
-            try {
-                await deleteLink.mutateAsync(shareLink.id);
-                setIsNewlyCreatedLink(false);
-                newlyCreatedIdRef.current = null;
-            } catch (error) {
-                onError?.({ title: "Failed to Delete Link", message: error instanceof Error ? error.message : "Unknown error" });
-                return;
-            }
-        }
-        setShowPublicLink(false);
-        onSuccess?.("Link removed");
-    }, [shareLink, deleteLink, onError, onSuccess]);
-
-    const ensureLinkForInvite = useCallback(async (): Promise<ShareLink | null> => {
-        if (shareLink?.id) return shareLink;
-        try {
-            const newLink = await createLink.mutateAsync({ sessionId, options: { requireAuthentication: true } });
-            newlyCreatedIdRef.current = newLink.id;
-            return newLink;
-        } catch (error) {
-            onError?.({ title: "Failed to Save", message: error instanceof Error ? error.message : "Could not create share link" });
+            onNotify?.(`Couldn't create the share link: ${errorText(error, "unknown error")}`, "warning");
             return null;
         }
-    }, [shareLink, createLink, sessionId, onError]);
+    }, [shareLink, createPrivateLink, onNotify]);
 
-    const discardIfNew = useCallback(async () => {
-        if (copiedTimerRef.current) {
-            clearTimeout(copiedTimerRef.current);
-            copiedTimerRef.current = null;
-        }
-        const shareIdToDelete = newlyCreatedIdRef.current;
-        if (!shareIdToDelete) return;
-        try {
-            await deleteLink.mutateAsync(shareIdToDelete);
-            setIsNewlyCreatedLink(false);
-            setShowPublicLink(false);
-            newlyCreatedIdRef.current = null;
-            onSuccess?.("Share link removed");
-        } catch (error) {
-            onError?.({ title: "Failed to Delete Link", message: error instanceof Error ? error.message : "Unknown error" });
-        }
-    }, [deleteLink, onError, onSuccess]);
+    const copyLink = useCallback(
+        async (variant: ShareFooterVariant) => {
+            if (isLinkUnknown) return;
+            setIsCopying(true);
+            try {
+                const didCopy = shareLink ? await copyToClipboard(shareLink.shareUrl) : await copyWhenReady(createPrivateLink().then(link => link.shareUrl));
+                if (!didCopy) {
+                    onNotify?.("Couldn't copy the link to the clipboard", "warning");
+                    return;
+                }
+                markCopied();
+                const isPrivate = variant === "private";
+                onNotify?.(isPrivate ? PRIVATE_LINK_COPIED_MESSAGE : "Link copied", isPrivate ? "info" : "success");
+            } catch (error) {
+                onNotify?.(`Couldn't create the share link: ${errorText(error, "unknown error")}`, "warning");
+            } finally {
+                setIsCopying(false);
+            }
+        },
+        [shareLink, isLinkUnknown, createPrivateLink, markCopied, onNotify]
+    );
 
-    const clearNewlyCreated = useCallback(() => {
-        setIsNewlyCreatedLink(false);
-        newlyCreatedIdRef.current = null;
-    }, []);
+    const changeGeneralAccess = useCallback(
+        async (generalAccess: ShareGeneralAccess): Promise<boolean> => {
+            if (isLinkUnknown) return false;
+            if (!shareLink && generalAccess === DEFAULT_GENERAL_ACCESS) return true;
+            try {
+                if (shareLink) {
+                    await updateGeneralAccess.mutateAsync({ shareId: shareLink.id, generalAccess });
+                } else {
+                    await createLink.mutateAsync({ sessionId, options: { generalAccess } });
+                }
+                onNotify?.(GENERAL_ACCESS_CHANGED_MESSAGE[generalAccess], "success");
+                return true;
+            } catch (error) {
+                onNotify?.(`Couldn't change general access: ${errorText(error, "unknown error")}`, "warning");
+                return false;
+            }
+        },
+        [shareLink, isLinkUnknown, updateGeneralAccess, createLink, sessionId, onNotify]
+    );
 
+    const invitees = usersQuery.data?.users ?? NO_INVITEES;
+    const generalAccess = shareLink?.generalAccess ?? DEFAULT_GENERAL_ACCESS;
     return {
         shareLink,
+        generalAccess,
+        invitees,
+        inviteesOwnerEmail: usersQuery.data?.ownerEmail,
         isLoading,
-        isNewlyCreatedLink,
-        isCreatingLink,
-        publicLinkCopied,
-        footerLinkCopied,
-        showPublicLink,
-        setShowPublicLink,
-        copyOrCreatePublicLink,
-        deletePublicLink,
-        ensureLinkForInvite,
-        discardIfNew,
-        clearNewlyCreated,
+        loadFailed,
+        isAccessKnown: !isLinkUnknown,
+        isCopying,
+        copied,
+        isUpdatingGeneralAccess: updateGeneralAccess.isPending || createLink.isPending,
+        ensureLink,
+        copyLink,
+        changeGeneralAccess,
     };
 }

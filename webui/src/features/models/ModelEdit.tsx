@@ -18,6 +18,7 @@ import { useDebounce } from "@/hooks";
 import { AccordionCard, Button, Input, Textarea } from "@/ui";
 
 import { DEFAULT_MODEL_ALIASES } from "./common";
+import { ModelCatalogSuggestionBanner } from "./ModelCatalogSuggestionBanner";
 import { ModelConnectionFields, ModelFormField, useModelConnectionForm } from "./ModelConnectionFields";
 import { trackModelFormErrors } from "./modelFormAnalytics";
 import { EMPTY_PRICING_FORM, pricingFormValues } from "./modelPricing";
@@ -37,6 +38,7 @@ import {
 } from "./modelProviderUtils";
 import { ModelTypeField } from "./ModelTypeField";
 import { TestConnectionSection } from "./TestConnectionSection";
+import { catalogFilledHelpText, type ModelCatalogLookup, useModelCatalogSuggestion } from "./useModelCatalogSuggestion";
 
 const DEFAULT_CACHE_STRATEGY = "5m";
 
@@ -50,6 +52,8 @@ interface ModelEditProps {
     onProviderChange?: (provider: string) => Promise<void>;
     decisionModelsEnabled?: boolean;
 }
+
+const MAX_INPUT_TOKENS_HELP_TEXT = "Check the model provider's documentation for the current context window limit for this model version.";
 
 function toFormString(value: unknown): string {
     if (typeof value === "string") return value;
@@ -187,6 +191,12 @@ export const ModelEdit = ({ isNew, modelToEdit, onSave, onDirtyStateChange, mode
 
     const selectedModelName = watch("modelName");
     const debouncedModelName = useDebounce(selectedModelName, 500);
+    const catalogLookup = useMemo<ModelCatalogLookup>(
+        () => ({ provider: selectedProvider, modelName: selectedModelName, modelType: isDecisionProvider ? "decision" : "chat", offersCacheRates: !isDecisionProvider, offersMaxInputTokens: !isDecisionProvider }),
+        [selectedProvider, selectedModelName, isDecisionProvider]
+    );
+    const catalogSuggestion = useModelCatalogSuggestion({ form: methods, keepsValuesOfFirstModel: !isNew, ...useDebounce(catalogLookup, 500) });
+    const maxInputTokensHelpText = catalogSuggestion.tokensState === "filled" && catalogSuggestion.entry ? catalogFilledHelpText(catalogSuggestion.entry.dataAsOf) : MAX_INPUT_TOKENS_HELP_TEXT;
 
     useEffect(() => {
         onDirtyStateChange?.(isDirty);
@@ -299,7 +309,7 @@ export const ModelEdit = ({ isNew, modelToEdit, onSave, onDirtyStateChange, mode
                                         </span>
                                     }
                                     error={errors.maxInputTokens as { message?: string }}
-                                    helpText="Check the model provider's documentation for the current context window limit for this model version."
+                                    helpText={maxInputTokensHelpText}
                                 >
                                     <Input
                                         type="number"
@@ -317,7 +327,9 @@ export const ModelEdit = ({ isNew, modelToEdit, onSave, onDirtyStateChange, mode
                                     />
                                 </FormFieldLayoutItem>
 
-                                <ModelPricingFields />
+                                <ModelPricingFields>
+                                    <ModelCatalogSuggestionBanner suggestion={catalogSuggestion} />
+                                </ModelPricingFields>
 
                                 <AccordionCard value="advanced-settings" variant="borderless" trigger={<span className="text-sm font-medium text-(--primary-text-wMain)">Advanced Settings</span>} className="mt-4">
                                     <div className="flex flex-col gap-6">
@@ -393,7 +405,11 @@ export const ModelEdit = ({ isNew, modelToEdit, onSave, onDirtyStateChange, mode
                             </>
                         )}
 
-                        {selectedProvider && isDecisionProvider && <ModelPricingFields offersCacheRates={false} />}
+                        {selectedProvider && isDecisionProvider && (
+                            <ModelPricingFields offersCacheRates={false}>
+                                <ModelCatalogSuggestionBanner suggestion={catalogSuggestion} />
+                            </ModelPricingFields>
+                        )}
 
                         {selectedProvider && providerConfig && (
                             <TestConnectionSection

@@ -25,6 +25,8 @@ func TestValidateAgentCreate(t *testing.T) {
 	}{
 		{"no instruction on a standard agent", func(r *CreateAgentRequest) { r.SystemPrompt = "" }, "system prompt is required"},
 		{"unknown built-in skill", func(r *CreateAgentRequest) { r.SkillRefs = []string{"sam-no-such-skill"} }, `unknown built-in skill "sam-no-such-skill"`},
+		{"name is the reserved artifact key prefix", func(r *CreateAgentRequest) { r.Name = "_sam" }, reservedAgentNameMessage},
+		{"name starts with the reserved artifact key prefix", func(r *CreateAgentRequest) { r.Name = "_sam/volumes" }, reservedAgentNameMessage},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -104,6 +106,10 @@ func TestValidateAgentUpdate(t *testing.T) {
 	err = ValidateAgentUpdate(AgentTypeStandard, UpdateAgentRequest{SystemPrompt: "x", SkillRefs: []string{"sam-no-such-skill"}})
 	if _, ok := err.(*ValidationError); !ok || !strings.Contains(err.Error(), "unknown built-in skill") {
 		t.Errorf("err = %#v, want the skill-ref rule", err)
+	}
+	err = ValidateAgentUpdate(AgentTypeStandard, UpdateAgentRequest{Name: "_sam", SystemPrompt: "You answer questions."})
+	if verr, ok := err.(*ValidationError); !ok || len(verr.Details[fieldName]) == 0 {
+		t.Errorf("err = %#v, want the reserved-name rule on %q", err, fieldName)
 	}
 }
 

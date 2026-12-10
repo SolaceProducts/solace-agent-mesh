@@ -46,13 +46,11 @@ func (h *sessionHandler) contextUsage(ctx context.Context, userID, sessionID, qu
 	}
 	tasks, err := h.taskRepo.ListBySessionForUserWithTokens(ctx, sessionID, userID)
 	if err != nil {
-		h.logger.Error("list session tasks", "sessionID", sessionID, "error", err)
-		return ContextUsageResponse{}, failSession(http.StatusInternalServerError, "failed to get context usage")
+		return ContextUsageResponse{}, logFailure(h.logger, http.StatusInternalServerError, "failed to get context usage", "list session tasks", err, "sessionID", sessionID)
 	}
 	chatCount, err := h.chatRepo.CountBySessionForUser(ctx, sessionID, userID)
 	if err != nil {
-		h.logger.Error("count chat tasks", "sessionID", sessionID, "error", err)
-		return ContextUsageResponse{}, failSession(http.StatusInternalServerError, "failed to get context usage")
+		return ContextUsageResponse{}, logFailure(h.logger, http.StatusInternalServerError, "failed to get context usage", "count chat tasks", err, "sessionID", sessionID)
 	}
 	return buildContextUsage(ctx, sessionID, tasks, chatCount, queryModel, defaultModelFromConfig(h.core.Config())), nil
 }

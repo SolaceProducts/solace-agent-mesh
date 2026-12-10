@@ -57,6 +57,16 @@ func ListSystemUserToolAuth(ctx context.Context, db *DB, principal, agentName st
 	return byKey, nil
 }
 
+func ListPrincipalToolAuth(ctx context.Context, db *DB, principal string) ([]SystemUserToolAuth, error) {
+	rows, err := dbutil.QueryRows[SystemUserToolAuth](ctx, db,
+		`SELECT `+systemUserToolAuthColumns+` FROM system_user_tool_auth WHERE principal = ? ORDER BY agent_name, credential_key`,
+		principal)
+	if err != nil {
+		return nil, fmt.Errorf("list system user tool auth: %w", err)
+	}
+	return rows, nil
+}
+
 func BeginSystemUserToolAuth(ctx context.Context, db *DB, key SystemUserToolAuthKey, begunBy string, begunTime int64, begunRef string) error {
 	if _, err := db.ExecContext(ctx,
 		`INSERT INTO system_user_tool_auth (principal, agent_name, credential_key, state, begun_by, begun_time, begun_ref)
@@ -99,6 +109,13 @@ func DisconnectSystemUserToolAuth(ctx context.Context, db *DB, key SystemUserToo
 		key.Principal, key.AgentName, key.CredentialKey, SystemUserToolAuthDisconnected, disconnectedBy, disconnectedTime,
 	); err != nil {
 		return fmt.Errorf("record system user tool auth disconnect on agent %s: %w", key.AgentName, err)
+	}
+	return nil
+}
+
+func DeletePrincipalToolAuthInTx(ctx context.Context, tx *dbutil.Tx, principal string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM system_user_tool_auth WHERE principal = ?`, principal); err != nil {
+		return fmt.Errorf("delete tool auth records of %s: %w", principal, err)
 	}
 	return nil
 }

@@ -447,7 +447,9 @@ func (r *recordingAuditLogger) LogShareLevelChange(_ context.Context, _ auth.Sha
 func (r *recordingAuditLogger) LogShareRevoke(_ context.Context, _ auth.ShareRevokeEvent)           {}
 func (r *recordingAuditLogger) LogTemplateDeleted(_ context.Context, _ auth.TemplateDeletedEvent)   {}
 func (r *recordingAuditLogger) LogActivationChange(_ context.Context, _ auth.ActivationChangeEvent) {}
-func (r *recordingAuditLogger) LogConsentChange(_ context.Context, _ auth.ConsentChangeEvent)       {}
+
+func (*recordingAuditLogger) LogVolumeChange(_ context.Context, _ auth.VolumeChangeEvent)     {}
+func (r *recordingAuditLogger) LogConsentChange(_ context.Context, _ auth.ConsentChangeEvent) {}
 
 func TestAuthorizers_AccessDecisionsNameTheKey(t *testing.T) {
 	key := &auth.Identity{UserID: "system:ci-deployer", CredentialID: "key-1", Scopes: []string{"agent:allowed:invoke"}}

@@ -6,13 +6,18 @@
 package str
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/config"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/samapp"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/volume"
@@ -21,6 +26,21 @@ import (
 
 func nlog() *slog.Logger { return slog.Default().With("logger_name", "str-config") }
 
+const maxConcurrentExecutionsEnv = "MAX_CONCURRENT_EXECUTIONS"
+
+func parseInFlightCap(raw string) int {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0
+	}
+	capacity, err := strconv.Atoi(raw)
+	if err != nil || capacity <= 0 {
+		nlog().Warn("ignoring STR in-flight cap: expected a positive integer", "env", maxConcurrentExecutionsEnv)
+		return 0
+	}
+	return capacity
+}
+
 type WorkerConfig struct {
 	WorkerID         string
 	Namespace        string
@@ -28,6 +48,7 @@ type WorkerConfig struct {
 	DefaultTimeout   int
 	Sandbox          SandboxConfig
 	VolumeService    volume.Service
+	ObjectVolumes    ObjectVolumes
 	SkillsDir        string
 	BuiltinSkillsDir string
 	ToolsetsDir      string
@@ -54,9 +75,11 @@ type WorkerConfig struct {
 	ExecutionClassSplit bool
 
 	ExecutionClass string
+
+	LogCustomToolOutput bool
 }
 
-const defaultReconcileInterval = 5 * time.Minute
+const defaultReconcileInterval = 3 * time.Minute
 
 func parseReconcileInterval(cfgVal string) time.Duration {
 	if env := strings.TrimSpace(os.Getenv("STR_RECONCILE_INTERVAL")); env != "" {
@@ -131,7 +154,7 @@ func ParseWorkerConfig(cfg config.Config) (*WorkerConfig, error) {
 		DefaultTimeout: cfg.GetInt("default_timeout_seconds"),
 	}
 
-	if err := a2a.ValidateNamespace(wc.Namespace); err != nil {
+	if err := errors.Join(a2a.ValidateNamespace(wc.Namespace), artifact.CheckReservedAppName(wc.Namespace)); err != nil {
 		return nil, fmt.Errorf("str worker config: %w", err)
 	}
 
@@ -173,13 +196,15 @@ func ParseWorkerConfig(cfg config.Config) (*WorkerConfig, error) {
 	if cfg.Has("max_message_redelivery") {
 		wc.MaxMessageRedelivery = cfg.GetInt("max_message_redelivery")
 	} else {
-		wc.MaxMessageRedelivery = 1
+		wc.MaxMessageRedelivery = broker.DefaultMaxRedelivery
 	}
 	if cfg.Has("respect_message_ttl") {
 		wc.RespectMessageTTL = cfg.GetBool("respect_message_ttl")
 	} else {
 		wc.RespectMessageTTL = true
 	}
+
+	wc.LogCustomToolOutput = cfg.GetBool("log_custom_tool_output")
 
 	wc.ReconcileInterval = parseReconcileInterval(cfg.GetString("reconcile_interval"))
 
@@ -203,12 +228,27 @@ func ParseWorkerConfig(cfg config.Config) (*WorkerConfig, error) {
 			MaxTimeoutSeconds:     sandboxCfg.GetInt("max_timeout_seconds"),
 			FreshProc:             sandboxCfg.GetString("fresh_proc"),
 		}
+		passthrough, passthroughErr := parseToolEnvPassthrough(sandboxCfg.GetRaw("tool_env_passthrough"))
+		if passthroughErr != nil {
+			return nil, passthroughErr
+		}
+		wc.Sandbox.ToolEnvPassthrough = passthrough
 		if guard := sandboxCfg.GetSection("memory_guard"); guard != nil {
 			wc.Sandbox.MemorySoftPercent = guard.GetInt("soft_percent")
 			wc.Sandbox.MemoryHardPercent = guard.GetInt("hard_percent")
 			wc.Sandbox.MemoryGuardDisabled = guard.GetBool("disabled")
 		}
+		if guard := sandboxCfg.GetSection("disk_guard"); guard != nil {
+			wc.Sandbox.WorkDiskReserveMB = guard.GetInt("work_disk_reserve_mb")
+			wc.Sandbox.WorkDiskSizeMB = guard.GetInt("work_disk_size_mb")
+			wc.Sandbox.PerCallDiskBudgetMB = guard.GetInt("per_call_disk_budget_mb")
+			wc.Sandbox.PerCallDiskLimitMB = guard.GetInt("per_call_disk_limit_mb")
+			wc.Sandbox.DiskGuardDisabled = guard.GetBool("disabled")
+		}
 		if err := validateMemoryGuard(wc.Sandbox); err != nil {
+			return nil, err
+		}
+		if err := validateDiskGuard(wc.Sandbox); err != nil {
 			return nil, err
 		}
 		if err := validateFreshProc(wc.Sandbox.FreshProc); err != nil {
@@ -220,6 +260,7 @@ func ParseWorkerConfig(cfg config.Config) (*WorkerConfig, error) {
 		}
 		wc.Sandbox.Isolated = isolated
 	}
+	wc.Sandbox.inFlightCap = parseInFlightCap(os.Getenv(maxConcurrentExecutionsEnv))
 	wc.Sandbox.Isolated.ToolsetsDir = wc.ToolsetsDir
 	wc.Sandbox.ToolOutputLLMReturnMaxBytes = wc.ToolOutputLLMReturnMaxBytes
 	wc.Sandbox.SeccompBindDeny = seccompBindDenyEnabled()
@@ -258,6 +299,35 @@ func configuredModelName(raw any) string {
 	return bare
 }
 
+func validateDiskGuard(c SandboxConfig) error {
+	if !c.diskGuardEnabled() {
+		return nil
+	}
+	values := []struct {
+		key string
+		mb  int
+	}{
+		{"work_disk_reserve_mb", c.WorkDiskReserveMB},
+		{"work_disk_size_mb", c.WorkDiskSizeMB},
+		{"per_call_disk_budget_mb", c.PerCallDiskBudgetMB},
+		{"per_call_disk_limit_mb", c.PerCallDiskLimitMB},
+	}
+	for _, v := range values {
+		if v.mb < 0 {
+			return fmt.Errorf("str worker config: sandbox.disk_guard.%s must not be negative, got %d", v.key, v.mb)
+		}
+		if int64(v.mb) > math.MaxInt64>>20 {
+			return fmt.Errorf("str worker config: sandbox.disk_guard.%s is too large, got %d", v.key, v.mb)
+		}
+	}
+	c.setDefaults()
+	if c.WorkDiskSizeMB > 0 && c.WorkDiskSizeMB-c.WorkDiskReserveMB < c.PerCallDiskBudgetMB {
+		return fmt.Errorf("str worker config: sandbox.disk_guard.work_disk_size_mb must cover the reserve and one call budget (size %d MiB, reserve %d MiB, budget %d MiB)",
+			c.WorkDiskSizeMB, c.WorkDiskReserveMB, c.PerCallDiskBudgetMB)
+	}
+	return nil
+}
+
 func validateMemoryGuard(c SandboxConfig) error {
 	if c.MemoryGuardDisabled {
 		return nil
@@ -273,4 +343,31 @@ func validateMemoryGuard(c SandboxConfig) error {
 		return fmt.Errorf("str worker config: sandbox.memory_guard needs 0 < soft_percent <= hard_percent <= 100, got soft_percent %d and hard_percent %d", soft, hard)
 	}
 	return nil
+}
+
+func parseToolEnvPassthrough(raw any) ([]string, error) {
+	var names []string
+	switch v := raw.(type) {
+	case nil:
+		return nil, nil
+	case string:
+		names = strings.Split(v, ",")
+	case []any:
+		for _, item := range v {
+			name, ok := item.(string)
+			if !ok {
+				return nil, fmt.Errorf("str worker config: sandbox.tool_env_passthrough must list variable names, got %T", item)
+			}
+			names = append(names, name)
+		}
+	default:
+		return nil, fmt.Errorf("str worker config: sandbox.tool_env_passthrough must be a list or a comma-separated string of variable names, got %T", raw)
+	}
+	out := make([]string, 0, len(names))
+	for _, name := range names {
+		if name = strings.TrimSpace(name); name != "" {
+			out = append(out, name)
+		}
+	}
+	return out, nil
 }

@@ -78,6 +78,7 @@ func TestSkills_AnInitOnTheBrokerMakesTheSkillReadyInTheList(t *testing.T) {
 
 	api.publish(remotetool.SkillInitTopic(skillsBrokerDiscoveryNamespace, created.Name), remotetool.MethodSkillInit, remotetool.SkillInitParams{
 		SkillName:     created.Name,
+		ContentHash:   currentSkillHash(t, api.deps.DB, created.Name),
 		Description:   "Skill visible via HTTP",
 		Tags:          []string{"http", "test"},
 		HasReferences: true,
@@ -96,7 +97,7 @@ func TestSkills_ARemovalOnTheBrokerMarksTheSkillFailedInTheList(t *testing.T) {
 	created := api.create("broker-removed-skill")
 
 	api.publish(remotetool.SkillInitTopic(skillsBrokerDiscoveryNamespace, created.Name), remotetool.MethodSkillInit,
-		remotetool.SkillInitParams{SkillName: created.Name, Description: "Lifecycle test"})
+		remotetool.SkillInitParams{SkillName: created.Name, ContentHash: currentSkillHash(t, api.deps.DB, created.Name), Description: "Lifecycle test"})
 	api.listedOnceStatus(created.ID, "ready")
 
 	api.publish(remotetool.SkillRemovedTopic(skillsBrokerDiscoveryNamespace, created.Name), remotetool.MethodSkillRemoved,

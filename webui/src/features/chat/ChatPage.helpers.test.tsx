@@ -4,7 +4,7 @@
 // included in the LICENSE file.
 
 import { isValidElement } from "react";
-import { fireEvent, render } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, test, vi } from "vitest";
 
@@ -24,9 +24,16 @@ import {
     forkOrShareButton,
     mobileSidePanelButton,
     presenceAvatarsForSession,
+    RecentChatsDrawer,
+    recentChatsOffsetClass,
     type ShareNotification,
 } from "./ChatPage.helpers";
 import { ChatWelcomeScreen } from "./ChatWelcomeScreen";
+
+vi.mock("./recentChats", async importOriginal => ({
+    ...(await importOriginal<typeof import("./recentChats")>()),
+    RecentChatsSidePanel: () => <div data-testid="recent-chats-side-panel" />,
+}));
 
 const baseSharingParams = {
     sessionId: "s-1",
@@ -39,6 +46,7 @@ const baseSharingParams = {
     isMobile: false,
     handleForkCollaborativeChat: vi.fn(() => Promise.resolve()),
     onShare: vi.fn(),
+    shareScope: "private" as const,
 };
 
 const renderWithRouter = (ui: React.ReactNode) => render(<MemoryRouter>{ui}</MemoryRouter>);
@@ -73,6 +81,11 @@ describe("forkOrShareButton", () => {
         const result = forkOrShareButton(baseSharingParams);
         expect(isValidElement(result)).toBe(true);
         renderWithRouter(<>{result}</>);
+    });
+
+    test("the Share button shows the chat's share scope", () => {
+        const { getByRole } = renderWithRouter(<>{forkOrShareButton({ ...baseSharingParams, shareScope: "organization" })}</>);
+        expect(getByRole("button", { name: "Share" })).toHaveAttribute("title", "Anyone in your organization can view. Manage sharing");
     });
 });
 
@@ -115,8 +128,8 @@ describe("computeHeaderButtons", () => {
 describe("buildShareNotifications", () => {
     test("groups same-time same-level shares into one notification with humanized names", () => {
         const { notifications } = buildShareNotifications([
-            { userEmail: "jane.doe@x.com", accessLevel: "resource_viewer", addedAt: "2024-01-01T00:00:00.000Z" },
-            { userEmail: "john_smith@x.com", accessLevel: "resource_viewer", addedAt: "2024-01-01T00:00:00.000Z" },
+            { id: "u", userEmail: "jane.doe@x.com", accessLevel: "resource_viewer", addedAt: "2024-01-01T00:00:00.000Z" },
+            { id: "u", userEmail: "john_smith@x.com", accessLevel: "resource_viewer", addedAt: "2024-01-01T00:00:00.000Z" },
         ]);
         expect(notifications).toHaveLength(1);
         expect(notifications[0]).toMatchObject({ variant: "shared-with-users", accessLevel: "viewer", names: ["Jane Doe", "John Smith"] });
@@ -124,8 +137,8 @@ describe("buildShareNotifications", () => {
 
     test("different access levels at the same time produce separate groups", () => {
         const { notifications, editorUsers } = buildShareNotifications([
-            { userEmail: "v@x.com", accessLevel: "resource_viewer", addedAt: "2024-01-01T00:00:00.000Z" },
-            { userEmail: "e@x.com", accessLevel: "resource_editor", addedAt: "2024-01-01T00:00:00.000Z" },
+            { id: "u", userEmail: "v@x.com", accessLevel: "resource_viewer", addedAt: "2024-01-01T00:00:00.000Z" },
+            { id: "u", userEmail: "e@x.com", accessLevel: "resource_editor", addedAt: "2024-01-01T00:00:00.000Z" },
         ]);
         expect(notifications).toHaveLength(2);
         expect(notifications.every(n => n.variant === "shared-with-users")).toBe(true);
@@ -133,7 +146,7 @@ describe("buildShareNotifications", () => {
     });
 
     test("a role-changed user yields both an initial-share and a role-changed notification", () => {
-        const { notifications } = buildShareNotifications([{ userEmail: "a@x.com", accessLevel: "resource_editor", addedAt: "2024-01-02T00:00:00.000Z", originalAccessLevel: "resource_viewer", originalAddedAt: "2024-01-01T00:00:00.000Z" }]);
+        const { notifications } = buildShareNotifications([{ id: "u", userEmail: "a@x.com", accessLevel: "resource_editor", addedAt: "2024-01-02T00:00:00.000Z", originalAccessLevel: "resource_viewer", originalAddedAt: "2024-01-01T00:00:00.000Z" }]);
         expect(notifications.map(n => n.variant).sort()).toEqual(["role-changed", "shared-with-users"]);
         const change = notifications.find(n => n.variant === "role-changed");
         expect(change).toMatchObject({ fromAccessLevel: "viewer", toAccessLevel: "editor", names: ["A"] });
@@ -281,5 +294,33 @@ describe("chatBodyState — welcome fallthrough", () => {
         expect(getByText("Unable to Load Agents")).toBeTruthy();
         fireEvent.click(getByText("Refresh"));
         expect(refetch).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe("RecentChatsDrawer", () => {
+    test("renders nothing when the recent chats panel is not offered", () => {
+        render(<RecentChatsDrawer show={false} open={true} />);
+
+        expect(screen.queryByTestId("recent-chats-side-panel")).not.toBeInTheDocument();
+    });
+
+    test.each([
+        { open: true, inert: false, visibility: "visible" },
+        { open: false, inert: true, visibility: "invisible" },
+    ])("when open is $open the drawer is $visibility and inert is $inert", ({ open, inert, visibility }) => {
+        render(<RecentChatsDrawer show={true} open={open} />);
+
+        const drawer = screen.getByTestId("recent-chats-side-panel").parentElement;
+        expect(drawer).toHaveClass(visibility);
+        expect(drawer?.hasAttribute("inert")).toBe(inert);
+    });
+});
+
+describe("recentChatsOffsetClass", () => {
+    test.each([
+        { drawerOpen: true, want: "ml-100" },
+        { drawerOpen: false, want: "ml-0" },
+    ])("offsets the page by $want when drawerOpen is $drawerOpen", ({ drawerOpen, want }) => {
+        expect(recentChatsOffsetClass(drawerOpen)).toBe(want);
     });
 });

@@ -20,6 +20,8 @@ const (
 
 var builtinEffects = map[string]tool.Effect{
 	"list_artifacts":                    readOnly,
+	"memory_search":                     readOnly,
+	"memory_save":                       sideEffecting,
 	"load_artifact":                     readOnly,
 	"delete_artifact":                   sideEffecting,
 	"append_to_artifact":                sideEffecting,
@@ -74,6 +76,7 @@ var builtinEffects = map[string]tool.Effect{
 	"report_activity":                   sideEffecting,
 	"list_failed_tasks":                 sideEffecting,
 	"summarize_feedback":                sideEffecting,
+	"report_usage":                      sideEffecting,
 	"list_feedback":                     sideEffecting,
 	"explain_task":                      sideEffecting,
 	"explain_feedback":                  sideEffecting,

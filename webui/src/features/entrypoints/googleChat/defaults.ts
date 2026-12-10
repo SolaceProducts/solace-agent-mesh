@@ -45,6 +45,7 @@ export function googleChatFormDefaults(schemaInfo: GatewaySchema, gateway: Gatew
             service_account_key: stored.service_account_key === REDACTED ? "" : text(stored.service_account_key),
             allowed_email_domains: domains(stored.allowed_email_domains),
             use_user_identity_in_channels: bool(pick("use_user_identity_in_channels")),
+            run_as: text(stored.run_as),
             default_agent_name: isNew ? text(schemaDefault(schemaInfo, "default_agent_name")) || BUILTIN_ORCHESTRATOR_NAME : text(stored.default_agent_name),
             thread_history_limit: count(pick("thread_history_limit"), 0),
             artifact_drive_folder_id: text(stored.artifact_drive_folder_id),

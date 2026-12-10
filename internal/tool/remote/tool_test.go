@@ -1196,10 +1196,14 @@ func TestApplyInit_AuthHotSwap(t *testing.T) {
 		mu      sync.Mutex
 		notifyN []notifyCall
 	)
-	rt.SetAuthHandlerNotifier(func(oldKey string, newHandler tool.AuthResponseHandler) {
+	rt.SetAuthHandlerNotifier(func(previous, next tool.AuthResponseHandler) {
 		mu.Lock()
 		defer mu.Unlock()
-		notifyN = append(notifyN, notifyCall{oldKey: oldKey, newHandler: newHandler})
+		oldKey := ""
+		if previous != nil {
+			oldKey = previous.CredentialKey()
+		}
+		notifyN = append(notifyN, notifyCall{oldKey: oldKey, newHandler: next})
 	})
 
 	params1 := &remotetool.InitParams{
@@ -1285,6 +1289,48 @@ func TestApplyInit_AuthHotSwap(t *testing.T) {
 	mu.Unlock()
 }
 
+func TestApplyInit_DroppingAuthNotifiesThePreviousHandlerAndNoNext(t *testing.T) {
+	t.Parallel()
+	rt := NewTool(&ToolConfig{ToolName: "dropping_tool"}, nil)
+	var (
+		mu       sync.Mutex
+		previous []tool.AuthResponseHandler
+		next     []tool.AuthResponseHandler
+	)
+	rt.SetAuthHandlerNotifier(func(p, n tool.AuthResponseHandler) {
+		mu.Lock()
+		defer mu.Unlock()
+		previous = append(previous, p)
+		next = append(next, n)
+	})
+	rt.applyInit(&remotetool.InitParams{
+		ToolName: "dropping_tool",
+		Auth: &remotetool.AuthDeclaration{
+			Type: "oauth2",
+			Scheme: &remotetool.AuthDeclarationScheme{
+				AuthorizationURL: "https://idp.example.com/authorize",
+				TokenURL:         "https://idp.example.com/token",
+				Scopes:           []string{"read"},
+			},
+		},
+	}, false)
+	registered := rt.AuthHandler()
+
+	rt.applyInit(&remotetool.InitParams{ToolName: "dropping_tool"}, false)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(previous) != 2 {
+		t.Fatalf("notify calls = %d, want 2", len(previous))
+	}
+	if previous[1] != tool.AuthResponseHandler(registered) {
+		t.Errorf("previous handler on the drop = %v, want the handler the tool registered", previous[1])
+	}
+	if next[1] != nil {
+		t.Errorf("next handler on the drop = %#v, want a nil interface", next[1])
+	}
+}
+
 func TestApplyInit_AuthMergeWithDeployer(t *testing.T) {
 	t.Parallel()
 	cfg := &ToolConfig{
@@ -1343,7 +1389,7 @@ func TestApplyInit_AuthEmptyTypeIsNoop(t *testing.T) {
 	rt := NewTool(&ToolConfig{ToolName: "no_type_tool"}, nil)
 
 	var calls int
-	rt.SetAuthHandlerNotifier(func(string, tool.AuthResponseHandler) {
+	rt.SetAuthHandlerNotifier(func(tool.AuthResponseHandler, tool.AuthResponseHandler) {
 		calls++
 	})
 

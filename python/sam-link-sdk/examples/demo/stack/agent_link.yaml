@@ -7,7 +7,7 @@
 #
 #   set -a; . examples/demo/stack/tokens/digests.env; set +a
 #
-# The broker settings are the ones the docs show for a local `sam run --embedded`; change them to your deployment's.
+# The broker settings are for SAM's in-process dev broker; change them to your deployment's.
 
 apps:
   - name: desk_agent_link

@@ -6,10 +6,12 @@
 package workflow
 
 import (
+	"strings"
 	"testing"
 )
 
 func TestEvaluateCondition(t *testing.T) {
+	t.Parallel()
 	outputs := map[string]map[string]any{
 		"classify": {"output": map[string]any{
 			"category": "urgent",
@@ -66,7 +68,74 @@ func TestEvaluateCondition(t *testing.T) {
 	}
 }
 
+func nestedInParens(inner string, depth int) string {
+	return strings.Repeat("(", depth) + inner + strings.Repeat(")", depth)
+}
+
+func TestEvaluateCondition_OrdinaryNestingStillEvaluates(t *testing.T) {
+	t.Parallel()
+	outputs := map[string]map[string]any{
+		"classify": {"output": map[string]any{"category": "urgent"}},
+	}
+	got, err := EvaluateCondition(nestedInParens("'{{classify.output.category}}' == 'urgent'", 100), outputs)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !got {
+		t.Error("expected true, got false")
+	}
+}
+
+func TestEvaluateCondition_RejectsNestingPastParserLimit(t *testing.T) {
+	t.Parallel()
+	got, err := EvaluateCondition(nestedInParens("true", 10_001), nil)
+	if err == nil {
+		t.Fatal("expected an error for a condition nested past the parser's depth limit")
+	}
+	if !strings.Contains(err.Error(), "nesting depth") {
+		t.Errorf("error = %v, want it to mention the nesting depth", err)
+	}
+	if got {
+		t.Error("a condition that fails to parse must not match")
+	}
+}
+
+func TestEvaluateCondition_ConcatenatingHugeOutputsExceedsMemoryBudget(t *testing.T) {
+	t.Parallel()
+	const overBudget = 1_000_001
+	outputs := map[string]map[string]any{
+		"a": {"output": map[string]any{"text": strings.Repeat("a", overBudget)}},
+		"b": {"output": map[string]any{"text": strings.Repeat("b", overBudget)}},
+	}
+	got, err := EvaluateCondition("'{{a.output.text}}' + '{{b.output.text}}' == 'x'", outputs)
+	if err == nil {
+		t.Fatal("expected a memory budget error when concatenating two outputs over the budget")
+	}
+	if !strings.Contains(err.Error(), "memory budget exceeded") {
+		t.Errorf("error = %.200v, want it to mention the memory budget", err)
+	}
+	if got {
+		t.Error("a condition that fails to evaluate must not match")
+	}
+}
+
+func TestEvaluateCondition_ConcatenatingSmallOutputsStillEvaluates(t *testing.T) {
+	t.Parallel()
+	outputs := map[string]map[string]any{
+		"a": {"output": map[string]any{"text": "foo"}},
+		"b": {"output": map[string]any{"text": "bar"}},
+	}
+	got, err := EvaluateCondition("'{{a.output.text}}' + '{{b.output.text}}' == 'foobar'", outputs)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !got {
+		t.Error("expected true, got false")
+	}
+}
+
 func TestEvaluateCondition_ArgoAliases(t *testing.T) {
+	t.Parallel()
 	outputs := map[string]map[string]any{
 		"_map_item": {"output": map[string]any{
 			"status": "active",

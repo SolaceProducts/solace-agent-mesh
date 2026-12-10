@@ -44,6 +44,8 @@ func (r *recordingAuditLogger) LogTemplateDeleted(_ context.Context, _ coreauth.
 
 func (r *recordingAuditLogger) LogActivationChange(_ context.Context, _ coreauth.ActivationChangeEvent) {
 }
+
+func (*recordingAuditLogger) LogVolumeChange(_ context.Context, _ coreauth.VolumeChangeEvent) {}
 func (r *recordingAuditLogger) LogConsentChange(_ context.Context, _ coreauth.ConsentChangeEvent) {
 }
 

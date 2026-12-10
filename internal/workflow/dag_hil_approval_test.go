@@ -63,6 +63,7 @@ func requireApproval() map[string]tool.HILToolConfig {
 }
 
 func TestGatedToolNode_NotDispatchedWithoutApproval(t *testing.T) {
+	t.Parallel()
 	e, rec := newApprovalExecutor(t, requireApproval())
 
 	e.invokeToolNode(gatedToolNode(), map[string]any{"url": "https://example.test"},
@@ -75,6 +76,7 @@ func TestGatedToolNode_NotDispatchedWithoutApproval(t *testing.T) {
 }
 
 func TestGatedToolNode_FailsClosedWhenApprovalUnreachable(t *testing.T) {
+	t.Parallel()
 	e, rec := newApprovalExecutor(t, requireApproval())
 
 	e.invokeToolNode(gatedToolNode(), map[string]any{"url": "https://example.test"},
@@ -94,6 +96,7 @@ func TestGatedToolNode_FailsClosedWhenApprovalUnreachable(t *testing.T) {
 }
 
 func TestUngatedToolNode_StillDispatches(t *testing.T) {
+	t.Parallel()
 	e, rec := newApprovalExecutor(t, nil)
 
 	e.invokeToolNode(gatedToolNode(), map[string]any{"url": "https://example.test"},
@@ -106,6 +109,7 @@ func TestUngatedToolNode_StillDispatches(t *testing.T) {
 }
 
 func TestApprovalWhen_GatesOnlyOnMatchingArgs(t *testing.T) {
+	t.Parallel()
 	hil := map[string]tool.HILToolConfig{
 		"web_request": {ApprovalWhen: []tool.ApprovalRule{{Arg: "method", Op: tool.OpEq, Value: "POST"}}},
 	}
@@ -132,6 +136,7 @@ func TestApprovalWhen_GatesOnlyOnMatchingArgs(t *testing.T) {
 }
 
 func TestGatedToolNode_EnforcementDisabledDispatches(t *testing.T) {
+	t.Parallel()
 	e, rec := newApprovalExecutor(t, requireApproval())
 	reg := features.NewRegistry()
 	reg.Register(features.Definition{Key: features.KeyWorkflowToolApprovalEnforcement, Default: false})
@@ -148,6 +153,7 @@ func TestGatedToolNode_EnforcementDisabledDispatches(t *testing.T) {
 }
 
 func TestToolApprovalEnforced_DefaultsToEnforcingWithoutRegistry(t *testing.T) {
+	t.Parallel()
 	w := &WorkflowInstance{}
 	if !w.toolApprovalEnforced() {
 		t.Error("approval enforcement must default on when no feature registry is wired")
@@ -155,6 +161,7 @@ func TestToolApprovalEnforced_DefaultsToEnforcingWithoutRegistry(t *testing.T) {
 }
 
 func TestGatedToolNode_IterationPathsAreGated(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		routing NodeCompletion
@@ -174,6 +181,7 @@ func TestGatedToolNode_IterationPathsAreGated(t *testing.T) {
 }
 
 func TestApprovalGate_ThroughAdvance_DoesNotDeadlock(t *testing.T) {
+	t.Parallel()
 	e, rec := newApprovalExecutor(t, requireApproval())
 	e.cfg.FailFast = true
 	delete(e.state.PendingNodes, "call_gated")
@@ -202,6 +210,7 @@ func TestApprovalGate_ThroughAdvance_DoesNotDeadlock(t *testing.T) {
 }
 
 func TestApprovalPauseEvent_CarriesTheUnmadeCall(t *testing.T) {
+	t.Parallel()
 	e, _ := newApprovalExecutor(t, requireApproval())
 	args := map[string]any{"url": "https://example.test"}
 
@@ -233,6 +242,7 @@ func TestApprovalPauseEvent_CarriesTheUnmadeCall(t *testing.T) {
 }
 
 func TestApprovalPauseEvent_RedactsCredentials(t *testing.T) {
+	t.Parallel()
 	e, _ := newApprovalExecutor(t, requireApproval())
 
 	pause, err := e.approvalPauseEvent(gatedToolNode(),
@@ -248,6 +258,7 @@ func TestApprovalPauseEvent_RedactsCredentials(t *testing.T) {
 }
 
 func TestPersistedRouting_LegacyRowStillRoutes(t *testing.T) {
+	t.Parallel()
 	var routing persistedRouting
 	legacy := `{"node_id":"n","sub_task_id":"st","map_node_id":"each","item_index":2}`
 	if err := json.Unmarshal([]byte(legacy), &routing); err != nil {
@@ -270,6 +281,7 @@ func recordingLog() (func() string, *slog.Logger) {
 }
 
 func TestParseHILConfigs_FailsClosedOnMisshapenBlock(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		hil     any
@@ -300,6 +312,7 @@ func TestParseHILConfigs_FailsClosedOnMisshapenBlock(t *testing.T) {
 }
 
 func TestParseHILConfigs_DegradedEntryDoesNotFailTheBoot(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		entry toolinit.EntryRecord
@@ -339,6 +352,7 @@ func TestParseHILConfigs_DegradedEntryDoesNotFailTheBoot(t *testing.T) {
 }
 
 func TestParseHILConfigs_HealthyEntryStillRejectsUnknownOverride(t *testing.T) {
+	t.Parallel()
 	_, err := parseHILConfigs(discardLog(), []toolinit.EntryRecord{{
 		ToolMap: map[string]any{
 			"tool_type": "mcp",
@@ -353,6 +367,7 @@ func TestParseHILConfigs_HealthyEntryStillRejectsUnknownOverride(t *testing.T) {
 }
 
 func TestParseHILConfigs_FilteredEntryWarnsInsteadOfFailing(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		filter   map[string]any
@@ -393,6 +408,7 @@ func TestParseHILConfigs_FilteredEntryWarnsInsteadOfFailing(t *testing.T) {
 }
 
 func TestParseHILConfigs_BuiltinEntryStillRejectsUnknownOverride(t *testing.T) {
+	t.Parallel()
 	for _, toolType := range []string{"builtin", "python", "sam_remote"} {
 		t.Run(toolType, func(t *testing.T) {
 			_, err := parseHILConfigs(discardLog(), []toolinit.EntryRecord{{
@@ -414,6 +430,7 @@ func TestParseHILConfigs_BuiltinEntryStillRejectsUnknownOverride(t *testing.T) {
 }
 
 func TestParseHILConfigs_DegradedEntryWarnsAboutAnUnknownOverride(t *testing.T) {
+	t.Parallel()
 	logged, logger := recordingLog()
 	_, err := parseHILConfigs(logger, []toolinit.EntryRecord{{
 		ToolMap: map[string]any{
@@ -433,6 +450,7 @@ func TestParseHILConfigs_DegradedEntryWarnsAboutAnUnknownOverride(t *testing.T) 
 }
 
 func TestParseHILConfigs_NullFilterDoesNotRelaxTheCheck(t *testing.T) {
+	t.Parallel()
 	for _, key := range []string{"tool_name", "allow_list", "deny_list"} {
 		t.Run(key, func(t *testing.T) {
 			_, err := parseHILConfigs(discardLog(), []toolinit.EntryRecord{{
@@ -454,6 +472,7 @@ func TestParseHILConfigs_NullFilterDoesNotRelaxTheCheck(t *testing.T) {
 }
 
 func TestParseHILConfigs_KeysOnRegisteredNames(t *testing.T) {
+	t.Parallel()
 	got, err := parseHILConfigs(discardLog(), []toolinit.EntryRecord{{
 		ToolMap: map[string]any{
 			"tool_type": "mcp",
@@ -476,6 +495,7 @@ func TestParseHILConfigs_KeysOnRegisteredNames(t *testing.T) {
 }
 
 func TestResumeApprovalPause(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name         string
 		nodeStatus   string
@@ -516,6 +536,7 @@ func TestResumeApprovalPause(t *testing.T) {
 }
 
 func TestApprovalPause_IterationCarriesTheToolNodeID(t *testing.T) {
+	t.Parallel()
 	e, _ := newApprovalExecutor(t, requireApproval())
 
 	pause, err := e.approvalPauseEvent(gatedToolNode(), map[string]any{"url": "https://example.test"},
@@ -534,6 +555,7 @@ func TestApprovalPause_IterationCarriesTheToolNodeID(t *testing.T) {
 }
 
 func TestApprovedDispatch_DoesNotRePause(t *testing.T) {
+	t.Parallel()
 	e, rec := newApprovalExecutor(t, requireApproval())
 
 	e.invokeApprovedToolNode(gatedToolNode(), map[string]any{"url": "https://example.test"},
@@ -546,6 +568,7 @@ func TestApprovedDispatch_DoesNotRePause(t *testing.T) {
 }
 
 func TestApprovedDispatch_IterationRunsTheToolNode(t *testing.T) {
+	t.Parallel()
 	e, rec := newApprovalExecutor(t, requireApproval())
 	e.state.PendingNodes["each"] = true
 	w := e.instance
@@ -569,6 +592,7 @@ func TestApprovedDispatch_IterationRunsTheToolNode(t *testing.T) {
 }
 
 func TestApprovalPause_PersistsKindAndArgs(t *testing.T) {
+	t.Parallel()
 	w, _ := newHILInstance(t)
 
 	node := gatedToolNode()
@@ -617,6 +641,7 @@ func TestApprovalPause_PersistsKindAndArgs(t *testing.T) {
 }
 
 func TestWarnOnUngatableTools(t *testing.T) {
+	t.Parallel()
 	newInstance := func(hil map[string]tool.HILToolConfig) *WorkflowInstance {
 		rt := runtime.NewRuntime(nil, nil, runtime.WithLogger(slog.Default()))
 		return &WorkflowInstance{
@@ -681,6 +706,7 @@ func TestWarnOnUngatableTools(t *testing.T) {
 }
 
 func TestNoApprovalRouteError_NamesTheActualCause(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		configured bool
@@ -711,6 +737,7 @@ func TestNoApprovalRouteError_NamesTheActualCause(t *testing.T) {
 }
 
 func TestArmPausedStore_FatalOnlyWhenAGateCouldFire(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		gates    map[string]tool.HILToolConfig

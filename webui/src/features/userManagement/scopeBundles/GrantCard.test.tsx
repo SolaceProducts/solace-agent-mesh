@@ -72,12 +72,18 @@ describe("GrantCard", () => {
         expect(screen.queryByRole("button", { name: "Remove" })).not.toBeInTheDocument();
     });
 
-    test("remove calls onRemove", async () => {
+    test("remove calls onRemove without submitting the form the card sits in", async () => {
         const user = userEvent.setup();
         const onRemove = vi.fn();
-        renderWithProviders(<GrantCard label="A" showTraces grants={none} onGrantChange={() => {}} onRemove={onRemove} />);
+        const onSubmit = vi.fn((event: { preventDefault: () => void }) => event.preventDefault());
+        renderWithProviders(
+            <form onSubmit={onSubmit}>
+                <GrantCard label="A" showTraces grants={none} onGrantChange={() => {}} onRemove={onRemove} />
+            </form>
+        );
         await user.click(screen.getByRole("button", { name: "Remove" }));
         expect(onRemove).toHaveBeenCalledTimes(1);
+        expect(onSubmit).not.toHaveBeenCalled();
     });
 
     test("a workflow card renders Can use and Can view feedback only", () => {

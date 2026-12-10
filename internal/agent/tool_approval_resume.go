@@ -24,6 +24,7 @@ const (
 	toolApprovalStatusKey    = "tool_approval_status"
 	toolApprovalDataKey      = "tool_approval_data"
 	toolApprovalRequestIDKey = "tool_approval_request_id"
+	toolApprovalReasonKey    = "tool_approval_reason"
 )
 
 const approvalAnswerUnreadableMessage = "The approval answer could not be read; the call did not run."
@@ -38,32 +39,46 @@ func (a *Agent) pauseForToolApproval(ctx context.Context, sp *StatusPublisher, t
 		a.logger.Error("failed to generate approval surface", "tool", toolName, "error", err)
 		return tool.Error("Internal error generating approval prompt."), tool.RefusalPromptFailed
 	}
-	a.expectEarlyAnswer(sp.TaskID(), hr.requestID, hr.recipientUserID, timeout)
-	a.publishPrompt(ctx, sp, nil, hr, timeout)
+	trusted := tool.TrustedPendingToolApproval
+	if hilCfg.Approvers.Configured() {
+		if refused, refusal := a.askApproversWithoutWaiting(ctx, sp, hr, toolName, hilCfg.Approvers, timeout); refused != nil {
+			return refused, refusal
+		}
+		trusted = tool.TrustedPendingApproverApproval
+	} else {
+		a.expectEarlyAnswer(sp.TaskID(), hr.requestID, hr.recipientUserID, timeout)
+		a.publishPrompt(ctx, sp, nil, hr, timeout)
+	}
 	return tool.Pending("Waiting for approval", tool.WithData(map[string]any{
 		"pending_kind":      session.PendingKindToolApproval,
 		"hil_request_id":    hr.requestID,
 		"hil_timeout_ns":    float64(timeout),
 		toolApprovalArgsKey: toolArgs,
-	}), tool.WithTrustedPending(tool.TrustedPendingToolApproval)), ""
+	}), tool.WithTrustedPending(trusted)), ""
 }
 
 type pausedApprovalCall struct {
-	requestID string
-	args      map[string]any
-	timeout   time.Duration
+	requestID     string
+	args          map[string]any
+	timeout       time.Duration
+	approversOnly bool
+	volumeSlot    string
 }
 
 func pausedApprovalCallOf(pc *PendingToolCall) pausedApprovalCall {
-	return pausedApprovalCall{requestID: pc.HILRequestID, args: pc.OriginalArgs, timeout: pc.Timeout}
+	return pausedApprovalCall{requestID: pc.HILRequestID, args: pc.OriginalArgs, timeout: pc.Timeout, approversOnly: pc.Kind.answeredOnlyByApprovers()}
 }
 
 func toolApprovalAnswer(resp *a2a.UserInputResponseData, call pausedApprovalCall) *tool.Result {
-	return tool.OK("The approval for this call was answered; the call has not run yet.", tool.WithData(map[string]any{
+	data := map[string]any{
 		toolApprovalStatusKey:    resp.Status,
 		toolApprovalDataKey:      resp.Data,
 		toolApprovalRequestIDKey: call.requestID,
-	}))
+	}
+	if reason := a2a.CleanAnswerReason(resp.Reason); reason != "" {
+		data[toolApprovalReasonKey] = reason
+	}
+	return tool.OK("The approval for this call was answered; the call has not run yet.", tool.WithData(data))
 }
 
 func pausedApprovalOf(result *tool.Result, call pausedApprovalCall) (*a2a.UserInputResponseData, bool) {
@@ -75,7 +90,8 @@ func pausedApprovalOf(result *tool.Result, call pausedApprovalCall) (*a2a.UserIn
 		return nil, false
 	}
 	data, _ := result.Data[toolApprovalDataKey].(map[string]any)
-	return &a2a.UserInputResponseData{Type: string(a2a.SignalUserInputResponse), RequestID: call.requestID, Status: status, Data: data}, true
+	reason, _ := result.Data[toolApprovalReasonKey].(string)
+	return &a2a.UserInputResponseData{Type: string(a2a.SignalUserInputResponse), RequestID: call.requestID, Status: status, Data: data, Reason: reason}, true
 }
 
 type pausedToolCall struct {
@@ -89,8 +105,13 @@ func (a *Agent) settlePausedApproval(ctx context.Context, state *TaskExecutionSt
 	if !ok {
 		logger.Error("the stored answer to a paused tool approval cannot be read; the call was not run",
 			"taskID", state.TaskID, "toolCallID", tc.ID, "tool", tc.Name, "requestID", call.requestID)
-		a.auditApprovalRefusal(ctx, toolCtx, tc.Name, tool.RefusalUnreadable)
+		if call.volumeSlot == "" {
+			a.auditApprovalRefusal(ctx, toolCtx, tc.Name, tool.RefusalUnreadable)
+		}
 		return tool.Error(approvalAnswerUnreadableMessage)
+	}
+	if call.volumeSlot != "" {
+		return a.settleVolumePick(ctx, state, sp, toolCtx, held, resp, logger)
 	}
 	return a.settleToolApproval(ctx, state, sp, toolCtx, held, resp, logger)
 }
@@ -99,8 +120,12 @@ func (a *Agent) settleToolApproval(ctx context.Context, state *TaskExecutionStat
 	tc, call := held.toolCall, held.approval
 	callCtx := *toolCtx
 	callCtx.PrepareCall(tc.ID, tc.Name)
+	callCtx.AgentMemory = a.memoryForCall(callCtx.AgentMemory, state)
 	logger = logger.With("toolCallID", tc.ID, "tool", tc.Name)
-	refused, refusal := toolApprovalOutcome(resp, call.timeout)
+	if call.approversOnly && a.reportsApprovalWaits(toolCtx.Identity) {
+		publishApprovalWaitEnded(ctx, sp, call.requestID)
+	}
+	refused, refusal := pausedApprovalOutcome(tc.Name, resp, call)
 	if refused == nil {
 		refused, refusal = a.refusalToRunApprovedCall(ctx, state, logger)
 	}
@@ -114,6 +139,8 @@ func (a *Agent) settleToolApproval(ctx context.Context, state *TaskExecutionStat
 		a.auditApprovalRefusal(ctx, &callCtx, tc.Name, tool.RefusalUnexpected)
 		return tool.Error(fmt.Sprintf("This call was approved, but %q was removed from this agent's tools while the approval was waiting, so it was not run.", tc.Name))
 	}
+	callCtx.PauseResume = false
+	callCtx.PauseRemoteTools = false
 	if failed := a.prepareToolCall(ctx, sp, tc.Name, &callCtx); failed != nil {
 		a.auditApprovalRefusal(ctx, &callCtx, tc.Name, tool.RefusalUnexpected)
 		return failed
@@ -125,12 +152,14 @@ func (a *Agent) settleToolApproval(ctx context.Context, state *TaskExecutionStat
 		return tool.Error("The call was approved, but its arguments could not be read back; it was not run.")
 	}
 	callCtx.ApprovalReason = tool.ApprovalHuman
-	callCtx.PauseResume = false
-	callCtx.PauseRemoteTools = false
 	logger.Debug("running a call approved while its task was paused")
-	result := a.executeToolCall(ctx, tool.Call{ID: tc.ID, Name: tc.Name, Arguments: string(args)}, &callCtx)
+	return a.runHeldCall(ctx, &callCtx, tc, string(args))
+}
+
+func (a *Agent) runHeldCall(ctx context.Context, callCtx *tool.Context, tc llm.ToolCall, args string) *tool.Result {
+	result := a.executeToolCall(ctx, tool.Call{ID: tc.ID, Name: tc.Name, Arguments: args}, callCtx)
 	if result != nil && result.Status == tool.StatusPending {
-		return a.unfinishedApprovedCall(callCtx, result)
+		return a.unfinishedApprovedCall(*callCtx, result)
 	}
 	return result
 }
@@ -164,29 +193,49 @@ func (a *Agent) unfinishedApprovedCall(callCtx tool.Context, pending *tool.Resul
 	return tool.Error("The call was approved but did not finish; try it again.")
 }
 
-func pausedApprovalToolNames(state *TaskExecutionState) []string {
-	var names []string
-	for _, tc := range state.PausedAssistantMsg.ToolCalls {
-		if _, paused := state.PausedApprovals[tc.ID]; paused {
-			names = append(names, tc.Name)
-		}
-	}
-	return names
+type cancelledApproval struct {
+	toolName string
+	call     pausedApprovalCall
 }
 
-func (a *Agent) endCancelledApprovals(state *TaskExecutionState, toolNames []string) {
-	if len(toolNames) == 0 {
+func pausedApprovalsOf(state *TaskExecutionState) []cancelledApproval {
+	var ended []cancelledApproval
+	for _, tc := range state.PausedAssistantMsg.ToolCalls {
+		if call, paused := state.PausedApprovals[tc.ID]; paused {
+			ended = append(ended, cancelledApproval{toolName: tc.Name, call: call})
+		}
+	}
+	return ended
+}
+
+func (a *Agent) endCancelledApprovals(state *TaskExecutionState, ended []cancelledApproval) {
+	if len(ended) == 0 {
 		return
 	}
 	ctx, cancel := detach(context.Background())
 	defer cancel()
 	caller := &tool.Context{Identity: state.Identity, UserID: state.UserProps.UserID, SessionID: state.OriginalSessionID}
-	for _, toolName := range toolNames {
-		a.auditApprovalRefusal(ctx, caller, toolName, tool.RefusalCancelled)
+	for _, approval := range ended {
+		if approval.call.volumeSlot != "" {
+			continue
+		}
+		a.auditApprovalRefusal(ctx, caller, approval.toolName, tool.RefusalCancelled)
+		if approval.call.approversOnly {
+			a.withdrawApprovalRequest(ctx, approval.call.requestID)
+		}
 	}
 }
 
 func pendingApprovalExpiry(pending *session.PendingCall) *tool.Result {
 	return toolApprovalAnswer(&a2a.UserInputResponseData{RequestID: pending.CorrID, Status: "timed_out"},
 		pausedApprovalCall{requestID: pending.CorrID})
+}
+
+func pausedApprovalOutcome(toolName string, resp *a2a.UserInputResponseData, call pausedApprovalCall) (*tool.Result, tool.ApprovalRefusal) {
+	if call.approversOnly {
+		if message, refusedByService := approverRefusalMessage(toolName, resp); refusedByService {
+			return tool.Error(message), tool.RefusalNoApprovalRoute
+		}
+	}
+	return toolApprovalOutcome(resp, call.timeout)
 }

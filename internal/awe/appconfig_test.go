@@ -126,8 +126,8 @@ func TestParseAgentConfigMaxMessageRedelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ac.MaxMessageRedelivery != 1 {
-		t.Errorf("MaxMessageRedelivery = %d, want 1 (default)", ac.MaxMessageRedelivery)
+	if ac.MaxMessageRedelivery != 5 {
+		t.Errorf("MaxMessageRedelivery = %d, want 5 (default)", ac.MaxMessageRedelivery)
 	}
 
 	cfg = config.FromMap(map[string]any{

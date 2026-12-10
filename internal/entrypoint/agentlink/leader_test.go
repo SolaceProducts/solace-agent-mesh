@@ -400,6 +400,7 @@ func requestDriven(url string, onStart bool) map[string]any {
 }
 
 func TestAFollowerAnswers503BeforeCheckingCredentialsAndTheLeaderAccepts(t *testing.T) {
+	t.Parallel()
 	audit := &authEvents{}
 	a, b := newReplicas(t, replicasPlan{opts: []runtime.Option{runtime.WithAuditLogger(audit)}})
 	a.refusesAsFollower(token)
@@ -424,6 +425,7 @@ func TestAFollowerAnswers503BeforeCheckingCredentialsAndTheLeaderAccepts(t *test
 }
 
 func TestAConnectionWhoseHandshakeEndsAfterTheTermDoesNotJoin(t *testing.T) {
+	t.Parallel()
 	a, _ := newReplicas(t, replicasPlan{})
 	term := a.lead(1)
 	s := a.adapter.agent(agentName)
@@ -438,6 +440,7 @@ func TestAConnectionWhoseHandshakeEndsAfterTheTermDoesNotJoin(t *testing.T) {
 }
 
 func TestTasksAreDeliveredOnTheLeaderAndAFollowerNeverTakesFromTheRequestQueue(t *testing.T) {
+	t.Parallel()
 	onBothBrokerKinds(t, func(t *testing.T, releasesBinds bool) {
 		a, b := newReplicas(t, replicasPlan{releasesBinds: releasesBinds})
 		a.lead(1)
@@ -466,6 +469,7 @@ func TestTasksAreDeliveredOnTheLeaderAndAFollowerNeverTakesFromTheRequestQueue(t
 }
 
 func TestARequestDrivenAgentIsWokenOncePerRequestAndNeverWhileConnectedToTheLeader(t *testing.T) {
+	t.Parallel()
 	url, wakes := countingRuntime(t)
 	a, b := newReplicas(t, replicasPlan{agentCfg: requestDriven(url, false)})
 	a.lead(1)
@@ -493,6 +497,7 @@ func TestARequestDrivenAgentIsWokenOncePerRequestAndNeverWhileConnectedToTheLead
 }
 
 func TestOnStartWakesAnAgentOnceWithTwoReplicasAndRepeatedLeaderTicks(t *testing.T) {
+	t.Parallel()
 	url, wakes := countingRuntime(t)
 	a, _ := newReplicas(t, replicasPlan{agentCfg: requestDriven(url, true)})
 	wokenTimes(t, wakes, 0)
@@ -509,6 +514,7 @@ func TestOnStartWakesAnAgentOnceWithTwoReplicasAndRepeatedLeaderTicks(t *testing
 }
 
 func TestAHandoverClosesTheOldLeadersConnectionsAndTheNewLeaderRedeliversUnacknowledgedTasks(t *testing.T) {
+	t.Parallel()
 	onBothBrokerKinds(t, func(t *testing.T, releasesBinds bool) {
 		const republishEvery = 20 * time.Millisecond
 		url, wakes := countingRuntime(t)
@@ -559,6 +565,7 @@ func TestAHandoverClosesTheOldLeadersConnectionsAndTheNewLeaderRedeliversUnackno
 }
 
 func TestTwoReplicasLeadingAtOnceDeliverEachTaskOnce(t *testing.T) {
+	t.Parallel()
 	onBothBrokerKinds(t, func(t *testing.T, releasesBinds bool) {
 		a, b := newReplicas(t, replicasPlan{releasesBinds: releasesBinds})
 		termA := a.lead(1)
@@ -595,6 +602,7 @@ func TestTwoReplicasLeadingAtOnceDeliverEachTaskOnce(t *testing.T) {
 }
 
 func TestAReplicaThatLeadsAgainServesAgain(t *testing.T) {
+	t.Parallel()
 	onBothBrokerKinds(t, func(t *testing.T, releasesBinds bool) {
 		url, _ := countingRuntime(t)
 		a, _ := newReplicas(t, replicasPlan{agentCfg: requestDriven(url, false), releasesBinds: releasesBinds})
@@ -619,6 +627,7 @@ func TestAReplicaThatLeadsAgainServesAgain(t *testing.T) {
 }
 
 func TestOnlyTheLeaderActsWhenSAMStopsAnAgentAndTheNextLeaderKeepsItStopped(t *testing.T) {
+	t.Parallel()
 	onBothBrokerKinds(t, func(t *testing.T, releasesBinds bool) {
 		a, b := newReplicas(t, replicasPlan{releasesBinds: releasesBinds})
 		term := a.lead(1)
@@ -658,6 +667,7 @@ func TestOnlyTheLeaderActsWhenSAMStopsAnAgentAndTheNextLeaderKeepsItStopped(t *t
 }
 
 func TestOnlyTheLeaderWakesAnAgentToListItWhenSAMReleasesIt(t *testing.T) {
+	t.Parallel()
 	url, wakes := countingRuntime(t)
 	var sinceStart atomic.Int64
 	start := time.Now()

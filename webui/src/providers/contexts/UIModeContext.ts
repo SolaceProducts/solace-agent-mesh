@@ -5,7 +5,7 @@
 
 import { createContext, useContext } from "react";
 
-export type SessionAction = "goToProject" | "rename" | "renameWithAI" | "move" | "share" | "delete";
+export type SessionAction = "goToProject" | "goToSchedule" | "rename" | "renameWithAI" | "move" | "share" | "delete";
 
 export const UI_MODE = {
     full: "full",
@@ -33,7 +33,7 @@ export interface UIMode extends UIModeCapabilities {
     pinnedAgentName: string | null;
 }
 
-export const ALL_SESSION_ACTIONS: ReadonlyArray<SessionAction> = ["goToProject", "rename", "renameWithAI", "move", "share", "delete"];
+export const ALL_SESSION_ACTIONS: ReadonlyArray<SessionAction> = ["goToProject", "goToSchedule", "rename", "renameWithAI", "move", "share", "delete"];
 
 const AGENT_SESSION_ACTIONS: ReadonlyArray<SessionAction> = ["rename", "renameWithAI", "delete"];
 

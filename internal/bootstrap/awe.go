@@ -6,7 +6,9 @@
 package bootstrap
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -16,6 +18,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent/session"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/agentmemory"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/awe"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/awe/bindings"
@@ -102,7 +105,7 @@ func newAgentInstance(svc runtime.Services, spendPubs *spendPublishers, peerDirs
 	if err != nil {
 		return nil, err
 	}
-	if err := a2a.ValidateNamespace(agentCfg.Namespace); err != nil {
+	if err := errors.Join(a2a.ValidateNamespace(agentCfg.Namespace), artifact.CheckReservedAppName(agentCfg.Namespace), artifact.CheckReservedAppName(agentCfg.Name)); err != nil {
 		return nil, fmt.Errorf("agent %q: %w", agentCfg.Name, err)
 	}
 
@@ -165,7 +168,7 @@ func newWorkflowInstance(spendPubs *spendPublishers, peerDirs *peerDirectories, 
 		name = cfg.GetString("name")
 	}
 	namespace := appCfg.GetString(config.KeyNamespace)
-	if err := a2a.ValidateNamespace(namespace); err != nil {
+	if err := errors.Join(a2a.ValidateNamespace(namespace), artifact.CheckReservedAppName(namespace), artifact.CheckReservedAppName(name)); err != nil {
 		return nil, fmt.Errorf("workflow %q: %w", name, err)
 	}
 	if namespace == "" {
@@ -176,6 +179,9 @@ func newWorkflowInstance(spendPubs *spendPublishers, peerDirs *peerDirectories, 
 	wfMap, ok := wfRaw.(map[string]any)
 	if !ok {
 		return nil, fmt.Errorf("workflow %q: missing or invalid 'workflow' section", name)
+	}
+	if appCfg.GetRaw("volumes") != nil {
+		return nil, fmt.Errorf("workflow %q: volumes belongs inside the 'workflow' section, next to nodes", name)
 	}
 
 	wfCfg, err := workflow.ParseWorkflowConfig(name, namespace, wfMap)
@@ -364,8 +370,17 @@ func BuildAWERuntimeOptions(ctx context.Context, rootCfg map[string]any, apps []
 	}
 	opts = append(opts, runtime.WithFeatureRegistry(flagRegistry))
 
+	if flagRegistry.IsEnabled(features.KeyAgentMemory) {
+		memoryStore, err := samapp.CreateAgentMemoryStore(ctx, sessionStore)
+		if err != nil {
+			return nil, nil, err
+		}
+		opts = append(opts, runtime.WithAgentMemory(agentmemory.NewService(memoryStore, logger)))
+		logAgentMemoryStore(logger, memoryStore)
+	}
+
 	if volSvcCfg := resolveVolumeServiceConfig(rootCfg, apps, flagRegistry.IsEnabled(volumesFeatureKey)); volSvcCfg != nil {
-		svc, err := samapp.CreateVolumeService(volSvcCfg)
+		svc, err := samapp.CreateVolumeServiceWithArtifacts(volSvcCfg, volumeServiceArtifactConfig(rootCfg, apps))
 		if err != nil {
 			return nil, nil, fmt.Errorf("create volume service: %w", err)
 		}
@@ -379,6 +394,24 @@ func BuildAWERuntimeOptions(ctx context.Context, rootCfg map[string]any, apps []
 	return opts, sessionStore, nil
 }
 
+func volumeServiceArtifactConfig(rootCfg map[string]any, apps []samapp.AppEntry) map[string]any {
+	for _, app := range apps {
+		if _, ok := app.AppConfig["volume_service"].(map[string]any); ok {
+			artifactCfg, _ := app.AppConfig["artifact_service"].(map[string]any)
+			return artifactCfg
+		}
+	}
+	if artifactCfg, ok := rootCfg["artifact_service"].(map[string]any); ok {
+		return artifactCfg
+	}
+	for _, app := range apps {
+		if artifactCfg, ok := app.AppConfig["artifact_service"].(map[string]any); ok {
+			return artifactCfg
+		}
+	}
+	return nil
+}
+
 func firstAppSessionService(apps []samapp.AppEntry) map[string]any {
 	for _, app := range apps {
 		if svcCfg, ok := app.AppConfig["session_service"].(map[string]any); ok {
@@ -388,7 +421,7 @@ func firstAppSessionService(apps []samapp.AppEntry) map[string]any {
 	return nil
 }
 
-const volumesFeatureKey = "volumes"
+const volumesFeatureKey = features.KeyVolumes
 
 const samTemplatesFeatureKey = "sam_templates"
 
@@ -420,24 +453,27 @@ func withHorizontalSkills(refs []agent.SkillRef, reg *features.Registry) []agent
 func resolveVolumeServiceConfig(rootCfg map[string]any, apps []samapp.AppEntry, volumesEnabled bool) map[string]any {
 	for _, app := range apps {
 		if svcCfg, ok := app.AppConfig["volume_service"].(map[string]any); ok {
-			if samapp.VolumeServiceConfigEnabled(svcCfg) {
-				return withRootVolumeListDatabase(svcCfg, rootCfg)
-			}
-			return nil
+			return resolveExplicitVolumeServiceConfig(svcCfg, rootCfg, volumesEnabled)
 		}
 	}
 	if svcCfg, ok := rootCfg["volume_service"].(map[string]any); ok {
-		if samapp.VolumeServiceConfigEnabled(svcCfg) {
-			return withRootVolumeListDatabase(svcCfg, rootCfg)
-		}
-		return nil
+		return resolveExplicitVolumeServiceConfig(svcCfg, rootCfg, volumesEnabled)
 	}
 	if volumesEnabled {
 		if root, ok := rootCfg[config.KeyVolumeRoot].(string); ok && root != "" {
-			return withRootVolumeListDatabase(map[string]any{"type": "filesystem", "root": root}, rootCfg)
+			svcType, _ := rootCfg["volume_service_type"].(string)
+			return withRootVolumeListDatabase(map[string]any{"type": cmp.Or(svcType, "filesystem"), "root": root}, rootCfg)
 		}
 	}
 	return nil
+}
+
+func resolveExplicitVolumeServiceConfig(svcCfg, rootCfg map[string]any, volumesEnabled bool) map[string]any {
+	svcType, _ := svcCfg["type"].(string)
+	if !samapp.VolumeServiceConfigEnabled(svcCfg) || (svcType == samapp.VolumeServiceTypeObjectStore && !volumesEnabled) {
+		return nil
+	}
+	return withRootVolumeListDatabase(svcCfg, rootCfg)
 }
 
 func withRootVolumeListDatabase(svcCfg, rootCfg map[string]any) map[string]any {
@@ -465,4 +501,15 @@ func MergeBundledAWEApps(ctx context.Context, loader *config.YAMLLoader, appConf
 	}
 	logger.Info("loaded app configs", "count", len(merged))
 	return merged, nil
+}
+
+func logAgentMemoryStore(logger *slog.Logger, store agentmemory.Store) {
+	if _, volatile := store.(*agentmemory.InMemoryStore); volatile {
+		logger.Warn("agent memory is using a volatile in-process store because the session service is not a SQL "+
+			"store: notes are lost on restart, and with more than one AWE pod an erase or opt-out reaches only the pod "+
+			"that served it. Configure a SQL session_service (database_url) for durable, shared memory.",
+			"durable", false)
+		return
+	}
+	logger.Info("agent memory store initialized", "durable", true)
 }

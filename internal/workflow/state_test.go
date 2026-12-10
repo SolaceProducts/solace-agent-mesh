@@ -18,6 +18,7 @@ import (
 )
 
 func TestNewExecutionState(t *testing.T) {
+	t.Parallel()
 	s := NewExecutionState("test-wf", "exec-123")
 
 	if s.WorkflowName != "test-wf" {
@@ -60,6 +61,7 @@ func TestNewExecutionState(t *testing.T) {
 }
 
 func TestIsNodeCompleted(t *testing.T) {
+	t.Parallel()
 	s := NewExecutionState("wf", "e1")
 
 	if s.IsNodeCompleted("a") {
@@ -76,6 +78,7 @@ func TestIsNodeCompleted(t *testing.T) {
 }
 
 func TestIsNodeSkipped(t *testing.T) {
+	t.Parallel()
 	s := NewExecutionState("wf", "e1")
 
 	if s.IsNodeSkipped("a") {
@@ -92,6 +95,7 @@ func TestIsNodeSkipped(t *testing.T) {
 }
 
 func TestIsNodePending(t *testing.T) {
+	t.Parallel()
 	s := NewExecutionState("wf", "e1")
 
 	if s.IsNodePending("a") {
@@ -105,6 +109,7 @@ func TestIsNodePending(t *testing.T) {
 }
 
 func TestAddPending(t *testing.T) {
+	t.Parallel()
 	s := NewExecutionState("wf", "e1")
 
 	s.AddPending("node1")
@@ -119,6 +124,7 @@ func TestAddPending(t *testing.T) {
 }
 
 func TestRemovePending(t *testing.T) {
+	t.Parallel()
 	s := NewExecutionState("wf", "e1")
 
 	s.PendingNodes["node1"] = true
@@ -131,6 +137,7 @@ func TestRemovePending(t *testing.T) {
 }
 
 func TestNodeOutputs(t *testing.T) {
+	t.Parallel()
 	s := NewExecutionState("wf", "e1")
 
 	if _, ok := s.NodeOutputs["a"]; ok {
@@ -148,6 +155,7 @@ func TestNodeOutputs(t *testing.T) {
 }
 
 func TestRetryCounts(t *testing.T) {
+	t.Parallel()
 	s := NewExecutionState("wf", "e1")
 
 	if s.RetryCounts["a"] != 0 {
@@ -165,6 +173,7 @@ func TestRetryCounts(t *testing.T) {
 }
 
 func TestWorkflowInputViaNodeOutputs(t *testing.T) {
+	t.Parallel()
 	s := NewExecutionState("wf", "e1")
 
 	input := map[string]any{"question": "What is SAM?"}
@@ -184,6 +193,7 @@ func TestWorkflowInputViaNodeOutputs(t *testing.T) {
 }
 
 func TestErrorState(t *testing.T) {
+	t.Parallel()
 	s := NewExecutionState("wf", "e1")
 
 	if s.ErrorState != nil {
@@ -206,6 +216,7 @@ func TestErrorState(t *testing.T) {
 }
 
 func TestLoopIterations(t *testing.T) {
+	t.Parallel()
 	s := NewExecutionState("wf", "e1")
 
 	if s.LoopIterations["loop1"] != 0 {
@@ -219,6 +230,7 @@ func TestLoopIterations(t *testing.T) {
 }
 
 func TestActiveBranches(t *testing.T) {
+	t.Parallel()
 	s := NewExecutionState("wf", "e1")
 
 	s.ActiveBranches["map1"] = append(s.ActiveBranches["map1"], BranchInfo{
@@ -240,6 +252,7 @@ func TestActiveBranches(t *testing.T) {
 }
 
 func TestParallelBranchAssignments(t *testing.T) {
+	t.Parallel()
 	s := NewExecutionState("wf", "e1")
 
 	s.ParallelBranchAssignments["group1"] = map[string]int{
@@ -256,6 +269,7 @@ func TestParallelBranchAssignments(t *testing.T) {
 }
 
 func TestNewExecutionContext(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	ec := NewExecutionContext(ctx, "task-1", "ctx-1", nil, a2a.UserProperties{}, false)
 	defer ec.Cancel()
@@ -272,6 +286,7 @@ func TestNewExecutionContext(t *testing.T) {
 }
 
 func TestNewExecutionContext_Structured(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	ec := NewExecutionContext(ctx, "task-2", "ctx-2", nil, a2a.UserProperties{}, true)
 	defer ec.Cancel()
@@ -282,6 +297,7 @@ func TestNewExecutionContext_Structured(t *testing.T) {
 }
 
 func TestExecutionContext_Cancel(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	ec := NewExecutionContext(ctx, "task-1", "ctx-1", nil, a2a.UserProperties{}, false)
 
@@ -301,6 +317,7 @@ func TestExecutionContext_Cancel(t *testing.T) {
 }
 
 func TestTrackSubTask(t *testing.T) {
+	t.Parallel()
 	s := NewExecutionState("wf", "e1")
 
 	s.TrackSubTask("sub-1", "node-a")
@@ -312,6 +329,7 @@ func TestTrackSubTask(t *testing.T) {
 }
 
 func TestNodeForSubTask(t *testing.T) {
+	t.Parallel()
 	s := NewExecutionState("wf", "e1")
 
 	if _, ok := s.NodeForSubTask("sub-1"); ok {
@@ -327,6 +345,7 @@ func TestNodeForSubTask(t *testing.T) {
 }
 
 func TestRemoveSubTaskByNode(t *testing.T) {
+	t.Parallel()
 	s := NewExecutionState("wf", "e1")
 	s.TrackSubTask("sub-1", "node-a")
 	s.SetSubTaskTarget("sub-1", "agent_broker_a")
@@ -344,6 +363,7 @@ func TestRemoveSubTaskByNode(t *testing.T) {
 }
 
 func TestRemoveSubTaskByNode_ThenRetrack(t *testing.T) {
+	t.Parallel()
 	s := NewExecutionState("wf", "e1")
 
 	s.TrackSubTask("sub-old", "node-a")
@@ -361,6 +381,7 @@ func TestRemoveSubTaskByNode_ThenRetrack(t *testing.T) {
 }
 
 func TestMultipleSubTasks(t *testing.T) {
+	t.Parallel()
 	s := NewExecutionState("wf", "e1")
 
 	s.TrackSubTask("sub-1", "node-a")
@@ -385,6 +406,7 @@ func TestMultipleSubTasks(t *testing.T) {
 }
 
 func TestUserProperties(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	props := a2a.UserProperties{
 		ClientID:  "client-1",
@@ -406,6 +428,7 @@ func TestUserProperties(t *testing.T) {
 }
 
 func TestNodeCompletion_Fields(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		nc   NodeCompletion
@@ -461,6 +484,7 @@ func TestNodeCompletion_Fields(t *testing.T) {
 }
 
 func TestBranchInfo_Fields(t *testing.T) {
+	t.Parallel()
 	bi := BranchInfo{
 		Index:     3,
 		Iteration: 5,
@@ -482,6 +506,7 @@ func TestBranchInfo_Fields(t *testing.T) {
 }
 
 func TestStateNodeLifecycle(t *testing.T) {
+	t.Parallel()
 	s := NewExecutionState("wf", "e1")
 
 	nodeID := "process_data"
@@ -514,6 +539,7 @@ func TestStateNodeLifecycle(t *testing.T) {
 }
 
 func TestStateNodeSkipLifecycle(t *testing.T) {
+	t.Parallel()
 	s := NewExecutionState("wf", "e1")
 
 	nodeID := "optional_step"
@@ -532,6 +558,7 @@ func TestStateNodeSkipLifecycle(t *testing.T) {
 }
 
 func TestExecutionState_JSONRoundTrip(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 4, 24, 12, 0, 0, 0, time.UTC)
 
 	orig := &WorkflowExecutionState{
@@ -637,11 +664,40 @@ func TestExecutionState_JSONRoundTrip(t *testing.T) {
 }
 
 func TestExecutionState_NoUnserializableFields(t *testing.T) {
+	t.Parallel()
 	s := NewExecutionState("wf", "e1")
 	s.TrackSubTask("st-1", "node-a")
 	s.AddTimer(Timer{Kind: TimerKindRetry, NodeID: "node-a", FiresAt: time.Now()})
 
 	if _, err := json.Marshal(s); err != nil {
 		t.Fatalf("WorkflowExecutionState must be JSON-serializable end-to-end: %v", err)
+	}
+}
+
+func TestWorkflowExecutionState_OutcomeIsDecidedOnceTheRunIsCancelledInItsExitChainOrHasAPendingOutcome(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		seed func(*WorkflowExecutionState)
+		want bool
+	}{
+		{"a running run", func(*WorkflowExecutionState) {}, false},
+		{"a cancelled run", func(s *WorkflowExecutionState) { s.Cancelled = true }, true},
+		{"a run in its exit chain", func(s *WorkflowExecutionState) { s.InExitHandler = true }, true},
+		{"a run with a pending outcome", func(s *WorkflowExecutionState) { s.PendingOutcome = "failure" }, true},
+		{"a finalized run with no outcome of its own", func(s *WorkflowExecutionState) { s.Finalized = true }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := NewExecutionState("wf", "exec-outcome")
+			tc.seed(s)
+			if got := s.outcomeDecided(); got != tc.want {
+				t.Errorf("outcomeDecided = %v, want %v", got, tc.want)
+			}
+			exec := &WorkflowExecution{State: s, Executor: &DAGExecutor{state: s}}
+			if got := runOutcomeDecided(exec); got != tc.want {
+				t.Errorf("runOutcomeDecided = %v, want %v as outcomeDecided says", got, tc.want)
+			}
+		})
 	}
 }

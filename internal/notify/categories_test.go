@@ -12,12 +12,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/auth"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/features"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/runtime"
 )
 
@@ -165,6 +167,9 @@ func TestNotifyCore_CategoryPreferencesHTTP(t *testing.T) {
 		c, ok := bm[cat.Key]
 		if !ok || !c.Enabled || c.Label == "" {
 			t.Fatalf("category %q should be present, labeled, and enabled by default, got %+v", cat.Key, c)
+		}
+		if c.AlwaysInInbox == cat.GatesInbox {
+			t.Errorf("category %q alwaysInInbox = %v, want %v", cat.Key, c.AlwaysInInbox, !cat.GatesInbox)
 		}
 	}
 
@@ -374,5 +379,146 @@ func TestHTTP_BudgetCategoriesAreOffered(t *testing.T) {
 	}
 	if code, resp := putCells(core, cell(CategoryBudgetMeshLimit, inboxChannelType, false)); code != http.StatusOK {
 		t.Fatalf("PUT matrix cell = %d, want 200 (body=%s)", code, resp)
+	}
+}
+
+type featureServices struct {
+	runtime.Services
+	reg *features.Registry
+}
+
+func (s featureServices) FeatureRegistry() *features.Registry { return s.reg }
+
+func coreWithFeature(t *testing.T, flag string, on bool) *NotifyCore {
+	t.Helper()
+	core := newTestCore(t, true, nil)
+	setFeature(core, flag, on)
+	return core
+}
+
+func setFeature(core *NotifyCore, flag string, on bool) {
+	svc := core.svc
+	if fs, ok := svc.(featureServices); ok {
+		svc = fs.Services
+	}
+	reg := features.NewRegistry()
+	reg.Register(features.Definition{Key: flag, Default: on})
+	core.SetServices(featureServices{Services: svc, reg: reg})
+}
+
+func withOnlyFeatureCategories(t *testing.T, cats ...Category) {
+	t.Helper()
+	saved := withheldCategories
+	withheldCategories = cats
+	t.Cleanup(func() { withheldCategories = saved })
+}
+
+func matrixCategoryKeys(m NotificationMatrixDTO) []string {
+	keys := make([]string, len(m.Categories))
+	for i, c := range m.Categories {
+		keys[i] = c.Category
+	}
+	return keys
+}
+
+func listedCategoryKeys(t *testing.T, core *NotifyCore) []string {
+	t.Helper()
+	rr := do(core, http.MethodGet, "/api/v1/notify/preferences/categories", "")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET categories = %d, body=%s", rr.Code, rr.Body.String())
+	}
+	var page PaginatedResponse[CategoryPreferenceDTO]
+	if err := json.Unmarshal(rr.Body.Bytes(), &page); err != nil {
+		t.Fatalf("decode categories: %v", err)
+	}
+	keys := make([]string, len(page.Data))
+	for i, c := range page.Data {
+		keys[i] = c.Category
+	}
+	return keys
+}
+
+func TestCategoryCatalog_AFeatureCategoryIsOfferedOnlyWhileItsFeatureIsOn(t *testing.T) {
+	const flag = "feature_reports"
+	reports := Category{Key: "feature_reports", Label: "Feature reports", Group: groupAgentsAndTasks, GatesInbox: true, Feature: flag}
+	stray := Category{Key: "feature_stray", Label: "Feature stray", Group: "Elsewhere", GatesInbox: true, Feature: flag}
+	withOnlyFeatureCategories(t, reports, stray)
+
+	on := coreWithFeature(t, flag, true)
+	keys := matrixCategoryKeys(getMatrix(t, on))
+	if at := slices.Index(keys, reports.Key); at < 1 || keys[at-1] != CategoryAgentMessage {
+		t.Errorf("matrix categories = %v, want %s right after the last category of its group", keys, reports.Key)
+	}
+	if keys[len(keys)-1] != stray.Key {
+		t.Errorf("matrix categories = %v, want a category of a group nobody else has last", keys)
+	}
+	if listed := listedCategoryKeys(t, on); !slices.Contains(listed, reports.Key) {
+		t.Errorf("listed categories = %v, want %s while its feature is on", listed, reports.Key)
+	}
+	if rr := do(on, http.MethodPut, "/api/v1/notify/preferences/categories", `{"category":"feature_reports","enabled":false}`); rr.Code != http.StatusOK {
+		t.Errorf("PUT a feature category while its feature is on = %d, want 200 (body=%s)", rr.Code, rr.Body.String())
+	}
+	if code, resp := putCells(on, cell(reports.Key, inboxChannelType, true)); code != http.StatusOK {
+		t.Errorf("PUT a feature category cell while its feature is on = %d, want 200 (body=%s)", code, resp)
+	}
+
+	off := coreWithFeature(t, flag, false)
+	m := getMatrix(t, off)
+	if keys := matrixCategoryKeys(m); len(keys) != len(Categories()) || slices.Contains(keys, reports.Key) {
+		t.Errorf("matrix categories with the feature off = %v, want exactly the catalog", keys)
+	}
+	if listed := listedCategoryKeys(t, off); len(listed) != len(Categories()) || slices.Contains(listed, reports.Key) {
+		t.Errorf("listed categories with the feature off = %v, want exactly the catalog", listed)
+	}
+	if rr := do(off, http.MethodPut, "/api/v1/notify/preferences/categories", `{"category":"feature_reports","enabled":false}`); rr.Code != http.StatusBadRequest {
+		t.Errorf("PUT a feature category while its feature is off = %d, want 400 (body=%s)", rr.Code, rr.Body.String())
+	}
+	if code, resp := putCells(off, cell(reports.Key, inboxChannelType, false)); code != http.StatusBadRequest {
+		t.Errorf("PUT a feature category cell while its feature is off = %d, want 400 (body=%s)", code, resp)
+	}
+
+	if cat, err := LookupCategory(reports.Key); err != nil || !cat.GatesInbox {
+		t.Errorf("LookupCategory(%q) = %+v, %v; want it found so a mute set while its feature was on still applies", reports.Key, cat, err)
+	}
+}
+
+func TestCategoryCatalog_AFeatureCategoryNeedsServicesThatTurnItsFeatureOn(t *testing.T) {
+	n := &NotifyCore{}
+	if !n.featureOn("") {
+		t.Error("a category without a feature is not offered")
+	}
+	if n.featureOn("feature_reports") {
+		t.Error("a feature category is offered with no services to read its feature from")
+	}
+	n.SetServices(featureServices{})
+	if n.featureOn("feature_reports") {
+		t.Error("a feature category is offered with no feature registry")
+	}
+}
+
+func TestHTTP_Matrix_SavingOneCellKeepsAFeatureCategorysColumnOptOutWhileItsFeatureIsOff(t *testing.T) {
+	const flag = "feature_reports"
+	reports := Category{Key: "feature_reports", Label: "Feature reports", Group: groupAgentsAndTasks, GatesInbox: true, Feature: flag}
+	withOnlyFeatureCategories(t, reports)
+	core := coreWithFeature(t, flag, false)
+	confirmChannel(t, core, devUser, "teams", `{"conversation_id":"T1"}`)
+	if rr := do(core, http.MethodPut, "/api/v1/notify/preferences", `{"channelType":"teams","destinationKey":"","enabled":false}`); rr.Code != http.StatusOK {
+		t.Fatalf("disable channel = %d %s", rr.Code, rr.Body.String())
+	}
+
+	if code, body := putCells(core, cell(CategoryAgentMessage, "teams", true)); code != http.StatusOK {
+		t.Fatalf("PUT = %d %s", code, body)
+	}
+	setFeature(core, flag, true)
+
+	m := getMatrix(t, core)
+	if !cellState(t, m, CategoryAgentMessage, "teams").Enabled {
+		t.Fatal("the requested cell is not on")
+	}
+	if cellState(t, m, reports.Key, "teams").Enabled {
+		t.Error("a save made while the feature was off turned on its category's cell on a channel the user had switched off")
+	}
+	if !cellState(t, m, reports.Key, inboxChannelType).Enabled {
+		t.Error("the feature category's inbox cell changed although the save did not touch the inbox")
 	}
 }

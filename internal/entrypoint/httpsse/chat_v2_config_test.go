@@ -66,6 +66,7 @@ func TestChatV2ConfigMatchesV1(t *testing.T) {
 	for key, want := range map[string]any{
 		"persistenceEnabled":       v2.PersistenceEnabled,
 		"schedulerEnabled":         v2.SchedulerEnabled,
+		"volumesAvailable":         v2.VolumesAvailable,
 		"activationGateEnabled":    v2.ActivationGateEnabled,
 		"peopleSearchAvailable":    v2.PeopleSearchAvailable,
 		"frontendAppName":          v2.AppName,

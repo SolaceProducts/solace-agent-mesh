@@ -70,6 +70,7 @@ func evalWiringRunPausingTool(t *testing.T, hilEnabled bool) evalWiringPausingRu
 }
 
 func TestEvalRunRefusesAPausingToolCallThroughTheDispatchPath(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name       string
 		hilEnabled bool
@@ -104,6 +105,7 @@ func TestEvalRunRefusesAPausingToolCallThroughTheDispatchPath(t *testing.T) {
 }
 
 func TestNodeRefusedByAnEvalPauseNamesPausedForInputOnItsResult(t *testing.T) {
+	t.Parallel()
 	t.Run("a node that asked for a person", func(t *testing.T) {
 		run := evalWiringRunPausingTool(t, false)
 
@@ -130,6 +132,7 @@ func TestNodeRefusedByAnEvalPauseNamesPausedForInputOnItsResult(t *testing.T) {
 }
 
 func TestPausedToolCallStillParksOffAnEvalRun(t *testing.T) {
+	t.Parallel()
 	for _, trigger := range []string{a2a.TriggerInteractive, a2a.TriggerScheduled, a2a.TriggerEvent, ""} {
 		t.Run("trigger "+trigger, func(t *testing.T) {
 			e, brk := newHILTelemetryExecutor(t, askTelemetryNode(), deferringTool(""))
@@ -208,6 +211,7 @@ func evalWiringRequestFrom(t *testing.T, w *WorkflowInstance, trigger string, me
 }
 
 func TestEvalRequestsModelOverrideReachesTheAgentNodesRequest(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name            string
 		metadata        map[string]any
@@ -265,6 +269,7 @@ func TestEvalRequestsModelOverrideReachesTheAgentNodesRequest(t *testing.T) {
 }
 
 func TestOnlyAnEvalRequestMayChooseTheModelOfItsNodes(t *testing.T) {
+	t.Parallel()
 	override := map[string]any{"model_override": map[string]any{"model_id": "costly-model"}}
 	for _, trigger := range []string{a2a.TriggerInteractive, a2a.TriggerScheduled, a2a.TriggerEvent, ""} {
 		t.Run("trigger "+trigger+" with an override", func(t *testing.T) {
@@ -291,6 +296,7 @@ func TestOnlyAnEvalRequestMayChooseTheModelOfItsNodes(t *testing.T) {
 }
 
 func TestARequestThatAsksForNoModelOverrideDoesNotLogOne(t *testing.T) {
+	t.Parallel()
 	asksForNothing := map[string]map[string]any{
 		"no key":     {"unrelated": "value"},
 		"null value": {"model_override": nil},
@@ -380,6 +386,7 @@ func evalWiringNodeKinds() []evalWiringNodeKind {
 }
 
 func TestNodeResultPreviewsAppearOnlyOnEvalRunsForEveryNodeKind(t *testing.T) {
+	t.Parallel()
 	triggers := []string{a2a.TriggerEval, a2a.TriggerInteractive, a2a.TriggerScheduled}
 	for _, kind := range evalWiringNodeKinds() {
 		for _, trigger := range triggers {
@@ -411,6 +418,7 @@ func TestNodeResultPreviewsAppearOnlyOnEvalRunsForEveryNodeKind(t *testing.T) {
 }
 
 func TestToolNodeOutputPreviewShowsTheToolsOutput(t *testing.T) {
+	t.Parallel()
 	brk := evalWiringNodeKinds()[1].run(t, a2a.TriggerEval, map[string]any{"order_id": "O-5003"}, "delayed")
 
 	metadata := nodeResultMetadata(t, brk, evalRunStatusTopic, evalWiringNodeID)
@@ -420,6 +428,7 @@ func TestToolNodeOutputPreviewShowsTheToolsOutput(t *testing.T) {
 }
 
 func TestPublishedPreviewsAreCappedAndStayValidUTF8(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		text string
@@ -456,6 +465,7 @@ func TestPublishedPreviewsAreCappedAndStayValidUTF8(t *testing.T) {
 }
 
 func TestInstanceStopMidRunNamesItselfAsTheTerminationReason(t *testing.T) {
+	t.Parallel()
 	e, brk := newUsageFactsExecutor(t, agentNodes(1))
 	dispatchedSubTasks(t, e)
 
@@ -470,6 +480,7 @@ func TestInstanceStopMidRunNamesItselfAsTheTerminationReason(t *testing.T) {
 }
 
 func TestCauseThatEndedTheRunEarlyWinsOverAnEarlierNodeFailure(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name  string
 		event Event
@@ -505,6 +516,7 @@ func TestCauseThatEndedTheRunEarlyWinsOverAnEarlierNodeFailure(t *testing.T) {
 }
 
 func TestPersistedExecContextToleratesRowsWrittenBeforeTheModelOverride(t *testing.T) {
+	t.Parallel()
 	t.Run("row without the key", func(t *testing.T) {
 		var decoded persistedExecContext
 		blob := `{"user_props":{},"task_id":"task-1","context_id":"ctx-1","is_structured":false}`

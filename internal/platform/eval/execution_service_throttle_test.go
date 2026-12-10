@@ -296,6 +296,10 @@ func TestExecutionServiceAbandonsOnlyASilentTrialThatBlocksOthers(t *testing.T) 
 			if tc.wantPeak > 0 && got.peak != tc.wantPeak {
 				t.Errorf("peak in-flight answered trials = %d, want %d", got.peak, tc.wantPeak)
 			}
+			if got.untraced != 0 || got.distinctTraces != examples {
+				t.Errorf("%d results saved without a trace, %d distinct traces; want every answered and abandoned trial saved with its own trace (%d)",
+					got.untraced, got.distinctTraces, examples)
+			}
 		})
 	}
 }
@@ -316,10 +320,11 @@ func (r budgetRun) exampleCount() int {
 }
 
 type budgetOutcome struct {
-	status              string
-	abandoned, answered int
-	progress            int
-	peak                int32
+	status                   string
+	abandoned, answered      int
+	progress                 int
+	peak                     int32
+	untraced, distinctTraces int
 }
 
 func runBudgetFixture(t *testing.T, run budgetRun, configure func(a *countingAgent)) budgetOutcome {
@@ -407,7 +412,13 @@ func runBudgetFixture(t *testing.T, run budgetRun, configure func(a *countingAge
 			t.Fatalf("list results: %v", lerr)
 		}
 		out := budgetOutcome{status: row.Status, progress: row.ProgressCurrent, peak: agent.maxInFlight.Load()}
+		traces := map[string]bool{}
 		for _, r := range results {
+			if r.TraceID == nil || *r.TraceID == "" {
+				out.untraced++
+			} else {
+				traces[*r.TraceID] = true
+			}
 			switch {
 			case r.ErrorMessage == nil:
 				out.answered++
@@ -417,6 +428,7 @@ func runBudgetFixture(t *testing.T, run budgetRun, configure func(a *countingAge
 				t.Errorf("unexpected result error: %s", *r.ErrorMessage)
 			}
 		}
+		out.distinctTraces = len(traces)
 		return out
 	}
 	t.Fatalf("run did not reach a terminal state within deadline")

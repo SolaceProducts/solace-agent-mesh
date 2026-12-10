@@ -12,6 +12,7 @@ import { useBuilderContext, useChatContext } from "@/providers/contexts";
 import { BUILDER_AGENT_NAME } from "@/providers/contexts/BuilderContext";
 
 import { isEphemeralTestAgentName } from "@/utils/agentUtils";
+import { BUILDER_PATH, builderSessionPath, isBuilderPath, routedBuilderSessionId } from "@/utils/chatRoutes";
 
 export function BuilderTabAutoSwitch({ hasBuilderArtifact }: { hasBuilderArtifact: boolean }) {
     const { activeSidePanelTab, setActiveSidePanelTab } = useChatContext();
@@ -52,21 +53,21 @@ export function BuilderModeEffects() {
                 previousAgentRef.current = selectedAgentNameRef.current;
             }
 
-            const onBuilderRoute = locationPathnameRef.current === "/builder";
-            const hasPendingSessionRedirect = !!sessionStorage.getItem("sam_agent_session_redirect");
+            const pathname = locationPathnameRef.current;
+            const hasRoutedSession = !!routedBuilderSessionId(pathname);
             const hasPendingTestSessionPin = !!sessionStorage.getItem("sam_test_session_pin");
-            const isRefreshIntoBuilder = !hasActivatedBuilderRef.current && onBuilderRoute && initialPathnameRef.current === "/builder";
+            const isRefreshIntoBuilder = !hasActivatedBuilderRef.current && pathname === BUILDER_PATH && initialPathnameRef.current === BUILDER_PATH;
             hasActivatedBuilderRef.current = true;
 
-            if (!isRefreshIntoBuilder && !hasPendingSessionRedirect && !hasPendingTestSessionPin) {
+            if (!isRefreshIntoBuilder && !hasRoutedSession && !hasPendingTestSessionPin) {
                 handleNewSessionRef.current();
             }
             setSelectedAgentName(BUILDER_AGENT_NAME);
-            navigate("/builder");
+            if (!isBuilderPath(pathname)) navigate(BUILDER_PATH);
         } else if (previousAgentRef.current) {
             setSelectedAgentName(previousAgentRef.current);
             previousAgentRef.current = null;
-            if (locationPathnameRef.current.startsWith("/builder")) {
+            if (isBuilderPath(locationPathnameRef.current)) {
                 navigate("/chat");
             }
         }
@@ -83,14 +84,14 @@ export function BuilderModeEffects() {
 
 export function BuilderSessionRedirector({ navigate }: { navigate: (path: string) => void }) {
     const { builderMode } = useBuilderContext();
-    const { sessionId, handleSwitchSession } = useChatContext();
+    const { sessionId } = useChatContext();
     const location = useLocation();
     const prevSessionIdRef = useRef(sessionId);
 
     useEffect(() => {
         if (sessionId === prevSessionIdRef.current) return;
         prevSessionIdRef.current = sessionId;
-        if (!sessionId || builderMode || location.pathname === "/builder") return;
+        if (!sessionId || builderMode || isBuilderPath(location.pathname)) return;
 
         const controller = new AbortController();
         api.webui
@@ -99,12 +100,11 @@ export function BuilderSessionRedirector({ navigate }: { navigate: (path: string
                 if (controller.signal.aborted) return;
                 const session = res as { agentId?: string; isEphemeralTest?: boolean } | null;
                 const agentId = session?.agentId;
-                if (agentId === "Builder") {
-                    sessionStorage.setItem("sam_agent_session_redirect", sessionId);
-                    navigate("/builder");
+                if (agentId === BUILDER_AGENT_NAME) {
+                    navigate(builderSessionPath(sessionId));
                 } else if (session?.isEphemeralTest === true || isEphemeralTestAgentName(agentId)) {
                     sessionStorage.setItem("sam_test_session_pin", sessionId);
-                    navigate("/builder");
+                    navigate(BUILDER_PATH);
                 }
             })
             .catch(() => {});
@@ -115,21 +115,18 @@ export function BuilderSessionRedirector({ navigate }: { navigate: (path: string
     useEffect(() => {
         const handler = (e: Event) => {
             const { sessionId: targetSessionId, route, agentId: clickedAgentId, isEphemeralTest: clickedIsEphemeral } = (e as CustomEvent).detail;
+            if (route !== BUILDER_PATH) return;
             const isTestSessionClick = clickedIsEphemeral === true || isEphemeralTestAgentName(clickedAgentId);
-            if (location.pathname === route && !isTestSessionClick) {
-                handleSwitchSession(targetSessionId);
-            } else {
-                if (isTestSessionClick) {
-                    sessionStorage.setItem("sam_test_session_pin", targetSessionId);
-                } else {
-                    sessionStorage.setItem("sam_agent_session_redirect", targetSessionId);
-                }
-                navigate(route);
+            if (!isTestSessionClick) {
+                navigate(builderSessionPath(targetSessionId));
+            } else if (!isBuilderPath(location.pathname)) {
+                sessionStorage.setItem("sam_test_session_pin", targetSessionId);
+                navigate(BUILDER_PATH);
             }
         };
         window.addEventListener("agent-session-navigate", handler);
         return () => window.removeEventListener("agent-session-navigate", handler);
-    }, [navigate, handleSwitchSession, location.pathname]);
+    }, [navigate, location.pathname]);
 
     return null;
 }

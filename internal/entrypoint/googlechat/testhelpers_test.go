@@ -225,7 +225,7 @@ func newTestAdapter(t *testing.T, db *store.DB, chat *fakeChat) *Adapter {
 	a.cfg = &Config{InitialStatusMessage: defaultInitialStatusText, IdentityClaimKey: emailClaimKey}
 	a.gatewayID = "gw-test"
 	a.logger = slog.New(slog.DiscardHandler)
-	a.taskRegistry = entrypoint.NewDBTaskRegistry(store.NewTaskRecordRepo(db, a.gatewayID), a.logger)
+	a.taskRegistry = entrypoint.NewDBTaskRegistry(store.NewTaskRecordRepo(db, a.gatewayID), a.logger, "")
 	a.ctx, a.cancel = context.WithCancel(context.Background())
 	writer := newChatWriter(chat, newSpaceThrottle(0), a.logger)
 	writer.retryDelay = func(int, time.Duration) time.Duration { return time.Millisecond }

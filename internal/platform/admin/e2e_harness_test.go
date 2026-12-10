@@ -37,6 +37,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/features"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/llm"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/objectstore"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/runas"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/runtime"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/str"
@@ -1011,7 +1012,7 @@ func (h *e2eGWEHarness) createGateway(name string) string {
 		Name:        name,
 		Description: "E2E test gateway for GWE testing",
 		Type:        "httpsse",
-	}, "e2e-user")
+	}, runas.PlatformCaller("e2e-user"))
 	if err != nil {
 		h.t.Fatalf("create gateway %q: %v", name, err)
 	}

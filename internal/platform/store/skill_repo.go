@@ -22,6 +22,8 @@ type SkillRepo struct {
 	db *DB
 }
 
+func (r *SkillRepo) DB() *DB { return r.db }
+
 func NewSkillRepo(db *DB) *SkillRepo {
 	return &SkillRepo{db: db}
 }
@@ -70,7 +72,7 @@ func (r *SkillRepo) GetByID(ctx context.Context, id string) (*Skill, error) {
 	return dbutil.QueryRow[Skill](ctx, r.db,
 		`SELECT id, name, description, tags, origin, discovery_status,
 			has_references, has_assets, has_tools, resource_count, reference_count, asset_count,
-			bundled_tools, toolsets, config_yaml, content_hash,
+			bundled_tools, toolsets, config_yaml, content_hash, upload_number, load_failed_upload, load_failed_hash, load_failed_reason, tool_list_hash,
 			created_by, updated_by, created_time, updated_time
 		 FROM skills WHERE id = ?`, id,
 	)
@@ -87,7 +89,7 @@ func (r *SkillRepo) GetByIDs(ctx context.Context, ids []string) ([]Skill, error)
 	return dbutil.QueryRows[Skill](ctx, r.db,
 		`SELECT id, name, description, tags, origin, discovery_status,
 			has_references, has_assets, has_tools, resource_count, reference_count, asset_count,
-			bundled_tools, toolsets, config_yaml, content_hash,
+			bundled_tools, toolsets, config_yaml, content_hash, upload_number, load_failed_upload, load_failed_hash, load_failed_reason, tool_list_hash,
 			created_by, updated_by, created_time, updated_time
 		 FROM skills WHERE id IN (`+ph+`)`, args...,
 	)
@@ -97,7 +99,7 @@ func (r *SkillRepo) GetByName(ctx context.Context, name string) (*Skill, error) 
 	return dbutil.QueryRow[Skill](ctx, r.db,
 		`SELECT id, name, description, tags, origin, discovery_status,
 			has_references, has_assets, has_tools, resource_count, reference_count, asset_count,
-			bundled_tools, toolsets, config_yaml, content_hash,
+			bundled_tools, toolsets, config_yaml, content_hash, upload_number, load_failed_upload, load_failed_hash, load_failed_reason, tool_list_hash,
 			created_by, updated_by, created_time, updated_time
 		 FROM skills WHERE name = ?`, name,
 	)
@@ -147,7 +149,7 @@ func (r *SkillRepo) ListWithOffset(ctx context.Context, offset, limit int) ([]Sk
 	skills, err := dbutil.QueryRows[Skill](ctx, r.db,
 		`SELECT id, name, description, tags, origin, discovery_status,
 			has_references, has_assets, has_tools, resource_count, reference_count, asset_count,
-			bundled_tools, toolsets, config_yaml, content_hash,
+			bundled_tools, toolsets, config_yaml, content_hash, upload_number, load_failed_upload, load_failed_hash, load_failed_reason, tool_list_hash,
 			created_by, updated_by, created_time, updated_time
 		 FROM skills ORDER BY created_time DESC, id DESC LIMIT ? OFFSET ?`, limit, offset,
 	)
@@ -256,8 +258,12 @@ func (r *SkillRepo) SetDiscoveryStatusInTx(ctx context.Context, tx *dbutil.Tx, n
 func (r *SkillRepo) setDiscoveryStatusOn(ctx context.Context, q dbutil.Querier, name, status string) error {
 	now := time.Now().UnixMilli()
 	result, err := q.ExecContext(ctx,
-		`UPDATE skills SET discovery_status = ?, updated_time = ? WHERE name = ?`,
-		status, now, name,
+		`UPDATE skills SET
+		 load_failed_upload = CASE WHEN ? = 'failed' AND discovery_status <> 'failed' THEN 0 ELSE load_failed_upload END,
+		 load_failed_hash = CASE WHEN ? = 'failed' AND discovery_status <> 'failed' THEN NULL ELSE load_failed_hash END,
+		 load_failed_reason = CASE WHEN ? = 'failed' AND discovery_status <> 'failed' THEN NULL ELSE load_failed_reason END,
+		 discovery_status = ?, updated_time = ? WHERE name = ?`,
+		status, status, status, status, now, name,
 	)
 	if err != nil {
 		return fmt.Errorf("SkillRepo.SetDiscoveryStatus(%s): %w", name, err)
@@ -283,11 +289,11 @@ func (r *SkillRepo) SetContentHashInTx(ctx context.Context, tx *dbutil.Tx, name,
 	return nil
 }
 
-func (r *SkillRepo) FailStalePending(ctx context.Context, id string, cutoffMs int64) (bool, error) {
+func (r *SkillRepo) FailStalePending(ctx context.Context, id string, cutoffMs int64, reason *string) (bool, error) {
 	result, err := r.db.ExecContext(ctx,
-		`UPDATE skills SET discovery_status = 'failed', updated_time = ?
+		`UPDATE skills SET discovery_status = 'failed', `+clearVerdictWhenNewlyFailed+`, load_failed_reason = ?, updated_time = ?
 		 WHERE id = ? AND discovery_status = 'pending' AND updated_time < ?`,
-		time.Now().UnixMilli(), id, cutoffMs,
+		reason, time.Now().UnixMilli(), id, cutoffMs,
 	)
 	if err != nil {
 		return false, fmt.Errorf("SkillRepo.FailStalePending(%s): %w", id, err)
@@ -448,7 +454,7 @@ func (r *SkillRepo) ListPendingOlderThan(ctx context.Context, cutoffMs int64) ([
 	return dbutil.QueryRows[Skill](ctx, r.db,
 		`SELECT id, name, description, tags, origin, discovery_status,
 			has_references, has_assets, has_tools, resource_count, reference_count, asset_count,
-			bundled_tools, toolsets, config_yaml, content_hash,
+			bundled_tools, toolsets, config_yaml, content_hash, upload_number, load_failed_upload, load_failed_hash, load_failed_reason, tool_list_hash,
 			created_by, updated_by, created_time, updated_time
 		 FROM skills
 		 WHERE discovery_status = 'pending' AND updated_time < ?`, cutoffMs,
@@ -565,4 +571,46 @@ func (r *SkillRepo) GetAgentsBySkillRefNames(ctx context.Context, names []string
 		}
 	}
 	return result, nil
+}
+
+func (r *SkillRepo) LockContentHashInTx(ctx context.Context, tx *dbutil.Tx, name string) (string, error) {
+	lock := `SELECT COALESCE(content_hash, '') FROM skills WHERE name = ?`
+	if tx.Dialect() == "postgres" {
+		lock += ` FOR NO KEY UPDATE`
+	}
+	hashes, err := dbutil.QueryVals[string](ctx, tx, lock, name)
+	if err != nil {
+		return "", fmt.Errorf("SkillRepo.LockContentHash(%s): %w", name, err)
+	}
+	if len(hashes) == 0 {
+		return "", nil
+	}
+	return hashes[0], nil
+}
+
+func (r *SkillRepo) MarkToolListKnownInTx(ctx context.Context, tx *dbutil.Tx, name, contentHash string, toolNames []string) (bool, error) {
+	knownNames, err := knownToolNamesJSON("", toolNames)
+	if err != nil {
+		return false, err
+	}
+	result, err := tx.ExecContext(ctx,
+		`UPDATE skills SET tool_list_hash = content_hash, known_tool_names = ?
+		 WHERE name = ? AND content_hash = ? AND COALESCE(tool_list_hash, '') <> content_hash`, knownNames, name, contentHash)
+	if err != nil {
+		return false, fmt.Errorf("SkillRepo.MarkToolListKnown(%s): %w", name, err)
+	}
+	n, _ := result.RowsAffected()
+	return n > 0, nil
+}
+
+func (r *SkillRepo) FailFromPending(ctx context.Context, name string) (bool, error) {
+	result, err := r.db.ExecContext(ctx,
+		`UPDATE skills SET discovery_status = 'failed', `+clearSkillVerdictWhenNewlyFailed+`, updated_time = ?
+		 WHERE name = ? AND discovery_status IN ('pending', 'failed')`,
+		time.Now().UnixMilli(), name)
+	if err != nil {
+		return false, fmt.Errorf("SkillRepo.FailFromPending(%s): %w", name, err)
+	}
+	n, _ := result.RowsAffected()
+	return n > 0, nil
 }

@@ -108,8 +108,8 @@ func (r azureGatewayRoute) apply(cfg BifrostConfig, envLookup func(string) strin
 		return cfg
 	}
 	if cfg.APIKeyEnvVar == "" {
-		azureEnv := defaultAPIKeyEnv(cfg.Provider)
-		if envLookup(azureEnv) != "" {
+		azureEnv := cfg.serverKeyEnv(cfg.Provider)
+		if azureEnv != "" && envLookup(azureEnv) != "" {
 			cfg.APIKeyEnvVar = azureEnv
 		}
 	}

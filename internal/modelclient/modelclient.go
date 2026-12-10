@@ -17,9 +17,10 @@ import (
 )
 
 type Options struct {
-	Logger         *slog.Logger
-	Grants         llm.GrantTokens
-	ConnectionTest *ConnectionTest
+	Logger          *slog.Logger
+	Grants          llm.GrantTokens
+	ConnectionTest  *ConnectionTest
+	PlatformManaged bool
 }
 
 type ConnectionTest struct {
@@ -59,6 +60,7 @@ func Build(ctx context.Context, raw any, opts Options) (*Client, error) {
 	}
 	cfg.Logger = opts.Logger
 	cfg.Grants = opts.Grants
+	cfg.PlatformManaged = cfg.PlatformManaged || opts.PlatformManaged
 	if test := opts.ConnectionTest; test != nil {
 		cfg.RequestTimeoutSeconds = test.TimeoutSeconds
 		cfg.MaxRetries = new(0)
@@ -79,7 +81,7 @@ func Build(ctx context.Context, raw any, opts Options) (*Client, error) {
 		bifrost:         bifrostClient,
 	}
 	if opts.ConnectionTest == nil {
-		client.Client = observability.NewInstrumentedLLMClient(bifrostClient, cfg.Model)
+		client.Client = observability.NewInstrumentedLLMClient(bifrostClient, cfg.Model).WithProvider(cfg.Provider)
 	}
 	return client, nil
 }

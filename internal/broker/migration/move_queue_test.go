@@ -29,6 +29,7 @@ func TestMoveQueue(t *testing.T) {
 	cases := []struct {
 		name                                      string
 		bindErr, removeErr, deleteErr, receiveErr error
+		requireUnsubscribe                        bool
 		messages                                  []string
 		wantCalls                                 []string
 		wantSettled                               []string
@@ -43,6 +44,7 @@ func TestMoveQueue(t *testing.T) {
 		{name: "bind refused", bindErr: errRefused, wantCalls: []string{"bind ns/q/old"}, wantLevels: []string{"ERROR"}},
 		{name: "bind fails for now", bindErr: errTransient, wantCalls: []string{"bind ns/q/old"}, wantErr: true},
 		{name: "unsubscribe refused, delete succeeds", removeErr: errRefused, messages: []string{"m1"}, wantCalls: slices.Concat(head, []string{"receive", "receive"}, tail), wantSettled: []string{"ack m1"}, wantLevels: []string{"INFO"}, wantFound: true},
+		{name: "unsubscribe refused when required leaves the messages and the queue", removeErr: errRefused, requireUnsubscribe: true, messages: []string{"m1"}, wantCalls: slices.Concat(head, []string{"close"}), wantLevels: []string{"ERROR"}},
 		{name: "unsubscribe fails for now", removeErr: errTransient, messages: []string{"m1"}, wantCalls: []string{"bind ns/q/old", "unsubscribe ns/a/>", "close"}, wantErr: true, wantFound: true},
 		{name: "receive fails for now", receiveErr: errTransient, messages: []string{"m1"}, wantCalls: slices.Concat(head, []string{"receive", "close"}), wantErr: true, wantFound: true},
 		{name: "delete refused after unsubscribe", deleteErr: errRefused, wantCalls: slices.Concat(head, []string{"receive"}, tail), wantLevels: []string{"WARN"}},
@@ -55,7 +57,10 @@ func TestMoveQueue(t *testing.T) {
 			b := &fakeBroker{bindErr: tc.bindErr, removeErr: tc.removeErr, deleteErr: tc.deleteErr, receiveErr: tc.receiveErr, messages: tc.messages}
 			logger, levels := captureLogs()
 
-			found, err := MoveQueue(t.Context(), b, movedQueue, ackAll, logger)
+			m := movedQueue
+			m.RequireUnsubscribe = tc.requireUnsubscribe
+
+			found, err := MoveQueue(t.Context(), b, m, ackAll, logger)
 
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("MoveQueue err = %v, want error: %v", err, tc.wantErr)

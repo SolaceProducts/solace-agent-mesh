@@ -1432,7 +1432,8 @@ const handleStatusUpdateEvent = (args: {
     const statusUpdateAgentName = resolveStatusUpdateAgentName({ result, messageMetadata, isForwardedMessage, fallbackSourceEntity: event.source_entity || "Agent" });
     const agentInstanceId = `${statusUpdateAgentName}:${currentEventOwningTaskId}`;
 
-    if (!isForwardedMessage && statusMessage?.parts) {
+    const isRunBasedFinalResend = result.final === true && result.status?.state === "working";
+    if (!isForwardedMessage && !isRunBasedFinalResend && statusMessage?.parts) {
         for (const part of statusMessage.parts) {
             processStatusMessagePart({ part, eventId, eventTimestamp, statusUpdateAgentName, agentInstanceId, isForwardedMessage, currentEventNestingLevel, currentEventOwningTaskId, parentTaskId, functionCallIdForStep, ctx });
         }

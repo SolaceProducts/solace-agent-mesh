@@ -18,6 +18,8 @@ type UserNotification struct {
 
 const userNotifQueueSize = 64
 
+const shareRevocationsKey = "share-revocations:all"
+
 type userNotifState struct {
 	mu     sync.Mutex
 	queues map[string][]chan UserNotification
@@ -89,8 +91,21 @@ func (m *SSEManager) SendUserNotificationToKeys(keys []string, eventType string,
 	if err != nil {
 		return err
 	}
-	m.sendUserNotificationJSON(keys, eventType, string(serialized))
+	m.sendUserNotificationJSON(withoutBroadcastKeys(keys), eventType, string(serialized))
 	return nil
+}
+
+func (m *SSEManager) broadcastShareRevocation(eventType string, data any) error {
+	serialized, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	m.sendUserNotificationJSON([]string{shareRevocationsKey}, eventType, string(serialized))
+	return nil
+}
+
+func withoutBroadcastKeys(keys []string) []string {
+	return slices.DeleteFunc(slices.Clone(keys), func(k string) bool { return k == shareRevocationsKey })
 }
 
 func (m *SSEManager) sendUserNotificationJSON(keys []string, eventType, data string) {

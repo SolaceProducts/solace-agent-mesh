@@ -16,9 +16,10 @@ import (
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
 	"go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
-	"google.golang.org/grpc/credentials"
 	grpcEncoding "google.golang.org/grpc/encoding"
 	_ "google.golang.org/grpc/encoding/gzip"
+
+	"github.com/SolaceProducts/solace-agent-mesh/internal/logging"
 )
 
 const MetricExportInterval = 60 * time.Second
@@ -54,12 +55,20 @@ func createOTLPHTTPMetric(ctx context.Context, cfg ExporterConfig, logger *slog.
 		opts = append(opts, otlpmetrichttp.WithTemporalitySelector(deltaTemporalitySelector))
 	}
 
+	tlsCfg, err := httpTLSConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if tlsCfg != nil {
+		opts = append(opts, otlpmetrichttp.WithTLSClientConfig(tlsCfg))
+	}
+
 	exp, err := otlpmetrichttp.New(ctx, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("create OTLP HTTP metric exporter: %w", err)
 	}
 	logger.Info("created OTLP HTTP metric exporter",
-		"endpoint", endpoint,
+		"endpoint", logging.RedactURL(endpoint),
 		"compression", cfg.Compression,
 	)
 	return exp, nil
@@ -73,15 +82,11 @@ func createOTLPGRPCMetric(ctx context.Context, cfg ExporterConfig, logger *slog.
 	if len(cfg.Headers) > 0 {
 		opts = append(opts, otlpmetricgrpc.WithHeaders(cfg.Headers))
 	}
-	if cfg.Insecure {
-		opts = append(opts, otlpmetricgrpc.WithInsecure())
-	} else if cfg.CertificateFile != "" {
-		creds, err := credentials.NewClientTLSFromFile(cfg.CertificateFile, "")
-		if err != nil {
-			return nil, fmt.Errorf("load certificate %q: %w", cfg.CertificateFile, err)
-		}
-		opts = append(opts, otlpmetricgrpc.WithTLSCredentials(creds))
+	creds, err := grpcTransportCredentials(cfg)
+	if err != nil {
+		return nil, err
 	}
+	opts = append(opts, otlpmetricgrpc.WithTLSCredentials(creds))
 	if comp := mapGRPCCompression(cfg.Compression, logger); comp != "" {
 		opts = append(opts, otlpmetricgrpc.WithCompressor(comp))
 	}
@@ -94,9 +99,9 @@ func createOTLPGRPCMetric(ctx context.Context, cfg ExporterConfig, logger *slog.
 		return nil, fmt.Errorf("create OTLP gRPC metric exporter: %w", err)
 	}
 	logger.Info("created OTLP gRPC metric exporter",
-		"endpoint", cfg.Endpoint,
+		"endpoint", logging.RedactURL(cfg.Endpoint),
 		"compression", cfg.Compression,
-		"insecure", cfg.Insecure,
+		"tls", grpcUsesTLS(cfg.Endpoint, cfg.Insecure),
 	)
 	return exp, nil
 }
@@ -177,9 +182,9 @@ func mapGRPCCompression(s string, logger *slog.Logger) string {
 }
 
 func stripScheme(endpoint string) string {
-	for _, p := range []string{"https://", "http://"} {
-		if rest, ok := strings.CutPrefix(endpoint, p); ok {
-			endpoint = rest
+	for _, p := range []string{schemeHTTPS, schemeHTTP} {
+		if hasScheme(endpoint, p) {
+			endpoint = endpoint[len(p):]
 			break
 		}
 	}

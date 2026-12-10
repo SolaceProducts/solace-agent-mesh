@@ -41,7 +41,7 @@ func TestInitRequest_UnservableBinaryIsNotAliased(t *testing.T) {
 	}
 }
 
-func TestInvoke_UnservableToolReturnsNotFound(t *testing.T) {
+func TestInvoke_UnservableToolIsAnsweredNotAvailable(t *testing.T) {
 	brk := newTestBroker(t)
 	manifestPath := writeTestManifest(t)
 	worker := newTestWorker(t, &testServices{brk: brk}, manifestPath)
@@ -68,8 +68,7 @@ func TestInvoke_UnservableToolReturnsNotFound(t *testing.T) {
 		t.Fatalf("expected an error reply for an unservable tool, got: %s", payload)
 	}
 	code, _ := parseErrorResponse(t, payload)
-	if code != remotetool.ErrToolNotFound {
-		t.Errorf("error code = %q, want %q so the agent treats it as recoverable rather than as a "+
-			"failed execution", code, remotetool.ErrToolNotFound)
+	if code != remotetool.ErrToolNotAvailable {
+		t.Errorf("error code = %q, want %q so the agent retries the call", code, remotetool.ErrToolNotAvailable)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
@@ -138,6 +139,10 @@ func (t *TransformDataWithJMESPathTool) Execute(ctx context.Context, args map[st
 
 	result, jmesErr := safeJMESPathSearch(compiled, data)
 	if jmesErr != nil {
+		if function, unknown := strings.CutPrefix(jmesErr.Error(), unknownJMESPathFunctionPrefix); unknown {
+			return tool.Error(fmt.Sprintf("JMESPath expression '%s' calls %s(), which JMESPath does not have. %s",
+				expression, function, jmespathTextLimit), tool.WithErrorCode(taxonomy.ToolFailureInvalidQuery)), nil
+		}
 		topKeys := describeTopLevel(data)
 		return tool.Error(fmt.Sprintf("JMESPath expression '%s' failed during evaluation against '%s' (top-level structure: %s). Adjust the expression to match this structure.",
 			expression, artFilename, topKeys), tool.WithErrorCode(taxonomy.ToolFailureInvalidQuery)), nil
@@ -150,8 +155,8 @@ func (t *TransformDataWithJMESPathTool) Execute(ctx context.Context, args map[st
 
 	if result == nil {
 		topKeys := describeTopLevel(data)
-		return tool.Error(fmt.Sprintf("JMESPath expression '%s' returned null (no match). The top-level structure of '%s' is: %s. Check that the expression path matches the data structure.",
-			expression, artFilename, topKeys), tool.WithErrorCode(taxonomy.ToolFailureInvalidQuery)), nil
+		return tool.Error(fmt.Sprintf("JMESPath expression '%s' returned null (no match). The top-level structure of '%s' is: %s. Check that the expression path matches the data structure.%s",
+			expression, artFilename, topKeys, sliceOfTextHint(expression)), tool.WithErrorCode(taxonomy.ToolFailureInvalidQuery)), nil
 	}
 
 	result, nullified := NullifyNonFinite(result)
@@ -269,6 +274,20 @@ func maxJMESPathDepth(s string) int {
 		}
 	}
 	return max
+}
+
+const unknownJMESPathFunctionPrefix = "unknown function: "
+
+const jmespathTextLimit = "JMESPath can test a string (contains, starts_with, ends_with) but cannot cut or rewrite one. " +
+	"To cut or reformat text, load the data with query_data_with_sql and use substr, instr or replace."
+
+var jmespathSlice = regexp.MustCompile(`\[-?\d*:-?\d*(:-?\d*)?\]`)
+
+func sliceOfTextHint(expression string) string {
+	if !jmespathSlice.MatchString(expression) {
+		return ""
+	}
+	return " If the value being sliced is a string rather than a list, that is the cause: a slice such as [0:10] works on a list only and gives null for a string. If it is a list, the path before the slice is what does not match. " + jmespathTextLimit
 }
 
 func safeJMESPathSearch(compiled *jmespath.JMESPath, data any) (result any, err error) {

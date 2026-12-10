@@ -21,7 +21,9 @@ import (
 const pulledSkillID = "11111111-2222-3333-4444-555555555555"
 
 type pullAgentSkillConfigsMock struct {
-	agents []wire.AgentResponse
+	agents       []wire.AgentResponse
+	models       []wire.ModelResponse
+	modelsStatus int
 
 	mu      sync.Mutex
 	fetched []string
@@ -54,6 +56,13 @@ func (p *pullAgentSkillConfigsMock) client(t *testing.T) *reconcile.Client {
 	})
 	mux.HandleFunc("GET "+platform.APIV2Prefix+"/toolsets", func(w http.ResponseWriter, _ *http.Request) {
 		writeV2Page(w, []wire.ToolsetResponse{})
+	})
+	mux.HandleFunc("GET "+platform.APIV2Prefix+"/models", func(w http.ResponseWriter, _ *http.Request) {
+		if p.modelsStatus != 0 {
+			writeV2Error(w, p.modelsStatus, "models cannot be listed")
+			return
+		}
+		writeV2Page(w, append([]wire.ModelResponse{}, p.models...))
 	})
 	mux.HandleFunc("GET "+platform.APIV2Prefix+"/agents", func(w http.ResponseWriter, _ *http.Request) {
 		listed := make([]wire.AgentResponse, len(p.agents))

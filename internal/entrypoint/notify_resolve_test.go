@@ -12,10 +12,12 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/backoff"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
 )
 
@@ -519,6 +521,47 @@ func TestStartNotifyResolveConsumer_AdvertisesOnlyOnceTheQueueIsProvisioned(t *t
 	})
 	if core.NotifyResolverBound() {
 		t.Errorf("advertised %+v although the queue could not be provisioned", core.AdvertisedNotifyCapabilities())
+	}
+}
+
+type flakyProvisioner struct {
+	broker.Broker
+	failures atomic.Int32
+}
+
+func (f *flakyProvisioner) ProvisionQueue(context.Context, string, broker.QueueOptions, ...string) error {
+	if f.failures.Add(-1) >= 0 {
+		return errors.New("not permitted")
+	}
+	return nil
+}
+
+func TestStartNotifyResolveConsumer_RetriesAFailedProvisionUntilItBinds(t *testing.T) {
+	prev := notifyResolveBindRetry
+	notifyResolveBindRetry = backoff.Exponential{Initial: time.Millisecond, Max: time.Millisecond}
+	t.Cleanup(func() { notifyResolveBindRetry = prev })
+	brk := connectedBroker(t)
+	flaky := &flakyProvisioner{Broker: brk}
+	flaky.failures.Store(2)
+	core := notifyDeliverCore(t, flaky, true)
+	core.StartNotifyDeliverConsumer(t.Context(), NotifyDeliverOptions{GatewayType: "slack"}, slog.Default(), func(a2a.NotifyDeliver) {})
+	core.StartNotifyResolveConsumer(t.Context(), "slack", slog.Default(), func(context.Context, a2a.NotifyResolveRequest) a2a.NotifyResolveResponse {
+		return a2a.NotifyResolveResponse{Address: json.RawMessage(`{"user_id":"U1"}`)}
+	})
+
+	deadline := time.Now().Add(2 * time.Second)
+	for !core.NotifyResolverBound() {
+		if time.Now().After(deadline) {
+			t.Fatalf("resolution never enabled after the provision recovered: advertised = %+v", core.AdvertisedNotifyCapabilities())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	reply, err := resolveRequest(t, brk, a2a.NotifyResolveReplyTopic("test-ns", "r1"))
+	if err != nil {
+		t.Fatalf("no reply once the retried bind succeeded: %v", err)
+	}
+	if got := resolveReplyError(t, reply); got != "" {
+		t.Fatalf("reply error = %q, want an address", got)
 	}
 }
 

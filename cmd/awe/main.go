@@ -111,6 +111,11 @@ func run() error {
 		return err
 	}
 
+	registerOTLPTraces, err := bootstrap.InstallOTLPTraces(ctx, config.AsMap(fullCfg), appConfigs, componentName, logger)
+	if err != nil {
+		return err
+	}
+
 	brokerCfg := samapp.ResolveBrokerConfig(appConfigs, fullCfg, logger)
 	brk, err := samapp.CreateBrokerFromConfig(brokerCfg, logger, componentName)
 	if err != nil {
@@ -161,8 +166,11 @@ func run() error {
 	opts = append(opts, runtime.WithBindings(bindingsReg))
 
 	rt := runtime.NewRuntime(brk, nil, opts...)
-	bootstrap.ReportVolumeList(rt.Services().Volumes(), rt.Services().FeatureRegistry(), logger)
+	if err := bootstrap.ReportVolumeList(rt.Services().Volumes(), rt.Services().FeatureRegistry(), logger); err != nil {
+		return err
+	}
 
+	registerOTLPTraces(rt)
 	registerOTLPLogs(rt)
 
 	rt.Register("extensions", &samembed.ExtensionComponent{EC: ec})
@@ -180,6 +188,10 @@ func run() error {
 	rt.Register("awe", exe)
 	exe.WaitForPlatformBeforeReady(*waitForPlatform)
 	rt.OnStarted(func() { exe.FollowPlatformAgents(ctx, namespace) })
+
+	if err := bootstrap.RegisterAgentMemoryLeader(rt, namespace, logger); err != nil {
+		return err
+	}
 
 	if reg, ok := rt.Services().Metrics().(*observability.Registry); ok {
 		observability.RegisterInstanceUp(reg, "AWE")

@@ -18,7 +18,6 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/store"
-	"github.com/SolaceProducts/solace-agent-mesh/internal/indexing/convert"
 )
 
 const projectSessionPrefix = "project-"
@@ -97,7 +96,7 @@ func (h *projectArtifactHandler) resolveArtifactContext(w http.ResponseWriter, r
 }
 
 func (h *projectArtifactHandler) handleAdd(w http.ResponseWriter, r *http.Request) {
-	projectID, userID, storageSessionID, ok := h.resolveArtifactContext(w, r, "upload to")
+	projectID, userID, _, ok := h.resolveArtifactContext(w, r, "upload to")
 	if !ok {
 		return
 	}
@@ -120,6 +119,14 @@ func (h *projectArtifactHandler) handleAdd(w http.ResponseWriter, r *http.Reques
 	needsProcessing := false
 
 	if r.MultipartForm != nil && r.MultipartForm.File != nil {
+		for _, fileHeaders := range r.MultipartForm.File {
+			for _, fh := range fileHeaders {
+				if problem := uploadNameProblem(fh.Filename); problem != "" {
+					writeError(w, http.StatusBadRequest, problem)
+					return
+				}
+			}
+		}
 		for fieldName, fileHeaders := range r.MultipartForm.File {
 			for _, fh := range fileHeaders {
 				f, err := fh.Open()
@@ -127,44 +134,21 @@ func (h *projectArtifactHandler) handleAdd(w http.ResponseWriter, r *http.Reques
 					h.logger.Warn("open uploaded file error", "field", fieldName, "error", err)
 					continue
 				}
-
 				content, err := io.ReadAll(f)
 				_ = f.Close()
 				if err != nil {
 					h.logger.Warn("read uploaded file error", "field", fieldName, "error", err)
 					continue
 				}
-
-				filename := fh.Filename
-				mimeType := resolveMimeType(filename, fh.Header.Get("Content-Type"), content)
-
-				loc := h.artSvc.Resolve("", userID, storageSessionID, filename)
-				version, err := h.artSvc.Inner.Save(r.Context(), loc, content, mimeType)
+				info, indexable, err := h.storeProjectFile(r.Context(), userID, projectID, projectFile{
+					Name: fh.Filename, ContentType: fh.Header.Get("Content-Type"), Content: content, Custom: fileMetadata[fh.Filename],
+				})
 				if err != nil {
-					h.logger.Error("save project artifact error", "filename", filename, "error", err)
+					h.logger.Error("save project artifact error", "filename", fh.Filename, "error", err)
 					continue
 				}
-
-				meta := &artifact.VersionMetadata{
-					MIMEType:  mimeType,
-					SizeBytes: int64(len(content)),
-				}
-				if fm, ok := fileMetadata[filename]; ok {
-					meta.Custom = fm
-					if desc, ok := fm["description"].(string); ok {
-						meta.Description = desc
-					}
-				}
-				_ = h.artSvc.Inner.SaveMetadata(r.Context(), loc, version, meta)
-
-				uploaded = append(uploaded, UploadedFileInfo{
-					Filename: filename,
-					Size:     len(content),
-					MIMEType: mimeType,
-				})
-				if convert.ShouldConvert(filename, mimeType) || convert.IsTextFile(mimeType) {
-					needsProcessing = true
-				}
+				uploaded = append(uploaded, info)
+				needsProcessing = needsProcessing || indexable
 			}
 		}
 	}
@@ -190,7 +174,7 @@ func (h *projectArtifactHandler) handleAdd(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *projectArtifactHandler) handleUpdateMetadata(w http.ResponseWriter, r *http.Request) {
-	_, userID, storageSessionID, ok := h.resolveArtifactContext(w, r, "modify")
+	projectID, userID, _, ok := h.resolveArtifactContext(w, r, "modify")
 	if !ok {
 		return
 	}
@@ -204,32 +188,10 @@ func (h *projectArtifactHandler) handleUpdateMetadata(w http.ResponseWriter, r *
 		return
 	}
 
-	loc := h.artSvc.Resolve("", userID, storageSessionID, filename)
-
-	meta, err := h.artSvc.Inner.GetVersionMetadata(r.Context(), loc, nil)
-	if err != nil || meta == nil {
-		writeError(w, http.StatusNotFound, "artifact not found")
+	if fail := h.describeProjectFile(r.Context(), userID, projectID, filename, req.Description); fail != nil {
+		fail.write(w)
 		return
 	}
-
-	if req.Description != nil {
-		meta.Description = *req.Description
-	}
-
-	versions, err := h.artSvc.Inner.ListVersions(r.Context(), loc)
-	if err != nil || len(versions) == 0 {
-		writeError(w, http.StatusNotFound, "artifact not found")
-		return
-	}
-	latestVersion := versions[len(versions)-1]
-
-	if err := h.artSvc.Inner.SaveMetadata(r.Context(), loc, latestVersion, meta); err != nil {
-		h.logger.Error("save metadata error", "error", err)
-		writeError(w, http.StatusInternalServerError, "failed to update metadata")
-		return
-	}
-
-	h.invalidateAllCache(userID)
 
 	writeJSON(w, http.StatusOK, map[string]string{
 		"message": "Artifact metadata updated successfully",
@@ -237,33 +199,15 @@ func (h *projectArtifactHandler) handleUpdateMetadata(w http.ResponseWriter, r *
 }
 
 func (h *projectArtifactHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
-	projectID, userID, storageSessionID, ok := h.resolveArtifactContext(w, r, "delete from")
+	projectID, userID, _, ok := h.resolveArtifactContext(w, r, "delete from")
 	if !ok {
 		return
 	}
 	filename := r.PathValue("filename")
-	loc := h.artSvc.Resolve("", userID, storageSessionID, filename)
-
-	versions, listErr := h.artSvc.Inner.ListVersions(r.Context(), loc)
-	if listErr != nil {
-		h.logger.Warn("list versions for delete gate; assuming file existed",
-			"projectID", projectID, "filename", filename, "error", listErr)
-	}
-	existed := listErr != nil || len(versions) > 0
-
-	if err := h.artSvc.Inner.Delete(r.Context(), loc); err != nil {
-		h.logger.Error("delete project artifact error", "error", err)
-		writeError(w, http.StatusInternalServerError, "failed to delete artifact")
+	existed, fail := h.removeProjectFile(r.Context(), userID, projectID, filename)
+	if fail != nil {
+		fail.write(w)
 		return
-	}
-	fileSuffix := ".converted.txt"
-	if !strings.HasSuffix(filename, fileSuffix) {
-		convertedLoc := h.artSvc.Resolve("", userID, storageSessionID, filename+fileSuffix)
-		_ = h.artSvc.Inner.Delete(r.Context(), convertedLoc)
-	}
-
-	if existed {
-		h.invalidateAllCache(userID)
 	}
 
 	if existed {

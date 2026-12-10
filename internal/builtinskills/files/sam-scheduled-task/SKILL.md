@@ -88,7 +88,7 @@ I'll take you to the **Scheduled Tasks** page to confirm the deletion of your we
 
 For `view` mode keep it to one short line — *"Here are your scheduled tasks — I'll take you to the **Scheduled Tasks** page so you can review them."*
 
-## Non-Web Entrypoints (Slack / Teams / MCP / REST)
+## Non-Web Entrypoints
 
 The `scheduled_task_redirect` tool only renders a clickable button in the web UI. On other entrypoints it can't — and the system prompt tells you so via a **"Entrypoint Redirect Capability"** context note saying redirect buttons can't be rendered.
 

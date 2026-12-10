@@ -142,8 +142,8 @@ func TestManagementEndpoints(t *testing.T) {
 	t.Parallel()
 	mp := testManageablePlatform()
 	endpoints := mp.ManagementEndpoints()
-	if len(endpoints) != 29 {
-		t.Fatalf("expected 29 endpoints, got %d", len(endpoints))
+	if want := 33 + len(withheldManagementEndpoints()); len(endpoints) != want {
+		t.Fatalf("expected %d endpoints, got %d", want, len(endpoints))
 	}
 
 	wantPaths := map[string]bool{
@@ -159,6 +159,10 @@ func TestManagementEndpoints(t *testing.T) {
 		"model-grants/{id}/token":                false,
 		"put model-grants/{id}":                  false,
 		"delete model-grants/{id}":               false,
+		"usage/summary":                          false,
+		"usage/{kind}":                           false,
+		"usage/{kind}/{id}":                      false,
+		"usage/{kind}/byName":                    false,
 	}
 	for _, ep := range endpoints {
 		if _, tracked := wantPaths[ep.Method+" "+ep.Path]; tracked {

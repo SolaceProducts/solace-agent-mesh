@@ -4,10 +4,14 @@
 // included in the LICENSE file.
 
 import { composeStory } from "@storybook/react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
+import { populatedProject } from "@/testing/data";
+import { renderWithProviders } from "@/testing/helpers/renderWithProviders";
+
+import { ProjectDetailView } from "./ProjectDetailView";
 import meta, { Default } from "./ProjectDetailView.stories";
 
 const setMobile = (mobile: boolean) => {
@@ -64,5 +68,32 @@ describe("ProjectDetailView actions menu", () => {
 
         await waitFor(() => expect(screen.getByText("Delete")).toBeInTheDocument());
         expect(screen.queryByTestId("exportProjectButton")).not.toBeInTheDocument();
+    });
+});
+
+describe("ProjectDetailView delete", () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    test("tells the owner why a refused delete did not go through and keeps the project", async () => {
+        setMobile(false);
+        const user = userEvent.setup();
+        const addNotification = vi.fn();
+        const message = "the project's saved memory could not be deleted, so the project was kept; try again";
+        const deleteProject = vi.fn().mockRejectedValue(new Error(message));
+        const onBack = vi.fn();
+        renderWithProviders(<ProjectDetailView project={populatedProject} onBack={onBack} />, {
+            chatContextValues: { addNotification },
+            projectContextValues: { deleteProject },
+            userContextValues: { hasScope: () => true },
+        });
+
+        await user.click(await screen.findByRole("button", { name: "More options" }));
+        await user.click(await screen.findByText("Delete"));
+        const dialog = await screen.findByRole("dialog");
+        await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+        await waitFor(() => expect(addNotification).toHaveBeenCalledWith(message, "warning"));
+        expect(deleteProject).toHaveBeenCalledWith(populatedProject.id);
+        expect(onBack).not.toHaveBeenCalled();
     });
 });

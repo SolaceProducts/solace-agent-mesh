@@ -28,6 +28,10 @@ var webUIRoutes = []webUIRoute{
 	{http.MethodDelete, "/builder/sessions/" + allowlistPathID + "/test-agent", rbac.ScopeAgentBuilderTest},
 	{http.MethodGet, "/builder/test-agents/lookup?name=__test__abc__def", rbac.ScopeAgentBuilderRead},
 	{http.MethodPost, "/aiAssistant/generateAgent", rbac.ScopeAgentBuilderCreate},
+	{http.MethodGet, "/runAsAccounts", rbac.ScopeEntrypointCreate},
+	{http.MethodGet, "/runAsAccounts", rbac.ScopeEntrypointUpdate},
+	{http.MethodGet, "/evaluations/runAsAccounts", rbac.ScopeEvaluationCreate},
+	{http.MethodGet, "/evaluations/runAsAccounts", rbac.ScopeEvaluationUpdate},
 }
 
 func TestWebUIRoutes_AreGatedOnEveryPrefix(t *testing.T) {

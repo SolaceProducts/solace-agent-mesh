@@ -11,10 +11,13 @@ import { evaluationsApi } from "@/api/evaluations";
 
 import { useUserContext } from "@/providers/contexts";
 
+import { AGENT_MODE_CHAT_PATH, AGENT_MODE_RECENT_CHATS_PATH, BUILDER_PATH, childRoutePath, NEW_CHAT_PATH, optionalSessionChildRoutePath, RECENT_CHATS_PATH, SHARED_CHAT_ROUTE_PATTERN } from "@/utils/chatRoutes";
+
 import { ActivitiesPage } from "@/features/activities";
 import { AgentConnectExternalPage, AgentEditPage, AgentManagementPage, AgentMeshPage, AgentViewPage, RemoteAgentViewPage } from "@/features/agents";
-import { BuilderAccessDenied } from "@/features/builder/BuilderAccessDenied";
-import { BuilderPage } from "@/features/builder/BuilderPage";
+import { ArtifactPage } from "@/features/artifactPage";
+import { ArtifactSharePage } from "@/features/artifactShare";
+import { BuilderAccessDenied, BuilderPage } from "@/features/builder";
 import { ArtifactsPage, ChatPage, RecentChatsPage } from "@/features/chat";
 import { TextSelectionProvider } from "@/features/chat/selection/TextSelectionProvider";
 import { APIToolDetailPage, ConnectorEditPage, ConnectorsPage, ConnectorViewPage, EventMeshToolDetailPage, MCPToolDetailPage } from "@/features/connectors";
@@ -28,26 +31,28 @@ import { EvalExperimentDetailPage } from "@/features/evaluations/EvalExperimentD
 import { EvalExperimentLabPage } from "@/features/evaluations/EvalExperimentLabPage";
 import { EvalExperimentReportPage } from "@/features/evaluations/EvalExperimentReportPage";
 import { EvalOverviewPage } from "@/features/evaluations/EvalOverviewPage";
+import { MemoriesPage } from "@/features/memories";
 import { ModelDetailsPage, ModelEditPage, ModelsPage } from "@/features/models";
 import { NotificationChannelConfirmPage, NotificationsPage } from "@/features/notifications";
 import { BudgetUsagePageContainer, FeedbackDashboardPage, FeedbackGate, FeedbackHistoryPage, FeedbackLayout, UsageGate, UsagePageContainer } from "@/features/observability";
 import { ProjectsPage } from "@/features/projects";
 import { PromptsPage } from "@/features/prompts";
-import { ScheduledTasksPage } from "@/features/scheduledTasks/ScheduledTasksPage";
-import { SharedChatViewPage } from "@/features/share/SharedChatViewPage";
-import { SharedSessionPage } from "@/features/share/SharedSessionPage";
+import { ScheduledTasksPage } from "@/features/scheduledTasks";
+import { SharedChatViewPage, SharedSessionPage } from "@/features/share";
 import { SkillsPage } from "@/features/skills/SkillsPage";
 import { SkillUploadPage } from "@/features/skills/SkillUploadPage";
 import { SkillViewPage } from "@/features/skills/SkillViewPage";
 import { BudgetsGate, BudgetsPageContainer } from "@/features/systemSettings";
 import { ToolsetEditPage, ToolsetsPage, ToolsetViewPage } from "@/features/toolsets";
-import { ClaimMappingPage, RolesPage, USER_MANAGEMENT_ROUTES, UserManagementLayout, UsersPage } from "@/features/userManagement";
+import { ClaimMappingPage, RolesPage, SystemUsersPage, USER_MANAGEMENT_ROUTES, UserManagementLayout, UsersPage } from "@/features/userManagement";
+import { VolumesPage } from "@/features/volumes";
 import { WorkflowEditPage, WorkflowsPage, WorkflowVisualizationPageWrapper as WorkflowVisualizationPage } from "@/features/workflows";
 
-import { useBuilderEnabled, useIsPromptVersionHistoryEnabled, useIsSchedulerEnabled, useIsUserBudgetsSupported, useIsUserManagementEnabled } from "@/hooks";
+import { useBuilderEnabled, useIsPromptVersionHistoryEnabled, useIsSchedulerEnabled, useIsServiceAccountsEnabled, useIsUserBudgetsSupported, useIsUserManagementEnabled } from "@/hooks";
 
 import AppLayout from "./AppLayout";
 import RouteErrorBoundary from "./RouteErrorBoundary";
+import { withheldRoutes } from "./withheld";
 
 export const newAgentLoader = () => ({ isNew: true });
 export const editAgentLoader = ({ params }: { params: Params }) => ({ agentId: params.id, isNew: false });
@@ -58,6 +63,7 @@ export const useCreateRouter = () => {
     const builderEnabled = useBuilderEnabled();
     const schedulerEnabled = useIsSchedulerEnabled();
     const canSeeUserManagement = useIsUserManagementEnabled();
+    const systemUsersTabEnabled = useIsServiceAccountsEnabled();
     const userBudgetsSupported = useIsUserBudgetsSupported();
     const canWriteModelConfig = userHasCapability(CAPABILITIES.createModelConfig) || userHasCapability(CAPABILITIES.updateModelConfig);
     const canWriteConnectors = userHasCapability(CAPABILITIES.createConnectors) || userHasCapability(CAPABILITIES.updateConnectors);
@@ -65,8 +71,9 @@ export const useCreateRouter = () => {
     const flagsReady = useWhenProviderReady({ suspendUntilReady: false });
     const remoteToolFallback = flagsReady ? <Navigate to="/agent-mesh" replace /> : null;
     const promptVersionsFallback = flagsReady ? <Navigate to="/prompts" replace /> : null;
+    const systemUsersFallback = flagsReady ? <Navigate to={USER_MANAGEMENT_ROUTES.users} replace /> : null;
 
-    const chatRedirect: RouteObject[] = [{ index: true, element: <Navigate to="/chat" replace /> }];
+    const chatRedirect: RouteObject[] = [{ index: true, element: <Navigate to={NEW_CHAT_PATH} replace /> }];
     const gatedChildren = (allowed: boolean, children: RouteObject[], fallback: RouteObject[] = chatRedirect) => (allowed ? children : fallback);
 
     return createHashRouter([
@@ -80,6 +87,16 @@ export const useCreateRouter = () => {
             errorElement: <RouteErrorBoundary />,
         },
         {
+            path: "/artifact/:sessionId/:filename",
+            element: <ArtifactPage />,
+            errorElement: <RouteErrorBoundary />,
+        },
+        {
+            path: "/artifactShare/:shareId",
+            element: <ArtifactSharePage />,
+            errorElement: <RouteErrorBoundary />,
+        },
+        {
             path: "/",
             element: <AppLayout />,
             children: [
@@ -88,38 +105,38 @@ export const useCreateRouter = () => {
                     children: [
                         {
                             index: true,
-                            element: <Navigate to="/chat" replace />,
+                            element: <Navigate to={NEW_CHAT_PATH} replace />,
                         },
                         {
-                            path: "chat",
+                            path: optionalSessionChildRoutePath(NEW_CHAT_PATH),
                             element: <ChatPage />,
                         },
                         {
-                            path: "agent-mode/chat",
+                            path: optionalSessionChildRoutePath(AGENT_MODE_CHAT_PATH),
                             element: <ChatPage />,
                         },
                         {
-                            path: "agent-mode/recent-chats",
+                            path: childRoutePath(AGENT_MODE_RECENT_CHATS_PATH),
                             element: <RecentChatsPage />,
                         },
                         {
-                            path: "shared-chat/:shareId",
+                            path: childRoutePath(SHARED_CHAT_ROUTE_PATTERN),
                             element: <SharedChatViewPage />,
                         },
                         {
-                            path: "recent-chats",
+                            path: childRoutePath(RECENT_CHATS_PATH),
                             element: <RecentChatsPage />,
                         },
                         ...(builderEnabled
                             ? [
                                   {
-                                      path: "builder",
+                                      path: optionalSessionChildRoutePath(BUILDER_PATH),
                                       element: <BuilderPage />,
                                   },
                               ]
                             : [
                                   {
-                                      path: "builder",
+                                      path: optionalSessionChildRoutePath(BUILDER_PATH),
                                       element: <BuilderAccessDenied />,
                                   },
                               ]),
@@ -144,12 +161,20 @@ export const useCreateRouter = () => {
                             element: <ArtifactsPage />,
                         },
                         {
+                            path: "volumes",
+                            element: <VolumesPage />,
+                        },
+                        {
                             path: "notifications",
                             element: <NotificationsPage />,
                         },
                         {
                             path: "notifications/confirm",
                             element: <NotificationChannelConfirmPage />,
+                        },
+                        {
+                            path: "memories",
+                            element: <MemoriesPage />,
                         },
                         {
                             path: "prompts",
@@ -613,6 +638,10 @@ export const useCreateRouter = () => {
                                             element: <UsersPage />,
                                         },
                                         {
+                                            path: "service-accounts",
+                                            element: systemUsersTabEnabled ? <SystemUsersPage /> : systemUsersFallback,
+                                        },
+                                        {
                                             path: "claim-mapping",
                                             element: <ClaimMappingPage />,
                                         },
@@ -641,9 +670,10 @@ export const useCreateRouter = () => {
                                     : { path: ":budgetId/usage", element: <Navigate to="/budgets" replace /> },
                             ],
                         },
+                        ...withheldRoutes,
                         {
                             path: "*",
-                            element: <Navigate to="/chat" replace />,
+                            element: <Navigate to={NEW_CHAT_PATH} replace />,
                         },
                     ],
                 },

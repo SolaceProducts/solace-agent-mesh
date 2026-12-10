@@ -76,6 +76,13 @@ var innerToolSpecs = []sdk.ChatTool{
 		}, "path"),
 	},
 	{
+		Name:        "delete",
+		Description: "Delete a file this task created with write, such as a probe or scratch file. A file that existed before the task started is refused.",
+		Parameters: obj(map[string]any{
+			"path": str("Path relative to the workspace."),
+		}, "path"),
+	},
+	{
 		Name:        "grep",
 		Description: "Search file contents with a Go regular expression. Returns `path:line: text`, at most 200 matches. Skips .git, node_modules, vendor and similar.",
 		Parameters: obj(map[string]any{
@@ -106,9 +113,9 @@ var innerToolSpecs = []sdk.ChatTool{
 	},
 }
 
-var editingTools = map[string]bool{"write": true, "edit": true}
+var editingTools = map[string]bool{"write": true, "edit": true, "delete": true}
 
-var planWithheld = map[string]bool{"write": true, "edit": true, "changes": true}
+var planWithheld = map[string]bool{"write": true, "edit": true, "delete": true, "changes": true}
 
 func toolSpecsFor(mode string) []sdk.ChatTool {
 	if mode != modePlan {
@@ -164,6 +171,13 @@ func (w *workspace) dispatch(ctx context.Context, call sdk.ChatToolCall) string 
 				out += w.syntaxWarning(ctx, a.Path)
 			}
 		}
+	case "delete":
+		var a struct {
+			Path string `json:"path"`
+		}
+		if err = decodeArgs(call.Arguments, &a); err == nil {
+			out, err = w.remove(a.Path)
+		}
 	case "grep":
 		var a struct {
 			Pattern string `json:"pattern"`
@@ -203,7 +217,7 @@ func (w *workspace) dispatch(ctx context.Context, call sdk.ChatToolCall) string 
 			out, err = w.runHost(ctx, t, call.Arguments)
 			break
 		}
-		available := "read, write, edit, grep, glob, changes, bash"
+		available := "read, write, edit, delete, grep, glob, changes, bash"
 		if len(w.fetchDomains) > 0 {
 			available += ", fetch"
 		}
@@ -383,6 +397,9 @@ func listDir(abs string) (string, error) {
 }
 
 func (w *workspace) write(path, content string) (string, error) {
+	if err := refuseControlCharacters(path); err != nil {
+		return "", err
+	}
 	abs, err := w.resolve(path)
 	if err != nil {
 		return "", err
@@ -390,12 +407,20 @@ func (w *workspace) write(path, content string) (string, error) {
 	if err := w.refuseHostOutput(abs, path); err != nil {
 		return "", err
 	}
+	if err := w.refuseStateWrite(abs, path); err != nil {
+		return "", err
+	}
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 		return "", err
 	}
-	_, statErr := os.Stat(abs)
+	_, statErr := os.Lstat(abs)
 	if err := os.WriteFile(abs, []byte(content), 0o644); err != nil {
 		return "", err
+	}
+	if errors.Is(statErr, fs.ErrNotExist) {
+		if err := w.recordCreated(abs); err != nil {
+			return "", fmt.Errorf("recording %s as created: %w", path, err)
+		}
 	}
 	verb := "updated"
 	if errors.Is(statErr, fs.ErrNotExist) {
@@ -418,6 +443,9 @@ func (w *workspace) edit(path string, ops []editOp) (string, error) {
 	if refuseErr := w.refuseHostOutput(abs, path); refuseErr != nil {
 		return "", refuseErr
 	}
+	if refuseErr := w.refuseStateWrite(abs, path); refuseErr != nil {
+		return "", refuseErr
+	}
 	info, err := os.Stat(abs)
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", path, err)
@@ -427,20 +455,25 @@ func (w *workspace) edit(path string, ops []editOp) (string, error) {
 		return "", err
 	}
 	updated, total := string(data), 0
+	loose := map[string]bool{}
 	for i, op := range ops {
 		if op.OldString == "" {
 			return "", editErr(path, i, len(ops), errors.New("old_string is empty; use write to create a file"))
 		}
 		var n int
-		if updated, n, err = replaceInContent(updated, op.OldString, op.NewString, op.ReplaceAll); err != nil {
+		var kind string
+		if updated, n, kind, err = replaceInContentKind(updated, op.OldString, op.NewString, op.ReplaceAll); err != nil {
 			return "", editErr(path, i, len(ops), err)
+		}
+		if kind != "" {
+			loose[kind] = true
 		}
 		total += n
 	}
 	if err := os.WriteFile(abs, []byte(updated), info.Mode().Perm()); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("edited %s (%d replacement(s))", w.rel(abs), total), nil
+	return fmt.Sprintf("edited %s (%d replacement(s))%s", w.rel(abs), total, looseMatchNote(loose)), nil
 }
 
 func editErr(path string, i, n int, err error) error {

@@ -8,6 +8,14 @@ version (`0.1 -> 0.2`), not the patch. A release renames the Unreleased section 
 
 ## Unreleased
 
+### Fixed
+
+- Nested OpenAI Agents SDK tools work with 0.26.2 while preserving their hooks and run configuration.
+- When Strands rejects unreadable token usage before delivering its response hook, SAM records a response step
+  without content or inferred counts and logs the usage warning. The task still fails with the Strands error.
+
+## [0.2.0] - 2026-12-01
+
 ### Changed
 
 - The `LinkAuthRefused` message also covers a link agent registered on the platform: the agent's name must be the link
@@ -29,6 +37,9 @@ version (`0.1 -> 0.2`), not the patch. A release renames the Unreleased section 
 
 ### Fixed
 
+- With openai-agents 0.26, a function tool on the SDK's default failure formatter that raised was shown, and told to
+  the model, only as "An error occurred while running the tool.". It again carries the tool's own error, as on earlier
+  releases.
 - With CrewAI 1.15.27 or 1.15.28, a task whose conversation outgrew the model's context window failed without saying
   so: those releases drop the provider's error once their summarizing gives up. It now fails as a context overflow of
   the crew's model provider, as it does on later releases.

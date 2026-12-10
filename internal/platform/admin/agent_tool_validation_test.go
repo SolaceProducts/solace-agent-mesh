@@ -158,6 +158,41 @@ func TestValidateConnectorToolNames_MCPDuplicate(t *testing.T) {
 	}
 }
 
+func TestValidateConnectorToolNames_TwoAWSContextConnectorsCollideUnlessTheirAllowListsDiffer(t *testing.T) {
+	t.Parallel()
+	db := testOpenDB(t)
+	repo := store.NewConnectorRepo(db)
+	create := func(name string, values map[string]any) string {
+		t.Helper()
+		desc := "AWS Context test connector"
+		subtype := mcpSubtypeAWSContext
+		values["agent_context_id"] = "ac-" + strings.ToLower(name)
+		values["auth_type"] = "workload_identity"
+		conn := &store.Connector{Name: name, Description: &desc, Type: "mcp", Subtype: &subtype, Values: mustMarshal(t, values), CreatedBy: "test", UpdatedBy: "test"}
+		if err := repo.Create(t.Context(), conn); err != nil {
+			t.Fatalf("create connector %s: %v", name, err)
+		}
+		return conn.ID
+	}
+	sales := create("Sales", map[string]any{})
+	support := create("Support", map[string]any{})
+	searchOnly := create("SearchOnly", map[string]any{"allow_list": "context___SearchAgentContext"})
+	retrieveOnly := create("RetrieveOnly", map[string]any{"allow_list": "context___AgenticRetrieve"})
+	alsoSearch := create("AlsoSearch", map[string]any{"allow_list": "context___SearchAgentContext, context___GetAgentContext"})
+
+	err := validateConnectorToolNames(t.Context(), []string{sales, support}, repo, "TestAgent", nil)
+	var ve *ValidationError
+	if !errors.As(err, &ve) || !strings.Contains(ve.Message, "context___SearchAgentContext") {
+		t.Fatalf("two AWS Context connectors with the default tools = %v, want a duplicate-name error naming context___SearchAgentContext", err)
+	}
+	if err := validateConnectorToolNames(t.Context(), []string{searchOnly, retrieveOnly}, repo, "TestAgent", nil); err != nil {
+		t.Errorf("AWS Context connectors with disjoint allow lists were refused: %v", err)
+	}
+	if err := validateConnectorToolNames(t.Context(), []string{searchOnly, alsoSearch}, repo, "TestAgent", nil); err == nil {
+		t.Error("AWS Context connectors whose allow lists share a tool were accepted")
+	}
+}
+
 func TestValidateConnectorToolNames_MCPWithSelectedTools(t *testing.T) {
 	t.Parallel()
 	db := testOpenDB(t)

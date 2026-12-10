@@ -85,7 +85,7 @@ load_release() {
 
 # Sets ASSET_NAME, ASSET_API_URL, ASSET_URL and ASSET_SHA256 for the
 # asset of the latest release whose name ends with $1.
-find_asset() {
+find_asset_ending() {
   load_release
   row="$(printf '%s' "$RELEASE_JSON" | tr ',{}' '\n\n\n' | awk -v suffix="$1" '
     function val(s) { sub(/^[^:]*:[ \t]*"?/, "", s); sub(/"?[ \t]*$/, "", s); return s }
@@ -99,10 +99,15 @@ find_asset() {
         printf "%s|%s|%s|%s\n", name, api, val($0), digest; exit
       }
     }')"
-  [ -n "$row" ] || die "the latest release of $REPO has no asset ending in $1"
+  [ -n "$row" ] || return 1
   IFS="|" read -r ASSET_NAME ASSET_API_URL ASSET_URL ASSET_SHA256 <<EOF
 $row
 EOF
+}
+
+find_desktop_asset() {
+  find_asset_ending "-desktop-free-source$1" || find_asset_ending "-desktop-free$1" \
+    || die "the latest release of $REPO has no asset ending in -desktop-free-source$1"
 }
 
 download_asset() {
@@ -182,9 +187,9 @@ normalize_webkit() {
 
 install_macos() {
   if [ "$(uname -m)" = arm64 ] || [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = 1 ]; then
-    find_asset -desktop-free-macos-apple-silicon.dmg
+    find_desktop_asset -macos-apple-silicon.dmg
   else
-    find_asset -desktop-free-macos-intel.dmg
+    find_desktop_asset -macos-intel.dmg
   fi
   dest_dir=/Applications
   [ -w "$dest_dir" ] || dest_dir="$HOME/Applications"
@@ -228,7 +233,7 @@ install_linux() {
   if [ -n "$WEBKIT" ]; then WEBKIT="$(normalize_webkit "$WEBKIT")"; else WEBKIT="$(detect_webkit "$FORMAT")"; fi
 
   case "$FORMAT" in tarball) ext=tar.gz ;; *) ext="$FORMAT" ;; esac
-  find_asset "-desktop-free-linux-$arch-webkit2gtk-${WEBKIT%?}.${WEBKIT#?}.$ext"
+  find_desktop_asset "-linux-$arch-webkit2gtk-${WEBKIT%?}.${WEBKIT#?}.$ext"
   install_dir="${XDG_DATA_HOME:-$HOME/.local/share}/solace-agent-mesh"
   bin_dir="$HOME/.local/bin"
 

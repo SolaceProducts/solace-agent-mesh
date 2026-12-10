@@ -20,6 +20,7 @@ var testActor = identityWith(
 	rbac.ScopeAgentBuilderRead, rbac.ScopeAgentBuilderCreate, rbac.ScopeAgentBuilderUpdate,
 	rbac.ScopeWorkflowBuilderRead, rbac.ScopeWorkflowBuilderCreate, rbac.ScopeWorkflowBuilderUpdate,
 	rbac.ScopeEntrypointRead, rbac.ScopeEntrypointCreate, rbac.ScopeEntrypointUpdate,
+	rbac.ScopeAgentInvokeAny, rbac.ScopeWorkflowInvokeAny,
 )
 
 func opFor(t *testing.T, resp *ApplyBuildResponse, kind, name string) BuildOperationResult {

@@ -8,8 +8,6 @@ import { useMemo } from "react";
 import type { NotificationCategoryPreference, NotificationItem } from "@/api/notifications";
 import { useNotificationCategoryPreferences } from "@/api/notifications";
 
-const ALWAYS_IN_INBOX_CATEGORIES: ReadonlySet<string> = new Set(["hil"]);
-
 export type NotificationCategories = ReadonlyMap<string, NotificationCategoryPreference>;
 
 export function useNotificationCategories(): NotificationCategories {
@@ -23,7 +21,7 @@ export function categoryOf(n: NotificationItem, categories: NotificationCategori
 
 export function turnOffableCategory(n: NotificationItem, categories: NotificationCategories): NotificationCategoryPreference | undefined {
     const category = categoryOf(n, categories);
-    if (!category?.enabled || ALWAYS_IN_INBOX_CATEGORIES.has(category.category)) {
+    if (!category?.enabled || category.alwaysInInbox !== false) {
         return undefined;
     }
     return category;

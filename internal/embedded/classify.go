@@ -24,6 +24,14 @@ type EmbeddedApps struct {
 	Python   []map[string]any
 }
 
+func (e EmbeddedApps) allEntries() []samapp.AppEntry {
+	var all []samapp.AppEntry
+	for _, entries := range [][]samapp.AppEntry{e.Platform, e.AWE, e.Gateway, e.STR} {
+		all = append(all, entries...)
+	}
+	return all
+}
+
 func (e EmbeddedApps) firstBrokerConfig() map[string]any {
 	for _, entries := range [][]samapp.AppEntry{e.Platform, e.AWE, e.Gateway, e.STR} {
 		if cfg := samapp.FirstBrokerConfig(entries); cfg != nil {

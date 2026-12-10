@@ -237,6 +237,11 @@ func TestRouteOpenAICompatibleHostToNativeProvider(t *testing.T) {
 			want: routed{Provider: "deepseek", APIKeyEnvVar: "OPENAI_API_KEY", BaseURL: "https://api.deepseek.com/v1"},
 		},
 		{
+			name: "a platform model never takes the server's OpenAI key",
+			cfg:  BifrostConfig{Provider: "openai", BaseURL: "https://api.deepseek.com", PlatformManaged: true},
+			want: routed{Provider: "deepseek", BaseURL: "https://api.deepseek.com"},
+		},
+		{
 			name: "other OpenAI-compatible host is untouched",
 			cfg:  BifrostConfig{Provider: "openai", BaseURL: "https://litellm.example.com"},
 			want: routed{Provider: "openai", BaseURL: "https://litellm.example.com"},

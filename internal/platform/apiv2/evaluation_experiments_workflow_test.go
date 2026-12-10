@@ -132,6 +132,7 @@ func TestExperiments_WorkflowTargetCheckedOnSave(t *testing.T) {
 
 	noGrant := f.workflowBody("no-grant", "order_flow")
 	noGrant["runAs"] = "orders-bot"
+	f.api.seedServiceAccount("system:orders-bot")
 	expectDetailSaying(t, f.api.call(http.MethodPost, experimentsPath, noGrant), "runAs", "cannot invoke workflow")
 
 	f.api.core.AgentRegistry().AddOrUpdate(a2a.AgentCard{Name: "yaml_flow", Capabilities: a2a.AgentCapabilities{

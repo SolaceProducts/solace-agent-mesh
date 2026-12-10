@@ -3,15 +3,19 @@
 // Use of this software is governed by the Business Source License (BUSL-1.1)
 // included in the LICENSE file.
 
+import { api } from "@/api/client";
+
+import { isWailsRuntime } from "@/utils/openExternalLink";
+
 import type { GatewayNetworkingDetails } from "@/types/models";
 
 import { DOC_LINKS } from "@/utils";
 
-export function resolveGatewayBaseUrl(url: string): string {
-    if (!url.startsWith("/")) {
-        return url;
+export function gatewayOrigin(): string {
+    if (isWailsRuntime()) {
+        return api.webuiOrigin();
     }
-    let origin = window.location.origin;
+    let origin = globalThis.location.origin;
     if (import.meta.env.DEV) {
         const backendPort = typeof __SAM_BACKEND_PORT__ === "string" ? __SAM_BACKEND_PORT__ : "";
         if (backendPort) {
@@ -24,7 +28,14 @@ export function resolveGatewayBaseUrl(url: string): string {
             } catch {}
         }
     }
-    return `${origin}${url}`;
+    return origin;
+}
+
+export function resolveGatewayBaseUrl(url: string): string {
+    if (!url.startsWith("/")) {
+        return url;
+    }
+    return `${gatewayOrigin()}${url}`;
 }
 
 export function formatTeamsWebhookUrl(baseUrl: string): string {

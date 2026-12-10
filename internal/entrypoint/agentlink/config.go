@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/auth"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/rbac"
 )
 
 const (
@@ -34,7 +36,7 @@ const maxRegistrationField = 256
 
 var agentNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 
-const maxAgentNameBytes = 128 - len(instanceSuffix)
+const maxAgentNameBytes = 128 - len(a2a.LinkAgentInstanceSuffix)
 
 type Config struct {
 	MaxFrameBytes          int64
@@ -47,15 +49,16 @@ type Config struct {
 }
 
 type AgentConfig struct {
-	Name             string
-	TokenSHA256      []byte
-	Peers            []string
-	Enabled          bool
-	Wake             *WakeConfig
-	Owner            string
-	Team             string
-	DisplayName      string
-	ShareUserProfile bool
+	Name              string
+	TokenSHA256       []byte
+	Peers             []string
+	Enabled           bool
+	Wake              *WakeConfig
+	Owner             string
+	Team              string
+	DisplayName       string
+	ShareUserProfile  bool
+	AllowedToolScopes []string
 }
 
 type WakeConfig struct {
@@ -67,6 +70,68 @@ type WakeConfig struct {
 	Headers      map[string]string
 	Timeout      time.Duration
 	OnStart      bool
+}
+
+const (
+	maxAllowedToolScopes     = 64
+	maxAllowedToolScopeBytes = 256
+)
+
+func (a *AgentConfig) restrictsToolScopes() bool { return len(a.AllowedToolScopes) > 0 }
+
+func (a *AgentConfig) allowsToolScope(scope string) bool {
+	return !a.restrictsToolScopes() || auth.HasScope(a.AllowedToolScopes, scope)
+}
+
+func (a *AgentConfig) toolScopesNotAllowed(scopes []string) []string {
+	var outside []string
+	for _, scope := range scopes {
+		if !a.allowsToolScope(scope) {
+			outside = append(outside, scope)
+		}
+	}
+	return outside
+}
+
+func parseAllowedToolScopes(m map[string]any) ([]string, error) {
+	raw, present := m["allowed_tool_scopes"]
+	if !present || raw == nil {
+		return nil, nil
+	}
+	items, ok := raw.([]any)
+	if !ok {
+		return nil, errors.New("allowed_tool_scopes: must be a list of scopes")
+	}
+	if len(items) > maxAllowedToolScopes {
+		return nil, fmt.Errorf("allowed_tool_scopes: at most %d scopes", maxAllowedToolScopes)
+	}
+	scopes := make([]string, 0, len(items))
+	for _, item := range items {
+		scope, isString := item.(string)
+		if !isString {
+			return nil, fmt.Errorf("allowed_tool_scopes: %v is not a scope", item)
+		}
+		if err := ValidateAllowedToolScope(scope); err != nil {
+			return nil, fmt.Errorf("allowed_tool_scopes: %w", err)
+		}
+		if !slices.Contains(scopes, scope) {
+			scopes = append(scopes, scope)
+		}
+	}
+	return scopes, nil
+}
+
+func ValidateAllowedToolScope(scope string) error {
+	if scope == "" || len(scope) > maxAllowedToolScopeBytes {
+		return fmt.Errorf("scope %q: must be 1 to %d characters", scope, maxAllowedToolScopeBytes)
+	}
+	if !rbac.Pattern.MatchString(scope) {
+		return fmt.Errorf("scope %q: must match %s", scope, rbac.Pattern.String())
+	}
+	if _, threeSegments := rbac.ValidateScopeShape([]string{scope}); !threeSegments {
+		return fmt.Errorf("scope %q: must be * or have three segments, <category>:<resource>:<verb>, where a segment may be *", scope)
+	}
+	return nil
 }
 
 func (a *AgentConfig) allowsPeer(name string) bool {
@@ -153,7 +218,7 @@ func ParseConfig(raw map[string]any) (*Config, error) {
 	return cfg, nil
 }
 
-var agentKeys = []string{"name", "token_sha256", "enabled", "owner", "team", "display_name", "peers", "share_user_profile", "wake"}
+var agentKeys = []string{"name", "token_sha256", "enabled", "owner", "team", "display_name", "peers", "share_user_profile", "wake", "allowed_tool_scopes"}
 
 var wakeKeys = []string{"url", "token_url", "client_id", "client_secret", "scope", "headers", "timeout_seconds", "on_start"}
 
@@ -215,6 +280,10 @@ func parseAgent(m map[string]any, platformManaged bool) (*AgentConfig, error) {
 		errs = append(errs, err)
 	}
 	agent.Peers = peers
+	agent.AllowedToolScopes, err = parseAllowedToolScopes(m)
+	if err != nil {
+		problem(err)
+	}
 	if raw, present := m["wake"]; present && raw != nil {
 		w, isMapping := raw.(map[string]any)
 		if !isMapping {

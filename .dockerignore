@@ -2,8 +2,8 @@ bin/
 dist/
 .git/
 .claude/
+.agents/
 docs/
-dev-docs/
 test/
 scripts/
 *.db

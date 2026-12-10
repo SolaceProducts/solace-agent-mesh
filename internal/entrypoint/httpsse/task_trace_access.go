@@ -63,11 +63,7 @@ func requireOwnedTaskOrTraceFull(w http.ResponseWriter, r *http.Request, h *task
 	}
 	decision, err := resolveTraceAccess(r, h.traceDeps(), task, callerUserID)
 	if err != nil {
-		if clientGone(err) {
-			return nil, nil
-		}
-		h.logger.Error("resolve trace access", "taskID", taskID, "error", err)
-		writeError(w, http.StatusInternalServerError, "internal error")
+		writeInternalError(w, h.logger, "internal error", "resolve trace access", err, "taskID", taskID)
 		return nil, nil
 	}
 	if decision.tier != traceFull {

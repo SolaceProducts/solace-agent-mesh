@@ -270,13 +270,6 @@ func TestVerifierEmptyToken(t *testing.T) {
 	}
 }
 
-type recordCountHandler struct{ count int }
-
-func (h *recordCountHandler) Enabled(context.Context, slog.Level) bool  { return true }
-func (h *recordCountHandler) Handle(context.Context, slog.Record) error { h.count++; return nil }
-func (h *recordCountHandler) WithAttrs([]slog.Attr) slog.Handler        { return h }
-func (h *recordCountHandler) WithGroup(string) slog.Handler             { return h }
-
 func TestVerifierKeyNotInJWKSClassified(t *testing.T) {
 	t.Parallel()
 	km, err := NewKeyManager("test-gw")
@@ -313,23 +306,31 @@ func TestVerifierKeyNotInJWKSClassified(t *testing.T) {
 
 func TestLogVerifyFailureRateLimit(t *testing.T) {
 	t.Parallel()
-	h := &recordCountHandler{}
-	v := &Verifier{logger: slog.New(h)}
+	capture := &verifyLogCapture{}
+	v := &Verifier{logger: slog.New(capture)}
 
 	keyErr := fmt.Errorf("key abc %w", errKeyNotInJWKS)
 	for range 250 {
 		v.logVerifyFailure(keyErr)
 	}
-	if h.count != 3 {
-		t.Fatalf("key-not-found logged %d times, want 3 (rate-limited)", h.count)
+	var occurrences []string
+	for _, r := range capture.snapshot() {
+		if r.level != slog.LevelWarn || r.msg != keyNotInJWKSLogMessage {
+			t.Errorf("logged %s %q, want WARN %q", r.level, r.msg, keyNotInJWKSLogMessage)
+		}
+		occurrences = append(occurrences, r.attrs["occurrences"])
+	}
+	if fmt.Sprint(occurrences) != "[1 100 200]" {
+		t.Fatalf("key-not-in-JWKS occurrences = %v, want [1 100 200]", occurrences)
 	}
 
-	h.count = 0
+	generic := &verifyLogCapture{}
+	v.logger = slog.New(generic)
 	for range 5 {
 		v.logVerifyFailure(errors.New("token is expired"))
 	}
-	if h.count != 5 {
-		t.Fatalf("generic failure logged %d times, want 5 (per-request)", h.count)
+	if got := len(generic.snapshot()); got != 5 {
+		t.Fatalf("generic failure logged %d times, want 5 (per-request)", got)
 	}
 }
 

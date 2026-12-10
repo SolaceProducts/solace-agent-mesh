@@ -29,6 +29,7 @@ function form(overrides: Partial<Omit<GoogleChatFormInput, "values">> & { values
             service_account_key: REDACTED,
             allowed_email_domains: [],
             use_user_identity_in_channels: false,
+            run_as: "",
             default_agent_name: "OrchestratorAgent",
             thread_history_limit: 0,
             artifact_drive_folder_id: "",
@@ -79,7 +80,7 @@ describe("googleChatFormSchema", () => {
 
     test("a slug or name another entrypoint already uses is refused before the request", async () => {
         const ctx = { ...createCtx, takenSlugs: new Set(["google-chat"]), takenNames: new Set(["Google Chat"]) };
-        expect(messagesAt(parse(ctx, form()), "slug")).toEqual(["Another entrypoint already uses this URL endpoint. Choose a different one."]);
+        expect(messagesAt(parse(ctx, form()), "slug")).toEqual(["Another entrypoint already uses this webhook path. Choose a different one."]);
         expect(messagesAt(parse(ctx, form()), "name")).toEqual(["Another entrypoint already uses this name. Choose a different one."]);
         expect(parse(ctx, form({ name: "HR Bot", slug: "hr-bot", values: { service_account_key: await validKey() } })).success).toBe(true);
     });
@@ -153,6 +154,12 @@ describe("toGoogleChatValues", () => {
     test("on edit an empty key marked dirty is not sent, so the stored key is kept", () => {
         const sent = toGoogleChatValues(output({ values: { service_account_key: "", default_agent_name: "Other" } }), { values: { service_account_key: true, default_agent_name: true } });
         expect(sent).toEqual({ default_agent_name: "Other" });
+    });
+
+    test("a Run As left behind by real user identity is sent empty, on create and on an edit that did not touch it", () => {
+        expect(toGoogleChatValues(output({ values: { service_account_key: "{}", use_user_identity_in_channels: true, run_as: "helpdesk" } }), null).run_as).toBe("");
+        expect(toGoogleChatValues(output({ values: { use_user_identity_in_channels: true, run_as: "helpdesk", default_agent_name: "Other" } }), { values: { default_agent_name: true } })).toEqual({ default_agent_name: "Other", run_as: "" });
+        expect(toGoogleChatValues(output({ values: { use_user_identity_in_channels: false, run_as: "helpdesk", default_agent_name: "Other" } }), { values: { default_agent_name: true } })).toEqual({ default_agent_name: "Other" });
     });
 
     test("on edit a replaced key is sent", () => {

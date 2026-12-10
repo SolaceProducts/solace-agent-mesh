@@ -8,11 +8,13 @@ package reconcile
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -83,7 +85,7 @@ func (c *Client) UpdateModel(ctx context.Context, op modelOp) (*wire.ModelRespon
 }
 
 func (c *Client) DeleteModel(ctx context.Context, id string) error {
-	return c.callResource(ctx, modelsResource, http.MethodDelete, "/"+url.PathEscape(id), nil, nil)
+	return c.deleteOnDeployClient(ctx, modelsResource, id)
 }
 
 type modelDependent struct {
@@ -161,6 +163,7 @@ func planModels(ctx context.Context, differ SecretDiffer, desired []resolve.Reso
 	compared := make(map[string]wire.ModelResponse, len(actual))
 	actualVals := make([]reflect.Value, 0, len(actual))
 	for _, a := range actual {
+		a = withoutHostReads(a)
 		if d, ok := live[a.Alias]; ok {
 			a = managedModelState(a, d)
 		}
@@ -223,6 +226,31 @@ func planModels(ctx context.Context, differ SecretDiffer, desired []resolve.Reso
 	}
 	plan.Updates = append(plan.Updates, promoted...)
 	return plan, nil
+}
+
+func describeFieldProblems(err error) string {
+	invalid, ok := errors.AsType[*platform.ValidationError](err)
+	if !ok || len(invalid.Details) == 0 {
+		return err.Error()
+	}
+	problems := make([]string, 0, len(invalid.Details))
+	for _, field := range slices.Sorted(maps.Keys(invalid.Details)) {
+		problems = append(problems, field+": "+strings.Join(invalid.Details[field], " "))
+	}
+	return strings.Join(problems, "; ")
+}
+
+func withoutHostReads(a wire.ModelResponse) wire.ModelResponse {
+	a.AuthConfig = platform.ModelSettingsWithoutHostReads(a.AuthConfig)
+	a.ModelParams = emptyAsNil(platform.ModelSettingsWithoutHostReads(a.ModelParams))
+	return a
+}
+
+func emptyAsNil(settings map[string]any) map[string]any {
+	if len(settings) == 0 {
+		return nil
+	}
+	return settings
 }
 
 func managedModelState(a wire.ModelResponse, d wire.CreateModelRequest) wire.ModelResponse {
@@ -392,6 +420,9 @@ func translateModelDesired(r resolve.ResolvedResource) (*modelDesired, error) {
 	}
 	if authType, _ := req.AuthConfig["type"].(string); authType == platform.AuthTypeOAuth2Delegated {
 		return nil, fmt.Errorf(errDelegatedModelDeclared, r.Name, r.SourceFile, platform.AuthTypeOAuth2Delegated)
+	}
+	if refused := platform.RefuseModelHostReadsInConfigFile(req.AuthConfig, req.ModelParams); refused != nil {
+		return nil, fmt.Errorf("translate model %q (%s): %s", r.Name, r.SourceFile, describeFieldProblems(refused))
 	}
 	req.ModelName = strings.TrimSpace(req.ModelName)
 	if req.Pricing != nil {

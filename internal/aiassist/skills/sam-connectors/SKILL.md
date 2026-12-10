@@ -1,6 +1,6 @@
 ---
 name: sam-connectors
-description: Use when giving a Solace Agent Mesh agent access to external data or services without writing code — query a SQL database (PostgreSQL, MySQL, MariaDB, SQL Server, Oracle), retrieve from a knowledge base (Amazon Bedrock RAG), search Elasticsearch/OpenSearch, look up MongoDB/DynamoDB documents or Neo4j/Neptune graphs, search the internet with cited results (Tavily, Exa), call a REST API from an OpenAPI spec, use a remote MCP server's tools, send Slack messages, or publish to the Solace event mesh — and when creating, editing, or attaching connectors. Not for inbound integrations where users or events reach agents (sam-entrypoints), custom Go/Python tool code or toolsets (sam-tools-and-skills), or authoring the agent itself (sam-author-agent).
+description: Use when giving a Solace Agent Mesh agent access to external data or services without writing code — query a SQL database (PostgreSQL, MySQL, MariaDB, SQL Server, Oracle), retrieve from a knowledge base (Amazon Bedrock RAG), search Elasticsearch/OpenSearch, look up MongoDB/DynamoDB documents or Neo4j/Neptune graphs, search the internet with cited results (Tavily, Exa), call a REST API from an OpenAPI spec, use a remote MCP server's tools, answer from the business knowledge AWS Context builds over AWS data, send Slack messages, or publish to the Solace event mesh — and when creating, editing, or attaching connectors. Not for inbound integrations where users or events reach agents (sam-entrypoints), custom Go/Python tool code or toolsets (sam-tools-and-skills), or authoring the agent itself (sam-author-agent).
 ---
 
 # sam-connectors
@@ -21,6 +21,7 @@ Route by what the agent should do (full field-level detail: [references/catalog.
 | Answer from a RAG knowledge base | `knowledge_base` (bedrock) |
 | Call a REST API you have an OpenAPI spec for | `api` (openapi) |
 | Use tools from a remote MCP server | `mcp` (remote) |
+| Answer from the business knowledge AWS Context builds over your AWS data | `mcp` (aws_context) — experimental |
 | Post/update messages in Slack | `slack` (bot) |
 | Send requests to backend services over the Solace mesh | `event_mesh` (solace) |
 | Look up documents | `document_db` (mongodb, dynamodb) — experimental |

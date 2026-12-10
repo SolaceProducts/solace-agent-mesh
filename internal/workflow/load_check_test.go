@@ -42,6 +42,7 @@ nodes:
 `
 
 func TestCheckLoadable(t *testing.T) {
+	t.Parallel()
 	t.Run("a valid decision workflow loads, nested under workflow: or flat", func(t *testing.T) {
 		body := appConfigFromYAML(t, loadableDecisionBody)
 		if err := CheckLoadable("Triage", body); err != nil {
@@ -175,6 +176,7 @@ nodes:
 `
 
 func TestCheckLoadable_UnknownToolNames(t *testing.T) {
+	t.Parallel()
 	t.Run("a pinned entry that does not register the name is refused and tagged", func(t *testing.T) {
 		err := CheckLoadable("Weather", appConfigFromYAML(t, strings.Replace(mcpToolNodeBody, "%s", "tool_name: get_forecast", 1)))
 		if !errors.Is(err, tools.ErrWorkflowFailsAtRun) || !strings.Contains(err.Error(), "get_forecast") {

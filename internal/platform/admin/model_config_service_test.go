@@ -1716,7 +1716,7 @@ func TestRedactModelAuthConfig_GCPVertexCredentials(t *testing.T) {
 
 	input := map[string]any{
 		"type":               "gcp_service_account",
-		"vertex_credentials": `{"client_email":"sa@example.com","private_key":"-----BEGIN PRIVATE KEY-----\n..."}`,
+		"vertex_credentials": `{"type":"service_account","client_email":"sa@example.com","private_key":"-----BEGIN PRIVATE KEY-----\n..."}`,
 		"vertex_project":     "my-project",
 		"vertex_location":    "us-central1",
 	}

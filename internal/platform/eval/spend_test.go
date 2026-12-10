@@ -19,6 +19,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/budget/budgettest"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/dbutil"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/llm"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/pricing"
@@ -197,6 +198,22 @@ func TestJudgeBooksItsSpendToTheEvalSystemUserWhateverTheRunPrincipalIs(t *testi
 				t.Errorf("judge row trace = %v, want the trace %v its trial's task was published under", row.TraceID, traces)
 			}
 		})
+	}
+}
+
+func TestATrialResultRecordsTheTraceItsSpendIsFiledUnder(t *testing.T) {
+	dedicated := "judge-cfg"
+	run := runJudgedExperiment(t, &dedicated, nil)
+
+	judgeRow := run.judgeRows(t, 1)[0]
+	published := run.agentTraceIDs()
+	saved, err := dbutil.QueryVal[*string](t.Context(), run.db, `SELECT trace_id FROM eval_run_results`)
+	if err != nil {
+		t.Fatalf("read the trial's trace: %v", err)
+	}
+	if len(published) != 1 || published[0] == "" || !holds(saved, published[0]) || !holds(judgeRow.TraceID, published[0]) {
+		t.Errorf("result trace = %v, judge spend trace = %v; want both to be the trace %v the trial was published under",
+			saved, judgeRow.TraceID, published)
 	}
 }
 

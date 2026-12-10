@@ -432,7 +432,11 @@ func TestValidateClassSTR(t *testing.T) {
 }
 
 func TestGroupPackageToolNames_LeavesDelegatedToolsOut(t *testing.T) {
-	got := groupPackageToolNames([]ManifestEntry{
+	processor := NewPackageProcessor(t.TempDir(), slog.New(slog.DiscardHandler))
+	processor.toolCache["pkg"] = []processedTool{{name: "local"}, {name: "remote"}, {name: "undiscovered"}}
+	processor.rememberToolOwners()
+	w := &Worker{packageProcessor: processor}
+	got := w.groupPackageToolNames([]ManifestEntry{
 		{ToolName: "pkg__local", Parameters: map[string]any{"type": "object"}},
 		{ToolName: "pkg__remote", Delegated: true, ExecutionClass: isolatedClass},
 		{ToolName: "pkg__undiscovered"},

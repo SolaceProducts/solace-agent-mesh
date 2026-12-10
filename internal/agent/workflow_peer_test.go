@@ -786,7 +786,7 @@ func TestBuildA2AMessageInlineBytes(t *testing.T) {
 	}
 
 	inputJSON := []byte(`{"value":42}`)
-	msg := wt.buildA2AMessage(inputJSON, "", "ctx-123", "parent-task-1", "")
+	msg := wt.buildA2AMessage(inputJSON, "", "ctx-123", "parent-task-1", "", "")
 
 	if msg.Role != a2a.RoleUser {
 		t.Errorf("role = %q", msg.Role)
@@ -816,7 +816,7 @@ func TestBuildA2AMessageArtifactURI(t *testing.T) {
 		},
 	}
 
-	msg := wt.buildA2AMessage(nil, "artifact://data.json", "ctx-456", "parent-task-2", "")
+	msg := wt.buildA2AMessage(nil, "artifact://data.json", "ctx-456", "parent-task-2", "", "")
 
 	if len(msg.Parts) != 2 {
 		t.Fatalf("expected 2 parts, got %d", len(msg.Parts))

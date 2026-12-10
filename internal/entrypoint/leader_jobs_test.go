@@ -7,13 +7,23 @@ package entrypoint
 
 import (
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/SolaceProducts/solace-agent-mesh/internal/auth"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/store"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/idgen"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/leader"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/runtime"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/volume"
 )
 
 func sweptGateway(t *testing.T, cleanupSeconds int) map[string]any {
@@ -100,6 +110,7 @@ func TestTheGatewayLeaderJobsRunOnTheirIntervals(t *testing.T) {
 		leader.JobGatewayTaskRecordCleanup: taskRecordSweepInterval,
 		leader.JobGatewayAsyncIndexes:      asyncIndexBuildEvery,
 		leader.JobGatewayMCPOAuthExpiry:    mcpOAuthExpiryEvery,
+		leader.JobGatewayChatOAuthExpiry:   chatOAuthExpiryEvery,
 	} {
 		if job := leaderJob(t, exe, name); job.Every != every {
 			t.Errorf("%s runs every %s, want %s", name, job.Every, every)
@@ -362,5 +373,183 @@ func TestTheMCPOAuthExpiryJobDeletesOnlyExpiredRecords(t *testing.T) {
 	}
 	if _, ok, _ := repo.GetRefresh(ctx, "gw-mcp", "live", now); !ok {
 		t.Error("the live refresh record was deleted")
+	}
+}
+
+func TestTheChatOAuthExpiryJobDeletesExpiredChatOAuthRecords(t *testing.T) {
+	exe := startedExecutor(t, map[string]map[string]any{"gw-chat": sweptGateway(t, 60)})
+	db := exe.GetGateway("gw-chat").Store()
+	repo := store.NewChatOAuthRepo(db)
+	now := time.Now().UnixMilli()
+	ctx := t.Context()
+	for i, exp := range []int64{now - 1000, now + 60_000} {
+		id := []string{"old", "live"}[i]
+		if err := repo.PutCode(ctx, "gw-chat", "code-"+id, "x", exp, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.PutRefresh(ctx, "gw-chat", "refresh-"+id, "family-"+id, "x", exp, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := leaderJob(t, exe, leader.JobGatewayChatOAuthExpiry).Run(ctx, leader.Term{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"chat_oauth_code", "chat_oauth_refresh"} {
+		var n int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 1 {
+			t.Errorf("%s has %d rows, want only the live one", table, n)
+		}
+	}
+}
+
+func TestVolumeSweepJobRemovesExpiredVolumesOfTheGatewayVolumeService(t *testing.T) {
+	t.Parallel()
+	brk := broker.NewDevBroker()
+	if err := brk.Connect(t.Context()); err != nil {
+		t.Fatalf("connect dev broker: %v", err)
+	}
+	root := t.TempDir()
+	volumes, err := volume.OpenFilesystemStore(t.Context(), volume.FilesystemConfig{Root: root, DatabaseURL: store.TestDBURL(t)})
+	if err != nil {
+		t.Fatalf("OpenFilesystemStore: %v", err)
+	}
+	t.Cleanup(func() { _ = volumes.Close() })
+	ttl := time.Nanosecond
+	expired, err := volumes.Create(t.Context(), volume.CreateOptions{Name: "temp", UserID: "u", CreatorType: volume.CallerAgent, TTL: &ttl})
+	if err != nil {
+		t.Fatalf("Create expired: %v", err)
+	}
+	kept, err := volumes.Create(t.Context(), volume.CreateOptions{Name: "kept", UserID: "u", CreatorType: volume.CallerHuman})
+	if err != nil {
+		t.Fatalf("Create kept: %v", err)
+	}
+	dataPath := filepath.Join(root, kept, "data", "report.txt")
+	if err := os.WriteFile(dataPath, []byte("report"), 0o600); err != nil {
+		t.Fatalf("write volume file: %v", err)
+	}
+	exe := NewGatewayExecutor(runtime.NewRuntime(brk, nil, runtime.WithVolumes(volumes)).Services(), fakeGatewayFactory)
+	if err := exe.LoadConfig("gw", map[string]any{"namespace": "test"}); err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if err := exe.Init(t.Context(), nil); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	if err := exe.Start(t.Context()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = exe.Stop(context.Background()) })
+
+	if err := leaderJob(t, exe, leader.JobGatewayVolumeSweep).Run(t.Context(), leader.Term{Number: 1}); err != nil {
+		t.Fatalf("volume sweep: %v", err)
+	}
+	if _, err := volumes.Get(t.Context(), expired); !errors.Is(err, volume.ErrNotFound) {
+		t.Errorf("Get expired volume after the sweep = %v, want ErrNotFound", err)
+	}
+	if v, err := volumes.Get(t.Context(), kept); err != nil || v.SizeBytes != 6 {
+		t.Errorf("Get kept volume after the sweep = %+v, %v, want a volume with size 6", v, err)
+	}
+}
+
+type recordingVolumeAudit struct {
+	auth.NoopAuditLogger
+	mu     sync.Mutex
+	events []auth.VolumeChangeEvent
+}
+
+func (r *recordingVolumeAudit) LogVolumeChange(_ context.Context, event auth.VolumeChangeEvent) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.events = append(r.events, event)
+}
+
+func (r *recordingVolumeAudit) recorded() []auth.VolumeChangeEvent {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]auth.VolumeChangeEvent(nil), r.events...)
+}
+
+func TestTheVolumeSweepJobAuditsEachVolumeItDeletes(t *testing.T) {
+	t.Parallel()
+	brk := broker.NewDevBroker()
+	if err := brk.Connect(t.Context()); err != nil {
+		t.Fatalf("connect dev broker: %v", err)
+	}
+	volumes := volume.NewMemoryStore()
+	lapsed := -time.Hour
+	expired, err := volumes.Create(t.Context(), volume.CreateOptions{Name: "coder-workspace", UserID: "alice", CreatorType: volume.CallerAgent, CreatorName: "coder", TTL: &lapsed})
+	if err != nil {
+		t.Fatalf("create the expired volume: %v", err)
+	}
+	if _, err := volumes.Create(t.Context(), volume.CreateOptions{Name: "kept", UserID: "alice", CreatorType: volume.CallerHuman, CreatorName: "alice"}); err != nil {
+		t.Fatalf("create the live volume: %v", err)
+	}
+	audit := &recordingVolumeAudit{}
+	exe := NewGatewayExecutor(runtime.NewRuntime(brk, nil, runtime.WithVolumes(volumes), runtime.WithAuditLogger(audit)).Services(), fakeGatewayFactory)
+	if err := exe.LoadConfig("gw", map[string]any{"namespace": "test"}); err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if err := exe.Init(t.Context(), nil); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	if err := exe.Start(t.Context()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = exe.Stop(context.Background()) })
+
+	if err := leaderJob(t, exe, leader.JobGatewayVolumeSweep).Run(t.Context(), leader.Term{Number: 1}); err != nil {
+		t.Fatalf("volume sweep: %v", err)
+	}
+	want := []auth.VolumeChangeEvent{{
+		Actor: auth.VolumeExpirySweepActor, VolumeID: expired, Action: auth.VolumeChangeExpire,
+		OwnerID: "alice", CreatorType: string(volume.CallerAgent), CreatorName: "coder",
+	}}
+	if diff := cmp.Diff(want, audit.recorded()); diff != "" {
+		t.Errorf("audit events after the volume sweep (-want +got):\n%s", diff)
+	}
+}
+
+var errVolumeStoreDown = errors.New("volume store unavailable")
+
+type unavailableVolumes struct {
+	*volume.MemoryStore
+}
+
+func (unavailableVolumes) CleanupExpired(context.Context) ([]*volume.Volume, error) {
+	return nil, errVolumeStoreDown
+}
+
+func (unavailableVolumes) RefreshAllSizes(context.Context) (int, error) {
+	return 0, errVolumeStoreDown
+}
+
+func TestTheVolumeSweepJobReportsBothStepsWhenTheVolumeStoreFails(t *testing.T) {
+	t.Parallel()
+	brk := broker.NewDevBroker()
+	if err := brk.Connect(t.Context()); err != nil {
+		t.Fatalf("connect dev broker: %v", err)
+	}
+	exe := NewGatewayExecutor(runtime.NewRuntime(brk, nil, runtime.WithVolumes(unavailableVolumes{volume.NewMemoryStore()})).Services(), fakeGatewayFactory)
+	if err := exe.LoadConfig("gw", map[string]any{"namespace": "test"}); err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if err := exe.Init(t.Context(), nil); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	if err := exe.Start(t.Context()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = exe.Stop(context.Background()) })
+
+	err := leaderJob(t, exe, leader.JobGatewayVolumeSweep).Run(t.Context(), leader.Term{Number: 1})
+	if !errors.Is(err, errVolumeStoreDown) {
+		t.Fatalf("volume sweep with the store down = %v, want the store error", err)
+	}
+	for _, step := range []string{"remove expired and deleted volumes", "refresh volume sizes"} {
+		if !strings.Contains(err.Error(), step) {
+			t.Errorf("volume sweep error %q does not report the failed step %q", err, step)
+		}
 	}
 }

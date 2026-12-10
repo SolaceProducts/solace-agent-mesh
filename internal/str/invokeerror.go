@@ -8,8 +8,10 @@ package str
 import (
 	"fmt"
 	"log/slog"
+	"sync/atomic"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a/remotetool"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/logging"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/taxonomy"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/tool"
 )
@@ -29,6 +31,17 @@ func newInvokeError(code remotetool.ErrorCode, format string, args ...any) *remo
 
 func (e *ManifestEntry) isOurs() bool {
 	return e != nil && (e.IsBuiltin || e.inProcess != nil || e.Origin == ToolOriginBuiltin)
+}
+
+var logCustomToolOutput atomic.Bool
+
+func SetLogCustomToolOutput(on bool) {
+	logCustomToolOutput.Store(on)
+	logging.ShowCustomerOutput(on)
+}
+
+func (e *ManifestEntry) logsInFull() bool {
+	return e.isOurs() || (e != nil && logCustomToolOutput.Load())
 }
 
 func (e *ManifestEntry) toolCategory() string {
@@ -70,7 +83,38 @@ func userDataFailureAttrs(err error) []any {
 
 func failureLogAttrs(ours bool, err error) []any {
 	if ours {
-		return []any{"error", err}
+		return []any{"error", err.Error()}
 	}
 	return userDataFailureAttrs(err)
+}
+
+func callFailureLevel(entry *ManifestEntry, code remotetool.ErrorCode, canceled bool) slog.Level {
+	switch {
+	case canceled:
+		return slog.LevelInfo
+	case !entry.logsInFull():
+		return slog.LevelDebug
+	case code.CallerFault():
+		return slog.LevelInfo
+	default:
+		return slog.LevelWarn
+	}
+}
+
+func auditErrorCode(invokeErr *remotetool.InvokeError, canceled bool) string {
+	switch {
+	case invokeErr == nil:
+		return ""
+	case canceled:
+		return taxonomy.DispatchClassCanceled
+	default:
+		return string(invokeErr.Code)
+	}
+}
+
+func unservableReasonAttrs(ours bool, key, reason string) []any {
+	if ours {
+		return []any{key, reason}
+	}
+	return []any{key + "Len", len(reason)}
 }

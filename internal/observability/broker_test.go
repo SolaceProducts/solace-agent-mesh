@@ -17,6 +17,7 @@ import (
 type stubBroker struct {
 	publishFn           func(ctx context.Context, topic string, msg *broker.Message) error
 	publishGuaranteedFn func(ctx context.Context, topic string, msg *broker.Message) error
+	requestFn           func(ctx context.Context, topic string, msg *broker.Message, timeout time.Duration) (*broker.Message, error)
 }
 
 func (s *stubBroker) Publish(ctx context.Context, topic string, msg *broker.Message) error {
@@ -51,7 +52,10 @@ func (s *stubBroker) Unsubscribe(broker.Queue, string) error          { return n
 func (s *stubBroker) Receive(context.Context, broker.Queue) (*broker.Message, error) {
 	return nil, nil
 }
-func (s *stubBroker) Request(context.Context, string, *broker.Message, time.Duration) (*broker.Message, error) {
+func (s *stubBroker) Request(ctx context.Context, topic string, msg *broker.Message, timeout time.Duration) (*broker.Message, error) {
+	if s.requestFn != nil {
+		return s.requestFn(ctx, topic, msg, timeout)
+	}
 	return nil, nil
 }
 

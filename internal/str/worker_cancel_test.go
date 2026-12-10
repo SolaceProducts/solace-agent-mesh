@@ -12,6 +12,7 @@ import (
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a/remotetool"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/taxonomy"
 )
 
 func TestRegisterAndCancelInvocation(t *testing.T) {
@@ -82,5 +83,27 @@ func TestCancelDispatch_RoundTrip(t *testing.T) {
 	case <-invokeCtx.Done():
 	case <-time.After(2 * time.Second):
 		t.Fatal("invocation context was not cancelled within 2s of cancel message")
+	}
+}
+
+func TestAuditErrorCode_CanceledCallIsNotAProcessFailure(t *testing.T) {
+	signaled := &remotetool.InvokeError{Code: remotetool.ErrToolSignaled}
+	cases := []struct {
+		name     string
+		err      *remotetool.InvokeError
+		canceled bool
+		want     string
+	}{
+		{"success", nil, false, ""},
+		{"success after cancel", nil, true, ""},
+		{"killed by the cancel", signaled, true, taxonomy.DispatchClassCanceled},
+		{"killed on its own", signaled, false, string(remotetool.ErrToolSignaled)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := auditErrorCode(tc.err, tc.canceled); got != tc.want {
+				t.Errorf("auditErrorCode = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

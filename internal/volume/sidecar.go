@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 )
 
 const sidecarFilename = "volume.json"
@@ -34,8 +35,30 @@ func writeLinkedSidecar(volumeDir, id, externalPath, externalPathContainer strin
 		return fmt.Errorf("marshal volume sidecar: %w", err)
 	}
 	path := filepath.Join(volumeDir, sidecarFilename)
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	if err := writeFileAtomically(path, data); err != nil {
 		return fmt.Errorf("write volume sidecar %s: %w", path, err)
+	}
+	return nil
+}
+
+func writeFileAtomically(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return err
 	}
 	return nil
 }
@@ -54,4 +77,27 @@ func readSidecar(volumeDir string) (*sidecar, error) {
 		return nil, fmt.Errorf("parse volume sidecar %s: %w", path, err)
 	}
 	return &sc, nil
+}
+
+func LinkedVolumeHostPaths(root string) ([]string, error) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("list volume root %s: %w", root, err)
+	}
+	var paths []string
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		sc, readErr := readSidecar(filepath.Join(root, entry.Name()))
+		if readErr != nil || sc == nil || !sc.Linked || sc.ExternalPath == "" {
+			continue
+		}
+		paths = append(paths, sc.ExternalPath)
+	}
+	slices.Sort(paths)
+	return slices.Compact(paths), nil
 }

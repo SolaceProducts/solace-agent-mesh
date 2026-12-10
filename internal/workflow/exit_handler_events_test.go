@@ -60,6 +60,7 @@ func exitChainExecutor(t *testing.T, handler *NodeConfig, execID string, tools .
 }
 
 func TestExitHandler_SynchronousFailure_PublishesTerminalResult(t *testing.T) {
+	t.Parallel()
 	e, brk := exitChainExecutor(t,
 		&NodeConfig{ID: "cleanup", Type: "workflow", WorkflowName: "NotDeployedWorkflow"},
 		"exec-exit-sync-event")
@@ -82,6 +83,7 @@ func TestExitHandler_SynchronousFailure_PublishesTerminalResult(t *testing.T) {
 }
 
 func TestExitHandler_AsyncFailure_PublishesTerminalResult(t *testing.T) {
+	t.Parallel()
 	e, brk := exitChainExecutor(t,
 		&NodeConfig{ID: "cleanup", Type: "agent", AgentName: "cleanupAgent"},
 		"exec-exit-async-fail")
@@ -102,6 +104,7 @@ func TestExitHandler_AsyncFailure_PublishesTerminalResult(t *testing.T) {
 }
 
 func TestExitHandler_Success_PublishesTerminalResult(t *testing.T) {
+	t.Parallel()
 	e, brk := exitChainExecutor(t,
 		&NodeConfig{ID: "cleanup", Type: "agent", AgentName: "cleanupAgent"},
 		"exec-exit-async-ok")
@@ -121,6 +124,7 @@ func TestExitHandler_Success_PublishesTerminalResult(t *testing.T) {
 }
 
 func TestExitHandler_ToolNodeInvokesTheTool(t *testing.T) {
+	t.Parallel()
 	e, brk := exitChainExecutor(t,
 		&NodeConfig{ID: "cleanup", Type: "tool", ToolName: "get_current_time"},
 		"exec-exit-tool",
@@ -141,6 +145,7 @@ func TestExitHandler_ToolNodeInvokesTheTool(t *testing.T) {
 }
 
 func TestExitHandler_UnsupportedNodeTypeFailsLoudly(t *testing.T) {
+	t.Parallel()
 	branch := &NodeConfig{ID: "branch", Type: "agent", AgentName: "branchAgent", DependsOn: []string{"cleanup"}}
 
 	for _, handler := range []*NodeConfig{

@@ -52,14 +52,14 @@ export const NavItemButton = React.forwardRef<HTMLElement, NavItemButtonProps & 
 
     if (item.route && !item.hasSubmenu) {
         return (
-            <Link ref={ref as React.Ref<HTMLAnchorElement>} to={item.route} {...rest} onClick={handleClick} className={classes}>
+            <Link ref={ref as React.Ref<HTMLAnchorElement>} to={item.route} aria-current={isActive ? "page" : undefined} data-highlighted={isHighlighted || undefined} {...rest} onClick={handleClick} className={classes}>
                 {children}
             </Link>
         );
     }
 
     return (
-        <button ref={ref as React.Ref<HTMLButtonElement>} type="button" {...rest} onClick={handleClick} className={classes}>
+        <button ref={ref as React.Ref<HTMLButtonElement>} type="button" data-highlighted={isHighlighted || undefined} {...rest} onClick={handleClick} className={classes}>
             {children}
         </button>
     );

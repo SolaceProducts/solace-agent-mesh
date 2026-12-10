@@ -55,6 +55,10 @@ describe("SCOPES vocabulary (exact strings)", () => {
                 read: "analytics:*:read",
                 read_content: "analytics:*:read_content",
             },
+            memory: {
+                read: "memory:*:read",
+                update: "memory:*:update",
+            },
             activity: {
                 readAny: "activity:*:read",
             },

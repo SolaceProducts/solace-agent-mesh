@@ -8,10 +8,11 @@ import { useQueryClient } from "@tanstack/react-query";
 
 import { api, cancelProactiveRefresh, scheduleProactiveRefresh, SESSION_IDLE_TIMEOUT_EVENT, setTokens } from "@/api/client";
 
-import { useConfigContext, useCsrfContext } from "@/providers/contexts";
+import { useConfigContext } from "@/providers/contexts";
 import { AuthContext } from "@/providers/contexts/AuthContext";
 
 import { EmptyState } from "@/common/status/EmptyState";
+import { WelcomeSignInCard } from "@/common/status/WelcomeSignInCard";
 
 import { AUTH_COMPLETE_MESSAGE, FRAMED_LOGIN_BLOCKED_EVENT, type FramedLoginBlockedDetail, type FramedLoginBlockedReason, navigateToLogin } from "@/utils/loginRedirect";
 import { knownToBeInTeams, signInThroughTeams, startTeamsHandshakeIfPossible, type TeamsSessionTokens } from "@/utils/teamsAuth";
@@ -72,7 +73,6 @@ const withPromptSelectAccount = (loginUrl: string): string => {
 
 export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     const { configUseAuthorization, configAuthLoginUrl } = useConfigContext();
-    const { fetchCsrfToken, clearCsrfToken } = useCsrfContext();
     const queryClient = useQueryClient();
     const [isAuthenticated, setIsAuthenticated] = useState(false);
     const [isLoading, setIsLoading] = useState(true);
@@ -162,9 +162,6 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
 
                     scheduleProactiveRefresh();
                 }
-
-                console.log("Fetching CSRF token for authenticated requests...");
-                await fetchCsrfToken();
             } catch (authError) {
                 console.error("Error checking authentication:", authError);
                 if (isMounted) {
@@ -192,7 +189,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
             globalThis.removeEventListener("storage", handleStorageChange);
             cancelProactiveRefresh();
         };
-    }, [configUseAuthorization, configAuthLoginUrl, fetchCsrfToken]);
+    }, [configUseAuthorization, configAuthLoginUrl]);
 
     const login = async () => {
         if (teamsSignInInFlight.current) return;
@@ -259,7 +256,6 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
 
             setIsAuthenticated(false);
             setUserInfo(null);
-            clearCsrfToken();
 
             sessionStorage.removeItem("logout_in_progress");
 
@@ -281,22 +277,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         const subtitle = signInBlockedSubtitle(sessionStoreBlocked, framedLoginBlocked, teamsSignInIncomplete, idleTimedOut);
         const idleSignInLabel = subtitle ? "Sign in" : "Login";
         const signInLabel = signingInThroughTeams ? "Signing in…" : idleSignInLabel;
-        return (
-            <EmptyState
-                variant="noImage"
-                title="Welcome to Solace Agent Mesh"
-                subtitle={subtitle}
-                className="h-screen w-screen"
-                buttons={[
-                    {
-                        text: signInLabel,
-                        onClick: () => login(),
-                        variant: "default",
-                        disabled: signingInThroughTeams,
-                    },
-                ]}
-            />
-        );
+        return <WelcomeSignInCard title="Welcome to Solace Agent Mesh" subtitle={subtitle} buttonText={signInLabel} onButtonClick={() => login()} buttonDisabled={signingInThroughTeams} />;
     }
 
     return (

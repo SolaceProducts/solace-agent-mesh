@@ -82,6 +82,7 @@ func (w *WorkflowInstance) runExecContext(execCtx *WorkflowExecutionContext) (st
 		IsStructured:       execCtx.IsStructuredInvocation,
 		SpendOrigin:        agent.PersistedSpendOrigin(execCtx.SpendOrigin),
 		ModelOverrideAlias: execCtx.ModelOverrideAlias,
+		TraceSegment:       execCtx.TraceSegment,
 	}
 	token := pec.UserProps.AuthToken
 	if execCtx.Identity != nil {
@@ -287,6 +288,7 @@ func (e *DAGExecutor) loseRunLocked(op string) {
 		return
 	}
 	e.lost = true
+	e.endTraceSegment(endingHandedOff)
 	h := e.execCtx.holderOf()
 	e.logger.Warn("workflow: another copy now holds this run; stopping this copy",
 		"executionID", e.state.ExecutionID, "op", op, "heldBy", h.Key, "epoch", h.Epoch)
@@ -339,6 +341,7 @@ func (w *WorkflowInstance) evictParked(e *DAGExecutor) {
 	}
 	w.executionsMu.Unlock()
 	e.execCtx.Cancel()
+	e.handOffTraceSegment()
 }
 
 func (w *WorkflowInstance) residentByID(executionID string) *WorkflowExecution {
@@ -382,7 +385,7 @@ func (w *WorkflowInstance) handleWorkflowHILResponse(ctx context.Context, msg *b
 		msg.Ack()
 		return
 	}
-	runs := w.runStore()
+	runs := w.takeoverStore()
 	if runs == nil {
 		w.logger.Warn("workflow HIL: answer arrived after the instance released its store; leaving it for redelivery",
 			"requestID", resp.RequestID)
@@ -393,8 +396,10 @@ func (w *WorkflowInstance) handleWorkflowHILResponse(ctx context.Context, msg *b
 	res, err := runs.AcceptAnswer(acceptCtx, w.cfg.Name, resp.RequestID, claim, string(msg.Payload))
 	cancel()
 	if err != nil {
-		w.logger.Error("workflow HIL: could not record the answer; returning it to the queue",
-			"requestID", resp.RequestID, "error", err)
+		answerLogger := w.logger.With("requestID", resp.RequestID)
+		if !w.keptThroughStoreOutage(ctx, msg, runs, answerLogger, err) {
+			answerLogger.Error("workflow HIL: could not record the answer; returning it to the queue", "error", err)
+		}
 		msg.Nack()
 		return
 	}
@@ -416,17 +421,27 @@ func (w *WorkflowInstance) handleWorkflowHILResponse(ctx context.Context, msg *b
 		}
 		w.forwardAnswer(ctx, msg.Payload, resp.RequestID)
 	case wfstore.AnswerTookOver:
-		w.continueRun(ctx, res.Run, msg, resp.RequestID, func(exec *WorkflowExecution) {
+		w.continueRun(ctx, res.Run, msg, resp.RequestID, &resp, func(exec *WorkflowExecution) {
 			w.applyAnswer(ctx, exec, res.Pause, resp)
 		})
 	case wfstore.AnswerHoldsRun:
-		w.retakeHeldRun(ctx, res.Run.ExecutionID, resp.RequestID, msg, func(exec *WorkflowExecution) {
+		w.retakeHeldRun(ctx, res.Run.ExecutionID, resp.RequestID, msg, &resp, func(exec *WorkflowExecution) {
 			w.applyAnswer(ctx, exec, res.Pause, resp)
 		})
 	}
 }
 
-func (w *WorkflowInstance) continueRun(ctx context.Context, run *wfstore.WorkflowRun, msg *broker.Message, heldBy string, apply func(*WorkflowExecution)) {
+func (w *WorkflowInstance) continueRun(ctx context.Context, run *wfstore.WorkflowRun, msg *broker.Message, heldBy string, answer *a2a.UserInputResponseData, apply func(*WorkflowExecution)) {
+	w.storeOpenForClaims.RLock()
+	claimEnding := true
+	defer func() {
+		if claimEnding {
+			w.storeOpenForClaims.RUnlock()
+		}
+	}()
+	if w.definitionChangedUnder(run) && !strings.HasPrefix(heldBy, cancelHolderPrefix) {
+		apply = w.failRunOfChangedDefinition(ctx, run, heldBy, answer, apply)
+	}
 	w.executionsMu.Lock()
 	stale := w.executionsByID[run.ExecutionID]
 	w.executionsMu.Unlock()
@@ -456,6 +471,10 @@ func (w *WorkflowInstance) continueRun(ctx context.Context, run *wfstore.Workflo
 		exec = w.registerExecutionLocked(run.ExecutionID, exec)
 	}
 	w.executionsMu.Unlock()
+	if stopping && w.undeploying.Load() && !w.processStopping.Load() {
+		w.endClaimedRunForUndeploy(ctx, exec, run, heldBy, answer)
+		return
+	}
 	if stopping {
 		w.logger.Info("workflow: this instance is stopping; leaving the run's message for another AWE",
 			"executionID", run.ExecutionID, "heldBy", heldBy)
@@ -464,10 +483,73 @@ func (w *WorkflowInstance) continueRun(ctx context.Context, run *wfstore.Workflo
 	}
 	w.logger.Info("workflow: continuing a run from workflow_checkpoint",
 		"executionID", run.ExecutionID, "taskID", run.TaskID, "heldBy", heldBy)
+	claimEnding = false
+	w.storeOpenForClaims.RUnlock()
 	apply(exec)
 }
 
 const recordOpenPausesAttempts = 3
+
+func (w *WorkflowInstance) definitionChangedUnder(run *wfstore.WorkflowRun) bool {
+	return run.DefinitionHash != "" && run.DefinitionHash != w.definitionHash
+}
+
+func (w *WorkflowInstance) failRunOfChangedDefinition(ctx context.Context, run *wfstore.WorkflowRun, heldBy string, answer *a2a.UserInputResponseData, apply func(*WorkflowExecution)) func(*WorkflowExecution) {
+	return func(exec *WorkflowExecution) {
+		if runOutcomeDecided(exec) {
+			apply(exec)
+			return
+		}
+		w.logger.Warn("workflow: the workflow definition changed since this run was stored; failing the run instead of continuing it under the new definition",
+			"executionID", run.ExecutionID, "taskID", run.TaskID, "heldBy", heldBy, "traceID", exec.Context.UserProps.TraceID,
+			"storedDefinitionHash", run.DefinitionHash, "definitionHash", w.definitionHash)
+		w.refuseDiscardedAnswer(ctx, exec, run, heldBy, answer)
+		_ = exec.Executor.Advance(w.ctx, &EventDefinitionChanged{})
+		w.cleanupIfFinalized(exec)
+	}
+}
+
+func (w *WorkflowInstance) refuseDiscardedAnswer(ctx context.Context, exec *WorkflowExecution, run *wfstore.WorkflowRun, heldBy string, answer *a2a.UserInputResponseData) {
+	traceID := exec.Context.UserProps.TraceID
+	open, err := run.OpenPauseIDs()
+	if err != nil {
+		w.logger.Warn("workflow: could not read the open pauses of a run that ends without its answer; the discarded answer is not audited and its tool call stays unsettled",
+			"requestID", heldBy, "executionID", run.ExecutionID, "error", err, "traceID", traceID)
+		return
+	}
+	if !slices.Contains(open, heldBy) {
+		return
+	}
+	store := w.pausedStore()
+	if store == nil {
+		w.logger.Warn("workflow: the paused-row store is unavailable for a run that ends without its answer; the discarded answer is not audited and its tool call stays unsettled",
+			"requestID", heldBy, "executionID", run.ExecutionID, "traceID", traceID)
+		return
+	}
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), runWriteTimeout)
+	pause, err := store.Get(readCtx, heldBy)
+	cancel()
+	if err != nil {
+		w.logger.Warn("workflow: could not read the pause whose answer is discarded with the run; its approval is not audited and its tool call stays unsettled",
+			"requestID", heldBy, "executionID", run.ExecutionID, "error", err, "traceID", traceID)
+		return
+	}
+	if pause == nil {
+		w.logger.Warn("workflow: the pause whose answer is discarded with the run is gone; its approval is not audited and its tool call stays unsettled",
+			"requestID", heldBy, "executionID", run.ExecutionID, "traceID", traceID)
+		return
+	}
+	routing, err := routingOf(*pause)
+	if err != nil {
+		w.logger.Warn("workflow: could not decode the routing of the pause whose answer is discarded with the run; its approval is not audited and its tool call stays unsettled",
+			"requestID", heldBy, "executionID", run.ExecutionID, "error", err, "traceID", traceID)
+		return
+	}
+	if routing.ToolNodeID == "" || routing.ToolName == "" {
+		return
+	}
+	exec.Executor.refusePausedCall(context.WithoutCancel(ctx), routing, refusalOfDiscardedAnswer(routing, pause.Status, answer))
+}
 
 func (w *WorkflowInstance) recordOpenPauses(ctx context.Context, exec *WorkflowExecution, run *wfstore.WorkflowRun, heldBy string) error {
 	backoff := 50 * time.Millisecond
@@ -517,6 +599,7 @@ func (w *WorkflowInstance) recordOpenPausesOnce(ctx context.Context, exec *Workf
 	}
 	step := parkedStepOf(routing.NodeID, routing.SubTaskID, routing.MapNodeID, routing.LoopNodeID)
 	step.beforeRebuild = true
+	step.expiresAt = expiresAtOf(pause.ExpiresAt)
 	e := exec.Executor
 	e.mu.Lock()
 	e.recordParkedPause(heldBy, step)
@@ -524,7 +607,7 @@ func (w *WorkflowInstance) recordOpenPausesOnce(ctx context.Context, exec *Workf
 	return nil
 }
 
-func (w *WorkflowInstance) retakeHeldRun(ctx context.Context, executionID, heldBy string, msg *broker.Message, apply func(*WorkflowExecution)) {
+func (w *WorkflowInstance) retakeHeldRun(ctx context.Context, executionID, heldBy string, msg *broker.Message, answer *a2a.UserInputResponseData, apply func(*WorkflowExecution)) {
 	if exec := w.residentByID(executionID); exec != nil && exec.Context.holderKey() == heldBy && msg.Redelivered {
 		exec.Context.adoptRedelivery(msg)
 		return
@@ -535,7 +618,7 @@ func (w *WorkflowInstance) retakeHeldRun(ctx context.Context, executionID, heldB
 		msg.Ack()
 		return
 	}
-	runs := w.runStore()
+	runs := w.takeoverStore()
 	if runs == nil {
 		w.logger.Warn("workflow: a run to retake arrived after the instance released its store; leaving its message for redelivery",
 			"executionID", executionID)
@@ -549,14 +632,16 @@ func (w *WorkflowInstance) retakeHeldRun(ctx context.Context, executionID, heldB
 		return
 	}
 	if err != nil {
-		w.logger.Error("workflow: could not retake a run whose AWE died; returning its message to the queue",
-			"executionID", executionID, "error", err)
+		retakeLogger := w.logger.With("executionID", executionID, "heldBy", heldBy)
+		if !w.keptThroughStoreOutage(ctx, msg, runs, retakeLogger, err) {
+			retakeLogger.Error("workflow: could not retake a run whose AWE died; returning its message to the queue", "error", err)
+		}
 		msg.Nack()
 		return
 	}
 	w.logger.Warn("workflow: the AWE running this run died; continuing it from its last stored state",
 		"executionID", executionID, "heldBy", heldBy, "closedPauses", closed)
-	w.continueRun(ctx, run, msg, heldBy, w.afterRestore(run, heldBy, apply))
+	w.continueRun(ctx, run, msg, heldBy, answer, w.unlessCancelledWhileItsAWEWasDead(ctx, run, heldBy, answer, w.afterRestore(run, heldBy, apply)))
 }
 
 func (w *WorkflowInstance) afterRestore(run *wfstore.WorkflowRun, heldBy string, apply func(*WorkflowExecution)) func(*WorkflowExecution) {
@@ -569,18 +654,14 @@ func (w *WorkflowInstance) afterRestore(run *wfstore.WorkflowRun, heldBy string,
 				apply(exec)
 				return
 			}
-			if err := exec.Executor.Advance(w.ctx, &EventRestore{}); err != nil {
-				exec.Executor.logger.Error("restore Advance failed", "executionID", run.ExecutionID, "error", err)
-			}
+			w.restoreRun(w.ctx, exec, run.ExecutionID)
 			w.cleanupIfFinalized(exec)
 		}
 	}
 	open, err := run.OpenPauseIDs()
 	applied := err == nil && !slices.Contains(open, heldBy)
 	return func(exec *WorkflowExecution) {
-		if err := exec.Executor.Advance(w.ctx, &EventRestore{}); err != nil {
-			exec.Executor.logger.Error("restore Advance failed", "executionID", run.ExecutionID, "error", err)
-		}
+		w.restoreRun(w.ctx, exec, run.ExecutionID)
 		if applied {
 			w.cleanupIfFinalized(exec)
 			return
@@ -593,7 +674,7 @@ func runOutcomeDecided(exec *WorkflowExecution) bool {
 	e := exec.Executor
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.state.Cancelled || e.state.InExitHandler || e.state.PendingOutcome != ""
+	return e.state.outcomeDecided()
 }
 
 func isEventHolder(heldBy string) bool {
@@ -766,7 +847,7 @@ func (w *WorkflowInstance) handleDeadline(ctx context.Context, msg *broker.Messa
 }
 
 func (w *WorkflowInstance) takeOverForEvent(ctx context.Context, msg *broker.Message, executionID, heldBy string, apply func(*WorkflowExecution)) {
-	runs := w.runStore()
+	runs := w.takeoverStore()
 	if runs == nil {
 		return
 	}
@@ -775,13 +856,15 @@ func (w *WorkflowInstance) takeOverForEvent(ctx context.Context, msg *broker.Mes
 	cancel()
 	switch {
 	case err != nil:
-		w.logger.Error("workflow: could not take over a parked run; returning the message to the queue",
-			"executionID", executionID, "heldBy", heldBy, "error", err)
+		takeLogger := w.logger.With("executionID", executionID, "heldBy", heldBy)
+		if !w.keptThroughStoreOutage(ctx, msg, runs, takeLogger, err) {
+			takeLogger.Error("workflow: could not take over a parked run; returning the message to the queue", "error", err)
+		}
 		msg.Nack()
 	case took:
-		w.continueRun(ctx, run, msg, heldBy, apply)
+		w.continueRun(ctx, run, msg, heldBy, nil, apply)
 	case run != nil && run.Status == wfstore.RunHeld && run.HeldBy == heldBy:
-		w.retakeHeldRun(ctx, executionID, heldBy, msg, apply)
+		w.retakeHeldRun(ctx, executionID, heldBy, msg, nil, apply)
 	default:
 		msg.Ack()
 	}
@@ -860,4 +943,151 @@ func (w *WorkflowInstance) sweepParkedDeadlines(ctx context.Context) {
 type eventSettle struct{}
 
 func (*eventSettle) isWorkflowEvent() {
+}
+
+const (
+	undeployHolderPrefix   = "undeploy:"
+	undeployEndRunsBudget  = 30 * time.Second
+	undeployParkedBatch    = 100
+	undeployListAttempts   = 3
+	undeployListRetryDelay = 200 * time.Millisecond
+)
+
+func (w *WorkflowInstance) parkedBatchForUndeploy() int {
+	if w.undeployBatch > 0 {
+		return w.undeployBatch
+	}
+	return undeployParkedBatch
+}
+
+func (w *WorkflowInstance) endParkedRunsForUndeploy(ctx context.Context) {
+	runs := w.runStore()
+	if runs == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), undeployEndRunsBudget)
+	defer cancel()
+	w.endParkedRunsBefore(ctx, runs, idgen.New())
+}
+
+func (w *WorkflowInstance) endParkedRunsBefore(ctx context.Context, runs *wfstore.RunRepo, before string) {
+	batch := w.parkedBatchForUndeploy()
+	ended, after := 0, ""
+	for {
+		ids, err := w.listParkedForUndeploy(ctx, runs, after, before, batch)
+		if err != nil {
+			w.logger.Error("workflow: could not list the parked runs of the undeployed workflow; the rest stay parked and their callers get no answer until the workflow is deployed again",
+				"runs", ended, "attempts", undeployListAttempts, "error", err)
+			return
+		}
+		for _, executionID := range ids {
+			if ctx.Err() != nil {
+				w.logger.Error("workflow: ran out of time ending the parked runs of the undeployed workflow; the rest stay parked and their callers get no answer until the workflow is deployed again",
+					"runs", ended, "budget", undeployEndRunsBudget)
+				return
+			}
+			if w.endParkedRunForUndeploy(ctx, runs, executionID) {
+				ended++
+			}
+		}
+		if len(ids) < batch {
+			break
+		}
+		after = ids[len(ids)-1]
+	}
+	if ended > 0 {
+		w.logger.Info("workflow: ended the parked runs of the undeployed workflow", "runs", ended)
+	}
+}
+
+func (w *WorkflowInstance) listParkedForUndeploy(ctx context.Context, runs *wfstore.RunRepo, after, before string, batch int) ([]string, error) {
+	var err error
+	for attempt := range undeployListAttempts {
+		var ids []string
+		if ids, err = w.listParkedOnce(ctx, runs, after, before, batch); err == nil {
+			return ids, nil
+		}
+		if attempt == undeployListAttempts-1 {
+			break
+		}
+		w.logger.Warn("workflow: could not list the parked runs of the undeployed workflow; retrying",
+			"attempt", attempt+1, "error", err)
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(undeployListRetryDelay):
+		}
+	}
+	return nil, err
+}
+
+func (w *WorkflowInstance) listParkedOnce(ctx context.Context, runs *wfstore.RunRepo, after, before string, batch int) ([]string, error) {
+	if w.parkedListFault != nil {
+		if err := w.parkedListFault(); err != nil {
+			return nil, err
+		}
+	}
+	return runs.ParkedRuns(ctx, w.cfg.Name, after, before, batch)
+}
+
+func (w *WorkflowInstance) endParkedRunForUndeploy(ctx context.Context, runs *wfstore.RunRepo, executionID string) bool {
+	heldBy := undeployHolderPrefix + executionID
+	takeCtx, cancel := context.WithTimeout(ctx, runWriteTimeout)
+	run, took, err := runs.TakeOverParked(takeCtx, w.cfg.Name, executionID, heldBy)
+	cancel()
+	if err != nil {
+		w.logger.Error("workflow: could not take over a parked run of the undeployed workflow; it stays parked and its caller gets no answer until the workflow is deployed again",
+			"executionID", executionID, "error", err)
+		return false
+	}
+	if !took {
+		return false
+	}
+	w.executionsMu.Lock()
+	stale := w.executionsByID[executionID]
+	w.executionsMu.Unlock()
+	if stale != nil {
+		w.evictParked(stale.Executor)
+	}
+	exec, err := w.rebuildFromRun(run, nil, heldBy)
+	if err != nil {
+		w.logger.Error("workflow: could not rebuild a parked run of the undeployed workflow; ending it without answering its caller",
+			"executionID", executionID, "taskID", run.TaskID, "error", err)
+		w.endRunWithoutAnswer(ctx, runs, run, heldBy)
+		return true
+	}
+	w.logger.Debug("workflow: ending a parked run of the undeployed workflow",
+		"executionID", executionID, "taskID", run.TaskID, "traceID", exec.Context.UserProps.TraceID)
+	_ = exec.Executor.Advance(w.ctx, &EventUndeployed{})
+	w.cleanupIfFinalized(exec)
+	return true
+}
+
+func (w *WorkflowInstance) endClaimedRunForUndeploy(ctx context.Context, exec *WorkflowExecution, run *wfstore.WorkflowRun, heldBy string, answer *a2a.UserInputResponseData) {
+	traceID := exec.Context.UserProps.TraceID
+	if w.runRepo() == nil {
+		w.logger.Error("workflow: a run of the undeployed workflow was claimed after the workflow released its store; it stays held and its caller gets no answer",
+			"executionID", run.ExecutionID, "taskID", run.TaskID, "heldBy", heldBy, "traceID", traceID)
+		exec.Context.Cancel()
+		return
+	}
+	w.logger.Info("workflow: ending a run of the undeployed workflow that was claimed while the workflow stopped",
+		"executionID", run.ExecutionID, "taskID", run.TaskID, "heldBy", heldBy, "traceID", traceID)
+	if answer != nil {
+		w.refuseDiscardedAnswer(ctx, exec, run, heldBy, answer)
+	}
+	_ = exec.Executor.Advance(w.ctx, &EventUndeployed{})
+	w.cleanupIfFinalized(exec)
+}
+
+func (w *WorkflowInstance) endRunWithoutAnswer(ctx context.Context, runs *wfstore.RunRepo, run *wfstore.WorkflowRun, heldBy string) {
+	endCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), runWriteTimeout)
+	err := runs.End(endCtx, run.ExecutionID, wfstore.Holder{Key: heldBy, Epoch: run.HolderEpoch})
+	cancel()
+	if err != nil {
+		w.logger.Error("workflow: could not end a parked run of the undeployed workflow; it stays held and its caller gets no answer",
+			"executionID", run.ExecutionID, "taskID", run.TaskID, "error", err)
+		return
+	}
+	w.retirePausedNodesAsync(run.ExecutionID)
 }

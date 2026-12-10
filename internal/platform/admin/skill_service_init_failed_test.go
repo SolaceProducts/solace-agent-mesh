@@ -7,149 +7,83 @@ package platform
 
 import (
 	"context"
-	"log/slog"
+	"slices"
 	"testing"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a/remotetool"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 )
 
-func TestSkillService_InitWithDiscoveryFailed_DoesNotReviveFailedSkill(t *testing.T) {
+func TestSkillService_PartialInitSetsTheStatusAsACompleteOneDoes(t *testing.T) {
 	t.Parallel()
-	db := testOpenDB(t)
-	repo := store.NewSkillRepo(db)
-	svc := NewSkillService(db, repo, slog.Default())
-	ctx := context.Background()
-
-	sk := &store.Skill{
-		ID:              "b1000000-0000-0000-0000-000000000001",
-		Name:            "raceskill",
-		Origin:          "platform",
-		DiscoveryStatus: "ready",
-		CreatedBy:       "system",
-		UpdatedBy:       "system",
+	cases := []struct {
+		name            string
+		discoveryFailed bool
+	}{
+		{name: "partial", discoveryFailed: true},
+		{name: "complete", discoveryFailed: false},
 	}
-	if err := repo.Create(ctx, sk); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newSkillOutboxFixture(t)
+			ctx := context.Background()
+			sk := &store.Skill{Name: "initskill", Origin: "platform", DiscoveryStatus: "pending", CreatedBy: "u", UpdatedBy: "u"}
+			if err := f.repo.Create(ctx, sk); err != nil {
+				t.Fatalf("Create: %v", err)
+			}
 
-	svc.HandleToolFailed(ctx, "raceskill__g_blitz_greet", "binary cannot run on this host")
-	svc.UpsertFromInit(ctx, remotetool.SkillInitParams{
-		SkillName:       "raceskill",
-		Description:     "a skill whose only bundled tool failed to register",
-		DiscoveryFailed: true,
-	})
+			initCurrentSkill(ctx, t, f.svc, remotetool.SkillInitParams{
+				SkillName:       "initskill",
+				Description:     "a skill with one bundled tool",
+				DiscoveryFailed: tc.discoveryFailed,
+				BundledTools:    []remotetool.SkillBundledTool{{ToolName: "initskill__greet", Description: "greets"}},
+			})
 
-	got, err := repo.GetByID(ctx, sk.ID)
-	if err != nil {
-		t.Fatalf("GetByID: %v", err)
-	}
-	if got == nil || got.DiscoveryStatus != "failed" {
-		t.Errorf("DiscoveryStatus = %v, want \"failed\" (init must not revive a failed skill)", got)
+			got, err := f.repo.GetByID(ctx, sk.ID)
+			if err != nil {
+				t.Fatalf("GetByID: %v", err)
+			}
+			if got.DiscoveryStatus != "ready" {
+				t.Errorf("status after the first %s announcement of the current upload = %q, want ready", tc.name, got.DiscoveryStatus)
+			}
+		})
 	}
 }
 
-func TestSkillService_InitWithDiscoveryFailed_FailsEvenWithoutPriorEvent(t *testing.T) {
+func TestSkillService_TwoSTRsThatDisagreeOnABundledToolKeepTheSkillReady(t *testing.T) {
 	t.Parallel()
-	db := testOpenDB(t)
-	repo := store.NewSkillRepo(db)
-	svc := NewSkillService(db, repo, slog.Default())
+	f := newSkillOutboxFixture(t)
 	ctx := context.Background()
-
-	sk := &store.Skill{
-		ID:              "b1000000-0000-0000-0000-000000000002",
-		Name:            "initonlyfail",
-		Origin:          "platform",
-		DiscoveryStatus: "pending",
-		CreatedBy:       "system",
-		UpdatedBy:       "system",
-	}
-	if err := repo.Create(ctx, sk); err != nil {
+	sk := &store.Skill{Name: "splitskill", Origin: "platform", DiscoveryStatus: "pending", CreatedBy: "u", UpdatedBy: "u"}
+	if err := f.repo.Create(ctx, sk); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
+	greet := remotetool.SkillBundledTool{ToolName: "splitskill__greet", Description: "greets"}
+	wave := remotetool.SkillBundledTool{ToolName: "splitskill__wave", Description: "waves"}
 
-	svc.UpsertFromInit(ctx, remotetool.SkillInitParams{
-		SkillName:       "initonlyfail",
-		Description:     "bundled tool unavailable, reported only on the init",
-		DiscoveryFailed: true,
-	})
-
-	got, err := repo.GetByID(ctx, sk.ID)
-	if err != nil {
-		t.Fatalf("GetByID: %v", err)
-	}
-	if got == nil || got.DiscoveryStatus != "failed" {
-		t.Errorf("DiscoveryStatus = %v, want \"failed\"", got)
-	}
-}
-
-func TestSkillService_FailedDiscoveryAfterFailedInit_StaysFailed(t *testing.T) {
-	t.Parallel()
-	db := testOpenDB(t)
-	repo := store.NewSkillRepo(db)
-	svc := NewSkillService(db, repo, slog.Default())
-	ctx := context.Background()
-
-	sk := &store.Skill{
-		ID:              "b1000000-0000-0000-0000-000000000004",
-		Name:            "reverseorder",
-		Origin:          "platform",
-		DiscoveryStatus: "pending",
-		CreatedBy:       "system",
-		UpdatedBy:       "system",
-	}
-	if err := repo.Create(ctx, sk); err != nil {
-		t.Fatalf("Create: %v", err)
+	var statuses []string
+	for range 3 {
+		initCurrentSkill(ctx, t, f.svc, remotetool.SkillInitParams{
+			SkillName: "splitskill", Description: "two tools", DiscoveryFailed: true,
+			BundledTools: []remotetool.SkillBundledTool{greet},
+		})
+		f.svc.HandleToolFailed(ctx, "splitskill", "splitskill__wave", "binary cannot run on this host")
+		initCurrentSkill(ctx, t, f.svc, remotetool.SkillInitParams{
+			SkillName: "splitskill", Description: "two tools",
+			BundledTools: []remotetool.SkillBundledTool{greet, wave},
+		})
+		got, err := f.repo.GetByID(ctx, sk.ID)
+		if err != nil {
+			t.Fatalf("GetByID: %v", err)
+		}
+		statuses = append(statuses, got.DiscoveryStatus)
 	}
 
-	svc.UpsertFromInit(ctx, remotetool.SkillInitParams{
-		SkillName:       "reverseorder",
-		Description:     "init reports the bundled tool could not register",
-		DiscoveryFailed: true,
-	})
-	svc.HandleToolFailed(ctx, "reverseorder__g_blitz_greet", "binary cannot run on this host")
-
-	got, err := repo.GetByID(ctx, sk.ID)
-	if err != nil {
-		t.Fatalf("GetByID: %v", err)
+	if want := []string{"ready", "ready", "ready"}; !slices.Equal(statuses, want) {
+		t.Errorf("status after each round = %v, want %v", statuses, want)
 	}
-	if got == nil || got.DiscoveryStatus != "failed" {
-		t.Errorf("DiscoveryStatus = %v, want \"failed\"", got)
-	}
-}
-
-func TestSkillService_InitWithoutDiscoveryFailed_MarksReady(t *testing.T) {
-	t.Parallel()
-	db := testOpenDB(t)
-	repo := store.NewSkillRepo(db)
-	svc := NewSkillService(db, repo, slog.Default())
-	ctx := context.Background()
-
-	sk := &store.Skill{
-		ID:              "b1000000-0000-0000-0000-000000000003",
-		Name:            "healthyskill",
-		Origin:          "platform",
-		DiscoveryStatus: "pending",
-		CreatedBy:       "system",
-		UpdatedBy:       "system",
-	}
-	if err := repo.Create(ctx, sk); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
-
-	svc.UpsertFromInit(ctx, remotetool.SkillInitParams{
-		SkillName:   "healthyskill",
-		Description: "all bundled tools registered",
-		BundledTools: []remotetool.SkillBundledTool{
-			{ToolName: "healthyskill__g_blitz_greet", Description: "greets"},
-		},
-	})
-
-	got, err := repo.GetByID(ctx, sk.ID)
-	if err != nil {
-		t.Fatalf("GetByID: %v", err)
-	}
-	if got == nil || got.DiscoveryStatus != "ready" {
-		t.Errorf("DiscoveryStatus = %v, want \"ready\"", got)
+	if got := len(f.unpublished(ctx, t)); got != 2 {
+		t.Errorf("skill.updated rows = %d, want 2 (the first partial and the first complete announcement)", got)
 	}
 }

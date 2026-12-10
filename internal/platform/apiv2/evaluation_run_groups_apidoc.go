@@ -23,6 +23,7 @@ group reaches as a whole. Its id is the operation's id.`,
 			"CompletedTime":   {Doc: "CompletedTime is when the last of the group's runs finished, or null while any run has not."},
 			"Runs":            {Doc: "Runs are the group's runs, ordered by model."},
 			"ConfigOutdated":  {Doc: "ConfigOutdated is true when the experiment was changed after the group's runs started."},
+			"Cost":            {Doc: "Cost is the estimated cost of all the group's runs together, each run's own being on the run. Null when the caller does not hold the *:*:read_usage scope, when the deployment does not track spend, or when the lookup failed."},
 		},
 	}
 }
@@ -43,6 +44,7 @@ status and timing, with the experiment it ran.`,
 			"CreatedTime":     {Doc: "CreatedTime is when the first of the group's runs was triggered."},
 			"CompletedTime":   {Doc: "CompletedTime is when the last of the group's finished runs finished, or null when none has."},
 			"DurationSeconds": {Doc: "DurationSeconds is the seconds from createdTime to completedTime, or null while no run has finished."},
+			"Cost":            {Doc: "Cost is the estimated cost of all the group's runs together, as on the run group. Null when the caller does not hold the *:*:read_usage scope, when the deployment does not track spend, or when the lookup failed."},
 			"RunCount":        {Doc: "RunCount is how many runs the group holds, one per model."},
 		},
 	}

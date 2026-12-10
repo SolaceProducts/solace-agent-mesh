@@ -28,7 +28,7 @@ export const AUTH_TYPE_LABELS: Record<string, string> = {
 
 export const VALIDATION_LIMITS = {
     TOKEN_MIN: 8,
-    TOKEN_MAX: 512,
+    TOKEN_MAX: 8192,
     CLIENT_ID_MAX: 255,
     CLIENT_SECRET_MAX: 512,
 } as const;

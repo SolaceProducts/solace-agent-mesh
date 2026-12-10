@@ -15,10 +15,11 @@ interface TokenUsageLineProps {
     usage: TokenUsage;
     className?: string;
     testId: string;
+    note?: string;
 }
 
-export const TokenUsageLine: React.FC<TokenUsageLineProps> = ({ usage, className, testId }) => (
-    <p className={cn("flex items-center justify-end gap-2 text-xs", className)} data-testid={testId} title={formatTokenUsageTitle(usage)}>
+export const TokenUsageLine: React.FC<TokenUsageLineProps> = ({ usage, className, testId, note }) => (
+    <p className={cn("flex items-center justify-end gap-2 text-xs", className)} data-testid={testId} title={note ? `${formatTokenUsageTitle(usage)}\n${note}` : formatTokenUsageTitle(usage)}>
         <span className="flex items-center gap-0.5">
             <ArrowUp className="h-3 w-3" aria-hidden />
             {formatTokenCount(usage.input)}

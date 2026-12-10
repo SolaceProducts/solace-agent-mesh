@@ -17,7 +17,7 @@ export async function viewArtifactHandler(artifact: ArtifactInfo, version: numbe
     const sessionId = (artifact as ArtifactWithSession).sessionId;
     if (!sessionId) return;
 
-    await chatContext.handleSwitchSession(sessionId);
+    if (!(await chatContext.handleSwitchSession(sessionId))) return;
     chatContext.setActiveSidePanelTab("files");
     chatContext.setIsSidePanelCollapsed(false);
     chatContext.openArtifactForPreview(artifact.filename, sessionId);

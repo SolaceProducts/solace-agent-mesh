@@ -8,13 +8,16 @@ package coder
 import (
 	"fmt"
 	"strings"
+	"time"
 )
+
+var promptNow = time.Now
 
 const sharedRules = `- Do not guess. Read the relevant files before you change or plan anything, and search the code with grep and glob instead of assuming where things are. Read independent files in the same turn.
 - Fix the root cause, not the symptom. Keep the change minimal and in the style of the surrounding code. Do not fix unrelated problems, reformat untouched code, or add license headers.
 - Treat every constraint in the task ("do not touch X", "keep Y unchanged") as a hard limit. When two instructions seem to conflict, follow the narrower one and say so.
 ` + shellRule + `
-- Do not commit, push or create branches.`
+- Do not commit, push or create branches. Never undo changes you did not make: no git stash, and no git reset --hard or git checkout -- on files you have not edited, since the workspace may hold changes made for you before you started.`
 
 const (
 	shellRule       = "- Use bash to build, run tests and inspect state."
@@ -34,8 +37,10 @@ How to work:
 ` + sharedRules + `
 - For a bug, reproduce it first with a failing test or command when that is cheap, and keep the test if the repository has a test suite. A fix you have seen fail and then pass is a fix; one you have not is a guess.
 - If the task cannot or should not be solved by changing code (bad credentials, a missing service, the code is already correct), change nothing and say why in your report.
-- Prefer the edit tool for changes to existing files; old_string must match the file, so copy it from a fresh read. Pass edits to make several changes to one file in one call. Use write only for new files or full rewrites.
+- Prefer the edit tool for changes to existing files; old_string must match the file, so copy it from a fresh read. Pass edits to make several changes to one file in one call. Use write only for new files or full rewrites. After an edit succeeds, do not read the file again to check it: the edit tool fails when it did not apply, and the changes tool shows the diff.
+- Use delete to remove probe or scratch files you created before you finish; it refuses any file that existed before the task started.
 - If a verify command is given, run it after your change and iterate until it passes or you are sure it cannot pass for reasons outside the task.
+- Test your own change with the narrowest test that covers it first, then broaden. Give formatting or lint fixes only a few attempts before you report them as unresolved.
 - Before you report, call the changes tool and check every change against the task. Undo anything the task did not ask for. The workspace may not be a git repository; changes works either way.
 
 The plan file is ` + planRelPath + `. It is never part of the diff.
@@ -88,5 +93,6 @@ func taskPrompt(task, verifyCommand, subdir, plan string) string {
 	if plan != "" {
 		fmt.Fprintf(&b, "\nPlan (from %s; steps already ticked are done):\n\n%s\n", planRelPath, plan)
 	}
+	fmt.Fprintf(&b, "\nToday is %s (UTC).\n", promptNow().UTC().Format("2006-01-02"))
 	return b.String()
 }

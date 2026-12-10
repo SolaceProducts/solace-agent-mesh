@@ -5,6 +5,7 @@
 
 export { useAgentActiveModel } from "./useAgentActiveModel";
 export { useAvailableTools } from "./useAvailableTools";
+export { useCreateExperimentRunAs } from "./useCreateExperimentRunAs";
 export { useDefaultModelSelection } from "./useDefaultModelSelection";
 export { useDragReorder } from "./useDragReorder";
 export { useEvalDatasetsPaginated } from "./useEvalDatasetsPaginated";
@@ -18,5 +19,6 @@ export { useEvalRunResultDetail } from "./useEvalRunResultDetail";
 export { useEvalRunResults } from "./useEvalRunResults";
 export { useEvalRuns } from "./useEvalRuns";
 export { useExperimentReportActions } from "./useExperimentReportActions";
+export { EVAL_RUN_AS_NOT_SET_LABEL, type ExperimentRunAs, useExperimentRunAs } from "./useExperimentRunAs";
 export { useResizableSidePanel } from "./useResizableSidePanel";
 export { useWorkflowOptions, type WorkflowOption } from "./useWorkflowOptions";

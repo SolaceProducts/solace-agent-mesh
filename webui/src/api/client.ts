@@ -434,20 +434,24 @@ export type ApiError = Error & { status?: number; validationDetails?: Record<str
 
 const errorIdFromBody = (json: ParsedErrorBody["json"]): string | undefined => (typeof json?.errorId === "string" && json.errorId !== "" ? json.errorId : undefined);
 
+const apiErrorFromResponse = async (response: Response): Promise<ApiError> => {
+    const body = await readErrorBody(response);
+    const validationDetails = validationDetailsFromBody(body.json);
+    const rpcErrorCode = rpcErrorCodeFromBody(body.json);
+    const errorId = errorIdFromBody(body.json);
+    const error = new Error(errorMessageFromBody(response, body)) as ApiError;
+    error.status = response.status;
+    if (errorId) error.errorId = errorId;
+    if (validationDetails) error.validationDetails = validationDetails;
+    if (rpcErrorCode !== undefined) error.rpcErrorCode = rpcErrorCode;
+    return error;
+};
+
 const fetchWithError = async (url: string, options: RequestInit = {}) => {
     const response = await authenticatedFetch(url, options);
 
     if (!response.ok) {
-        const body = await readErrorBody(response);
-        const validationDetails = validationDetailsFromBody(body.json);
-        const rpcErrorCode = rpcErrorCodeFromBody(body.json);
-        const errorId = errorIdFromBody(body.json);
-        const error = new Error(errorMessageFromBody(response, body)) as ApiError;
-        error.status = response.status;
-        if (errorId) error.errorId = errorId;
-        if (validationDetails) error.validationDetails = validationDetails;
-        if (rpcErrorCode !== undefined) error.rpcErrorCode = rpcErrorCode;
-        throw error;
+        throw await apiErrorFromResponse(response);
     }
 
     return response;
@@ -483,6 +487,10 @@ class ApiClient {
 
     platformOrigin(): string {
         return this.platformBaseUrl || globalThis.location.origin;
+    }
+
+    webuiOrigin(): string {
+        return this.webuiBaseUrl || globalThis.location.origin;
     }
 
     private async request(baseUrl: string, endpoint: string, options?: InternalRequestOptions) {
@@ -529,4 +537,4 @@ class ApiClient {
 }
 
 export const api = new ApiClient();
-export { cancelProactiveRefresh, configureSessionIdleTimeout, getErrorFromResponse, refreshToken, scheduleProactiveRefresh, SESSION_IDLE_TIMEOUT_EVENT, setTokens };
+export { apiErrorFromResponse, cancelProactiveRefresh, configureSessionIdleTimeout, getErrorFromResponse, refreshToken, scheduleProactiveRefresh, SESSION_IDLE_TIMEOUT_EVENT, setTokens };

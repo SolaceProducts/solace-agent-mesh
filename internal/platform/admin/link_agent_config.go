@@ -44,6 +44,13 @@ func linkAgentRuntimeConfig(a *store.LinkAgent) map[string]any {
 		}
 		cfg["peers"] = peers
 	}
+	if len(a.AllowedToolScopes) > 0 {
+		scopes := make([]any, len(a.AllowedToolScopes))
+		for i, scope := range a.AllowedToolScopes {
+			scopes[i] = scope
+		}
+		cfg["allowed_tool_scopes"] = scopes
+	}
 	if a.Wake != nil {
 		cfg["wake"] = linkWakeRuntimeConfig(a.Wake)
 	}
@@ -125,15 +132,16 @@ func linkAgentsRevision(deployed []deployedLinkAgent) string {
 
 func deployedLinkAgentInfo(a *store.LinkAgent) DeployedLinkAgentInfo {
 	info := DeployedLinkAgentInfo{
-		Name:             a.Name,
-		Description:      a.Description,
-		EntrypointID:     a.EntrypointID,
-		TokenPrefix:      a.TokenPrefix,
-		Enabled:          a.Enabled,
-		Owner:            a.Owner,
-		Team:             a.Team,
-		Peers:            append([]string{}, a.Peers...),
-		ShareUserProfile: a.ShareUserProfile,
+		Name:              a.Name,
+		Description:       a.Description,
+		EntrypointID:      a.EntrypointID,
+		TokenPrefix:       a.TokenPrefix,
+		Enabled:           a.Enabled,
+		Owner:             a.Owner,
+		Team:              a.Team,
+		Peers:             append([]string{}, a.Peers...),
+		ShareUserProfile:  a.ShareUserProfile,
+		AllowedToolScopes: append([]string{}, a.AllowedToolScopes...),
 	}
 	if w := a.Wake; w != nil {
 		info.Wake = &DeployedLinkAgentWake{

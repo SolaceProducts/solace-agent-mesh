@@ -54,6 +54,25 @@ func TestMigrateModel_StructuredEntry(t *testing.T) {
 	}
 }
 
+func TestMigrateModel_DropsAKeyThatNamesAFile(t *testing.T) {
+	legacy := map[string]any{
+		"model":        "gpt-4o",
+		"api_key_file": "/run/secrets/openai",
+		"temperature":  0.2,
+	}
+	clean, warnings, err := MigrateModel(legacy, "general")
+	if err != nil {
+		t.Fatalf("MigrateModel: %v", err)
+	}
+	params, _ := clean.Spec["modelParams"].(map[string]any)
+	if _, kept := params["api_key_file"]; kept || params["temperature"] != 0.2 {
+		t.Errorf("modelParams = %v, want temperature and no api_key_file", params)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "dropped api_key_file") || !strings.Contains(warnings[0], "set authConfig.api_key to a ${VAR} reference") {
+		t.Errorf("warnings = %v, want one naming api_key_file and what to set instead", warnings)
+	}
+}
+
 func TestMigrateModel_BareStringWarns(t *testing.T) {
 	clean, warnings, err := MigrateModel("gemini-2.5-flash", "multimodal")
 	if err != nil {

@@ -382,14 +382,59 @@ func TestGatewayProxy_StaticFS_HeadDistinguishesPresentFromMissing(t *testing.T)
 		t.Errorf("HEAD of a present asset: got %d, want 200 — the probe cannot tell it apart from a deleted one", w.Code)
 	}
 
-	req = httptest.NewRequest(http.MethodHead, "/assets/main-OLD1234.js", nil)
-	w = httptest.NewRecorder()
-	handler.ServeHTTP(w, req)
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	const safariRedirectLimit = 16
+	redirects := 0
+	client := &http.Client{CheckRedirect: func(_ *http.Request, via []*http.Request) error {
+		redirects = len(via)
+		if redirects >= safariRedirectLimit {
+			return fmt.Errorf("stopped after %d redirects", redirects)
+		}
+		return nil
+	}}
+	resp, err := client.Head(srv.URL + "/assets/main-OLD12345.js")
+	if err != nil {
+		t.Fatalf("HEAD of a missing asset: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("HEAD of a missing asset: got %d after %d redirects, want 404", resp.StatusCode, redirects)
+	}
+	if got := resp.Header.Get("Cache-Control"); got != "no-store" {
+		t.Errorf("HEAD of a missing asset: Cache-Control = %q, want %q", got, "no-store")
+	}
+}
+
+func TestGatewayProxy_SinglePodStaticFS_404sAMissingHashedAssetAtOnce(t *testing.T) {
+	t.Parallel()
+	proxy := NewGatewayProxy(":0", slog.Default())
+	proxy.SetSinglePodStaticFS(fstest.MapFS{
+		"index.html":              {Data: []byte("<!DOCTYPE html>spa")},
+		"assets/main-NEW12345.js": {Data: []byte("// js")},
+	})
+	proxy.RegisterPrefixHandler("/", http.NotFoundHandler())
+
+	w := httptest.NewRecorder()
+	proxy.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/assets/main-OLD12345.js", nil))
 	if w.Code != http.StatusNotFound {
-		t.Errorf("HEAD of a missing asset: got %d, want 404", w.Code)
+		t.Fatalf("missing asset: got %d, want 404", w.Code)
 	}
 	if got := w.Header().Get("Cache-Control"); got != "no-store" {
-		t.Errorf("HEAD of a missing asset: Cache-Control = %q, want %q", got, "no-store")
+		t.Errorf("missing asset: Cache-Control = %q, want %q", got, "no-store")
+	}
+
+	w = httptest.NewRecorder()
+	proxy.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/assets/main-NEW12345.js", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("present asset: got %d, want 200", w.Code)
+	}
+
+	proxy.SetSinglePodStaticFS(nil)
+	w = httptest.NewRecorder()
+	proxy.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/assets/main-NEW12345.js", nil))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("after the files are removed: got %d, want 404", w.Code)
 	}
 }
 
@@ -1261,5 +1306,24 @@ func TestGatewayProxy_NoStoreHandlerOverrideWins(t *testing.T) {
 
 	if got := w.Header().Values("Cache-Control"); len(got) != 1 || got[0] != "no-cache" {
 		t.Fatalf("Cache-Control = %q, want the handler's own [no-cache]", got)
+	}
+}
+
+func TestGatewayProxy_StaticFS_RedirectsAMissingHashedAsset(t *testing.T) {
+	t.Parallel()
+	proxy := NewGatewayProxy(":0", slog.Default())
+	proxy.SetStaticFS(fstest.MapFS{
+		"index.html": {Data: []byte("<!DOCTYPE html>spa")},
+	})
+	proxy.RegisterPrefixHandler("/", http.NotFoundHandler())
+
+	w := httptest.NewRecorder()
+	proxy.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/assets/main-OLD12345.js", nil))
+
+	if w.Code != http.StatusTemporaryRedirect {
+		t.Fatalf("got %d, want 307", w.Code)
+	}
+	if got := w.Header().Get("Location"); got != "?try=1" {
+		t.Errorf("Location = %q, want %q", got, "?try=1")
 	}
 }

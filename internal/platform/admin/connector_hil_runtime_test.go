@@ -42,6 +42,7 @@ func (h *hilTestHost) AddSubComponent(sc toolinit.Startable) {
 	h.subs = append(h.subs, sc)
 }
 func (h *hilTestHost) RegisterAuthHandler(tool.AuthResponseHandler)    {}
+func (h *hilTestHost) SwapAuthHandler(_, _ tool.AuthResponseHandler)   {}
 func (h *hilTestHost) DeregisterAuthHandler(string)                    {}
 func (h *hilTestHost) RegisterMCPAuthHandler(tool.AuthResponseHandler) {}
 

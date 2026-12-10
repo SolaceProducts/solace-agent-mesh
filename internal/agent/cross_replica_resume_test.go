@@ -21,7 +21,6 @@ import (
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent/session"
-	"github.com/SolaceProducts/solace-agent-mesh/internal/dbtest"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/dbutil"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/idgen"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/llm"
@@ -883,23 +882,10 @@ func TestOwnershipReadFailureKeepsTheTaskLocal(t *testing.T) {
 
 func realSQLStore(t *testing.T) session.Store {
 	t.Helper()
-	tmpl, err := dbtest.NewTemplateFromURL(
-		os.Getenv("SAM_TEST_SESSION_DB_URL"),
-		"agent_resume",
-		func(u string) error {
-			db, openErr := dbutil.Open(u, slog.Default())
-			if openErr != nil {
-				return openErr
-			}
-			defer func() { _ = db.Close() }()
-			return session.NewSQLStore(db).Migrate(context.Background())
-		},
-	)
+	tmpl, err := sessionTemplate()
 	if err != nil {
 		t.Fatalf("dbtest template: %v", err)
 	}
-	t.Cleanup(tmpl.Close)
-
 	db, err := dbutil.Open(tmpl.Clone(t), slog.Default())
 	if err != nil {
 		t.Fatalf("open test db: %v", err)
@@ -1062,4 +1048,31 @@ func TestSeedAbandonedCheckpointForLiveProcess(t *testing.T) {
 
 	t.Logf("SEEDED_TASK_ID=%s", taskID)
 	t.Logf("SEEDED_AGENT=%s", agentName)
+}
+
+func TestAPeerReplyAfterACancelOnTheOtherAWEEndsTheTaskWithoutATurn(t *testing.T) {
+	t.Parallel()
+	store := session.NewMemoryStore()
+	holder, holderLLM, holderBrk := replicaOf(t, store, "holder")
+	other, _, otherBrk := replicaOf(t, store, "other")
+	state := pauseOnPeer(t, holder, store)
+
+	other.handleCancelRequest(cancelRequestFor(state.TaskID))
+	state.armPublishHandoff()
+	state.passPublishHandoff()
+	state.durableWrites.Add(1)
+	holder.settleDeliveredCall(t.Context(), deliveredCall{state: state, pc: state.PendingCalls["tc-1"], result: tool.OK("cancelled")})
+
+	if !waitUntil(func() bool { return holder.pausedTasks.Load(state.TaskID) == nil }) {
+		t.Fatal("the holder kept the cancelled task after the peer replied")
+	}
+	if calls := len(holderLLM.getCalls()); calls != 0 {
+		t.Errorf("the holder ran %d model calls on a task cancelled on the other AWE", calls)
+	}
+	if got := len(publishedOn(holderBrk, resumedReplyTopic)); got != 0 {
+		t.Errorf("the holder answered the cancelled task %d times; the other AWE already answered it", got)
+	}
+	if got := len(publishedOn(otherBrk, resumedReplyTopic)); got != 1 {
+		t.Errorf("the other AWE answered the cancel %d times, want 1", got)
+	}
 }

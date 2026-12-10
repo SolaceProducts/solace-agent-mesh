@@ -8,6 +8,7 @@ const BASE = "/user-management";
 export const USER_MANAGEMENT_ROUTES = {
     base: BASE,
     users: `${BASE}/users`,
+    systemUsers: `${BASE}/service-accounts`,
     roles: `${BASE}/roles`,
     role: (id: string) => `${BASE}/roles/${id}`,
     claimMapping: `${BASE}/claim-mapping`,

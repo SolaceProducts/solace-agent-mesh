@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"reflect"
 	"slices"
@@ -21,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SolaceProducts/solace-agent-mesh/internal/dbutil"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/features"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/idgen"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/objectstore"
@@ -41,6 +43,7 @@ func jsonStrEqual(a, b string) bool {
 
 type toolsetFixture struct {
 	svc   *ToolsetService
+	db    *store.DB
 	repo  *store.ToolPackageRepo
 	store *objectstore.Store
 	ns    string
@@ -56,6 +59,7 @@ func newToolsetFixture(t *testing.T) *toolsetFixture {
 	svc := NewToolsetService(db, repo, storage, nil, "testns", logger)
 	return &toolsetFixture{
 		svc:   svc,
+		db:    db,
 		repo:  repo,
 		store: resourceStore,
 		ns:    "testns",
@@ -75,7 +79,8 @@ func buildZIP(t *testing.T, entries map[string][]byte) []byte {
 	t.Helper()
 	buf := &bytes.Buffer{}
 	zw := zip.NewWriter(buf)
-	for name, body := range entries {
+	for _, name := range slices.Sorted(maps.Keys(entries)) {
+		body := entries[name]
 		w, err := zw.Create(name)
 		if err != nil {
 			t.Fatalf("zip create %q: %v", name, err)
@@ -683,8 +688,8 @@ func TestToolsetService_Delete(t *testing.T) {
 		if got != nil {
 			t.Errorf("expected nil package after delete, got %#v", got)
 		}
-		if keyExists(ctx, t, f.store, key) {
-			t.Errorf("package key %q should be deleted", key)
+		if !keyExists(ctx, t, f.store, key) {
+			t.Errorf("package key %q was deleted by Delete, want it left for the outbox step", key)
 		}
 	})
 
@@ -931,7 +936,7 @@ func TestToolsetService_HandleToolInit(t *testing.T) {
 
 		params := `{"type":"object"}`
 		schema := `{"type":"object"}`
-		f.svc.HandleToolInit(ctx, "init_pkg__greet", "says hi", ToolInitMeta{Params: &params, ConfigSchema: &schema})
+		announceCurrent(ctx, t, f.svc, f.repo, "init_pkg__greet", "says hi", ToolInitMeta{Params: &params, ConfigSchema: &schema})
 
 		files, err := f.repo.GetFilesForPackage(ctx, p.ID)
 		if err != nil {
@@ -954,7 +959,7 @@ func TestToolsetService_HandleToolInit(t *testing.T) {
 		ctx := t.Context()
 		p := f.createPackage(ctx, t, "timeout_pkg")
 
-		f.svc.HandleToolInit(ctx, "timeout_pkg__slow", "d", ToolInitMeta{TimeoutSeconds: 30})
+		announceCurrent(ctx, t, f.svc, f.repo, "timeout_pkg__slow", "d", ToolInitMeta{TimeoutSeconds: 30})
 		files, err := f.repo.GetFilesForPackage(ctx, p.ID)
 		if err != nil {
 			t.Fatalf("GetFilesForPackage: %v", err)
@@ -963,7 +968,7 @@ func TestToolsetService_HandleToolInit(t *testing.T) {
 			t.Fatalf("files = %+v, want one row with TimeoutSeconds 30", files)
 		}
 
-		f.svc.HandleToolInit(ctx, "timeout_pkg__slow", "d", ToolInitMeta{TimeoutSeconds: 3600})
+		announceCurrent(ctx, t, f.svc, f.repo, "timeout_pkg__slow", "d", ToolInitMeta{TimeoutSeconds: 3600})
 		files, err = f.repo.GetFilesForPackage(ctx, p.ID)
 		if err != nil {
 			t.Fatalf("GetFilesForPackage: %v", err)
@@ -979,7 +984,7 @@ func TestToolsetService_HandleToolInit(t *testing.T) {
 		ctx := t.Context()
 		p := f.createPackage(ctx, t, "legacy_timeout_pkg")
 
-		f.svc.HandleToolInit(ctx, "legacy_timeout_pkg__tool", "d", ToolInitMeta{})
+		announceCurrent(ctx, t, f.svc, f.repo, "legacy_timeout_pkg__tool", "d", ToolInitMeta{})
 		files, err := f.repo.GetFilesForPackage(ctx, p.ID)
 		if err != nil {
 			t.Fatalf("GetFilesForPackage: %v", err)
@@ -996,7 +1001,7 @@ func TestToolsetService_HandleToolInit(t *testing.T) {
 		p := f.createPackage(ctx, t, "quiet_pkg")
 
 		for _, bad := range []string{"", "noseparator", "__onlytool", "onlypkg__", "__"} {
-			f.svc.HandleToolInit(ctx, bad, "d", ToolInitMeta{})
+			announceCurrent(ctx, t, f.svc, f.repo, bad, "d", ToolInitMeta{})
 		}
 		files, _ := f.repo.GetFilesForPackage(ctx, p.ID)
 		if len(files) != 0 {
@@ -1010,7 +1015,7 @@ func TestToolsetService_HandleToolInit(t *testing.T) {
 		ctx := t.Context()
 		p := f.createPackage(ctx, t, "known_pkg")
 
-		f.svc.HandleToolInit(ctx, "other_pkg__foo", "d", ToolInitMeta{})
+		announceCurrent(ctx, t, f.svc, f.repo, "other_pkg__foo", "d", ToolInitMeta{})
 		files, _ := f.repo.GetFilesForPackage(ctx, p.ID)
 		if len(files) != 0 {
 			t.Errorf("expected 0 files, got %d", len(files))
@@ -1030,7 +1035,7 @@ func TestToolsetService_HandleToolInit_ReadyGating(t *testing.T) {
 			t.Fatalf("seed pending: %v", err)
 		}
 
-		f.svc.HandleToolInit(ctx, "legacy_pkg__one", "d", ToolInitMeta{})
+		announceCurrent(ctx, t, f.svc, f.repo, "legacy_pkg__one", "d", ToolInitMeta{})
 
 		got, err := f.repo.GetByID(ctx, p.ID)
 		if err != nil || got == nil {
@@ -1050,7 +1055,7 @@ func TestToolsetService_HandleToolInit_ReadyGating(t *testing.T) {
 			t.Fatalf("seed pending: %v", err)
 		}
 
-		f.svc.HandleToolInit(ctx, "legacy_multi_pkg__one", "d", ToolInitMeta{})
+		announceCurrent(ctx, t, f.svc, f.repo, "legacy_multi_pkg__one", "d", ToolInitMeta{})
 
 		got, err := f.repo.GetByID(ctx, p.ID)
 		if err != nil || got == nil {
@@ -1071,7 +1076,7 @@ func TestToolsetService_HandleToolInit_ReadyGating(t *testing.T) {
 		}
 		expected := []string{"alpha", "beta", "gamma"}
 
-		f.svc.HandleToolInit(ctx, "multi_pkg__alpha", "d", ToolInitMeta{PackageToolNames: expected})
+		announceCurrent(ctx, t, f.svc, f.repo, "multi_pkg__alpha", "d", ToolInitMeta{PackageToolNames: expected})
 		got, err := f.repo.GetByID(ctx, p.ID)
 		if err != nil || got == nil {
 			t.Fatalf("re-read after alpha: %v", err)
@@ -1080,13 +1085,13 @@ func TestToolsetService_HandleToolInit_ReadyGating(t *testing.T) {
 			t.Errorf("after init 1/3: status = %q, want pending", got.DiscoveryStatus)
 		}
 
-		f.svc.HandleToolInit(ctx, "multi_pkg__beta", "d", ToolInitMeta{PackageToolNames: expected})
+		announceCurrent(ctx, t, f.svc, f.repo, "multi_pkg__beta", "d", ToolInitMeta{PackageToolNames: expected})
 		got, _ = f.repo.GetByID(ctx, p.ID)
 		if got.DiscoveryStatus != "pending" {
 			t.Errorf("after init 2/3: status = %q, want pending", got.DiscoveryStatus)
 		}
 
-		f.svc.HandleToolInit(ctx, "multi_pkg__gamma", "d", ToolInitMeta{PackageToolNames: expected})
+		announceCurrent(ctx, t, f.svc, f.repo, "multi_pkg__gamma", "d", ToolInitMeta{PackageToolNames: expected})
 		got, _ = f.repo.GetByID(ctx, p.ID)
 		if got.DiscoveryStatus != "ready" {
 			t.Errorf("after init 3/3: status = %q, want ready", got.DiscoveryStatus)
@@ -1102,7 +1107,7 @@ func TestToolsetService_HandleToolInit_ReadyGating(t *testing.T) {
 			t.Fatalf("seed pending: %v", err)
 		}
 
-		f.svc.HandleToolInit(ctx, "single_pkg__solo", "d", ToolInitMeta{PackageToolNames: []string{"solo"}})
+		announceCurrent(ctx, t, f.svc, f.repo, "single_pkg__solo", "d", ToolInitMeta{PackageToolNames: []string{"solo"}})
 
 		got, err := f.repo.GetByID(ctx, p.ID)
 		if err != nil || got == nil {
@@ -1123,9 +1128,9 @@ func TestToolsetService_HandleToolInit_ReadyGating(t *testing.T) {
 		}
 		expected := []string{"alpha", "beta", "gamma"}
 
-		f.svc.HandleToolInit(ctx, "order_pkg__gamma", "d", ToolInitMeta{PackageToolNames: expected})
-		f.svc.HandleToolInit(ctx, "order_pkg__alpha", "d", ToolInitMeta{PackageToolNames: expected})
-		f.svc.HandleToolInit(ctx, "order_pkg__beta", "d", ToolInitMeta{PackageToolNames: expected})
+		announceCurrent(ctx, t, f.svc, f.repo, "order_pkg__gamma", "d", ToolInitMeta{PackageToolNames: expected})
+		announceCurrent(ctx, t, f.svc, f.repo, "order_pkg__alpha", "d", ToolInitMeta{PackageToolNames: expected})
+		announceCurrent(ctx, t, f.svc, f.repo, "order_pkg__beta", "d", ToolInitMeta{PackageToolNames: expected})
 
 		got, _ := f.repo.GetByID(ctx, p.ID)
 		if got.DiscoveryStatus != "ready" {
@@ -1144,7 +1149,7 @@ func TestToolsetService_HandleToolInit_Capabilities(t *testing.T) {
 		p := f.createPackage(ctx, t, "cap_pkg")
 
 		caps := `{"profileProvider":true,"foo":"bar"}`
-		f.svc.HandleToolInit(ctx, "cap_pkg__greet", "hi", ToolInitMeta{Capabilities: &caps})
+		announceCurrent(ctx, t, f.svc, f.repo, "cap_pkg__greet", "hi", ToolInitMeta{Capabilities: &caps})
 
 		pkg, err := f.repo.GetByID(ctx, p.ID)
 		if err != nil || pkg == nil {
@@ -1162,9 +1167,9 @@ func TestToolsetService_HandleToolInit_Capabilities(t *testing.T) {
 		p := f.createPackage(ctx, t, "cap_pkg_nil")
 
 		seed := `{"profileProvider":true}`
-		f.svc.HandleToolInit(ctx, "cap_pkg_nil__t", "d", ToolInitMeta{Capabilities: &seed})
+		announceCurrent(ctx, t, f.svc, f.repo, "cap_pkg_nil__t", "d", ToolInitMeta{Capabilities: &seed})
 
-		f.svc.HandleToolInit(ctx, "cap_pkg_nil__t", "d", ToolInitMeta{})
+		announceCurrent(ctx, t, f.svc, f.repo, "cap_pkg_nil__t", "d", ToolInitMeta{})
 
 		pkg, err := f.repo.GetByID(ctx, p.ID)
 		if err != nil || pkg == nil {
@@ -1182,9 +1187,9 @@ func TestToolsetService_HandleToolInit_Capabilities(t *testing.T) {
 		p := f.createPackage(ctx, t, "cap_pkg_clear")
 
 		seed := `{"profileProvider":true}`
-		f.svc.HandleToolInit(ctx, "cap_pkg_clear__t", "d", ToolInitMeta{Capabilities: &seed})
+		announceCurrent(ctx, t, f.svc, f.repo, "cap_pkg_clear__t", "d", ToolInitMeta{Capabilities: &seed})
 		empty := `{}`
-		f.svc.HandleToolInit(ctx, "cap_pkg_clear__t", "d", ToolInitMeta{Capabilities: &empty})
+		announceCurrent(ctx, t, f.svc, f.repo, "cap_pkg_clear__t", "d", ToolInitMeta{Capabilities: &empty})
 
 		pkg, err := f.repo.GetByID(ctx, p.ID)
 		if err != nil || pkg == nil {
@@ -1196,43 +1201,43 @@ func TestToolsetService_HandleToolInit_Capabilities(t *testing.T) {
 	})
 }
 
-func TestToolsetService_HandleToolRemoved(t *testing.T) {
+func TestAToolRemovedReportLeavesTheCurrentVersionsToolList(t *testing.T) {
 	t.Parallel()
+	f := newToolsetFixture(t)
+	ctx := t.Context()
+	p := f.createPackage(ctx, t, "rm_pkg")
+	announceCurrent(ctx, t, f.svc, f.repo, "rm_pkg__kept", "stays listed", ToolInitMeta{})
+	handler := NewDBResourceEventHandler(nil, NewToolService(store.NewToolRepo(f.repo.DB()), slog.New(slog.DiscardHandler)), f.svc, slog.New(slog.DiscardHandler))
 
-	t.Run("removes an existing tool file", func(t *testing.T) {
-		t.Parallel()
-		f := newToolsetFixture(t)
-		ctx := t.Context()
-		p := f.createPackage(ctx, t, "rm_pkg")
+	handler.OnToolRemoved(ctx, "rm_pkg__kept")
 
-		f.svc.HandleToolInit(ctx, "rm_pkg__gone", "to be removed", ToolInitMeta{})
-		pre, _ := f.repo.GetFilesForPackage(ctx, p.ID)
-		if len(pre) != 1 {
-			t.Fatalf("precondition: want 1 file, got %d", len(pre))
+	files, err := f.repo.GetFilesForPackage(ctx, p.ID)
+	if err != nil || len(files) != 1 {
+		t.Errorf("tool files after a removal report = %d, %v, want the 1 file the current version lists", len(files), err)
+	}
+}
+
+const testUploadHash = "test-upload"
+
+func announceCurrent(ctx context.Context, t *testing.T, svc *ToolsetService, repo *store.ToolPackageRepo, prefixed, description string, meta ToolInitMeta) {
+	t.Helper()
+	meta.PackageComplete = true
+	if pkgName, _, ok := splitToolName(prefixed); ok {
+		pkg, err := repo.GetByName(ctx, pkgName)
+		if err != nil {
+			t.Fatalf("GetByName(%q): %v", pkgName, err)
 		}
-
-		f.svc.HandleToolRemoved(ctx, "rm_pkg__gone")
-		post, _ := f.repo.GetFilesForPackage(ctx, p.ID)
-		if len(post) != 0 {
-			t.Errorf("expected 0 files after removal, got %d", len(post))
+		if pkg != nil {
+			meta.ContentHash = derefStr(pkg.ContentHash)
+			if meta.ContentHash == "" {
+				if err := repo.DB().WithTx(ctx, func(tx *dbutil.Tx) error { return repo.SetContentHashInTx(ctx, tx, pkg.ID, testUploadHash) }); err != nil {
+					t.Fatalf("SetContentHash(%q): %v", pkgName, err)
+				}
+				meta.ContentHash = testUploadHash
+			}
 		}
-	})
-
-	t.Run("malformed and unknown names are no-ops", func(t *testing.T) {
-		t.Parallel()
-		f := newToolsetFixture(t)
-		ctx := t.Context()
-		p := f.createPackage(ctx, t, "rm2_pkg")
-		f.svc.HandleToolInit(ctx, "rm2_pkg__keep", "keep me", ToolInitMeta{})
-
-		for _, bad := range []string{"", "noseparator", "__onlytool", "onlypkg__", "ghost_pkg__tool"} {
-			f.svc.HandleToolRemoved(ctx, bad)
-		}
-		files, _ := f.repo.GetFilesForPackage(ctx, p.ID)
-		if len(files) != 1 {
-			t.Errorf("expected file to remain, got %d files", len(files))
-		}
-	})
+	}
+	svc.HandleToolInit(ctx, prefixed, description, meta)
 }
 
 func TestCreate_RejectsBuiltinNameReservation(t *testing.T) {
@@ -1360,7 +1365,7 @@ func TestHandleToolInit_RejectsReservedAuthConfigKey(t *testing.T) {
 
 	schemaWithReservedKey := `[{"key":"auth","type":"string","description":"oops"}]`
 	prefixed := "toolinit_auth_pkg__my_tool"
-	f.svc.HandleToolInit(ctx, prefixed, "desc", ToolInitMeta{ConfigSchema: &schemaWithReservedKey})
+	announceCurrent(ctx, t, f.svc, f.repo, prefixed, "desc", ToolInitMeta{ConfigSchema: &schemaWithReservedKey})
 
 	files, err := f.repo.GetFilesForPackage(ctx, p.ID)
 	if err != nil {
@@ -1406,7 +1411,7 @@ func TestHandleToolInit_RejectsInvalidToolName(t *testing.T) {
 			p := f.createPackage(ctx, t, "toolinit_pkg")
 
 			prefixed := "toolinit_pkg__" + name
-			f.svc.HandleToolInit(ctx, prefixed, "desc", ToolInitMeta{})
+			announceCurrent(ctx, t, f.svc, f.repo, prefixed, "desc", ToolInitMeta{})
 
 			files, err := f.repo.GetFilesForPackage(ctx, p.ID)
 			if err != nil {

@@ -8,6 +8,11 @@ import type { NavigateFunction } from "react-router-dom";
 
 import { type EvaluationsApi, evaluationsApi, type useDeleteRunGroup } from "@/api/evaluations";
 
+import { useChatContext } from "@/providers/contexts";
+
+import { getErrorMessage } from "@/utils/api";
+import { downloadBlob } from "@/utils/download";
+
 import type { EvalExperiment, EvalRunGroup } from "@/types/eval";
 
 import { EVAL_ROUTES } from "../constants";
@@ -32,16 +37,12 @@ function buildCancelErrorMessage(failureCount: number, activeCount: number): str
 async function exportGroupResults(group: EvalRunGroup, format: "csv" | "json", exportRunResults: EvaluationsApi["exportRunResults"]): Promise<void> {
     for (const run of group.runs) {
         const blob = await exportRunResults(run.id, format);
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `run-${run.model}-${run.id}-results.${format}`;
-        a.click();
-        URL.revokeObjectURL(url);
+        downloadBlob(blob, `run-${run.model}-${run.id}-results.${format}`);
     }
 }
 
 export function useExperimentReportActions({ group, experiment, deleteRunGroupMutation, cancelRun, navigate }: UseExperimentReportActionsParams) {
+    const { addNotification, displayError } = useChatContext();
     const [deleteOpen, setDeleteOpen] = useState(false);
     const [cancelOpen, setCancelOpen] = useState(false);
     const [cancelling, setCancelling] = useState(false);
@@ -79,9 +80,14 @@ export function useExperimentReportActions({ group, experiment, deleteRunGroupMu
     const handleExport = useCallback(
         async (format: "csv" | "json") => {
             if (!group) return;
-            await exportGroupResults(group, format, evaluationsApi.exportRunResults);
+            try {
+                await exportGroupResults(group, format, evaluationsApi.exportRunResults);
+                addNotification("Results exported", "success");
+            } catch (error) {
+                displayError({ title: "Failed to Export Results", error: getErrorMessage(error, "An error occurred while exporting the results."), errorSource: "api" });
+            }
         },
-        [group]
+        [group, addNotification, displayError]
     );
 
     return {

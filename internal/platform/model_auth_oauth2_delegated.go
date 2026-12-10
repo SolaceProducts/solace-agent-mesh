@@ -16,7 +16,7 @@ const AuthTypeOAuth2Delegated = "oauth2_delegated"
 
 const GrantIDInModelParamsMessage = llm.GrantIDKey + " cannot be set in modelParams; use a " + AuthTypeOAuth2Delegated + " auth config"
 
-var delegatedCredentialKeys = []string{"api_key", "api_key_file", llm.AzureWorkloadIdentityKey}
+var delegatedCredentialKeys = []string{"api_key", llm.AzureWorkloadIdentityKey}
 
 func validateDelegatedModelConfig(raw map[string]any) error {
 	value, ok := raw[llm.GrantIDKey]

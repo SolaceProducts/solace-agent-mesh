@@ -34,6 +34,7 @@ type ConnectorResponse struct {
 	Description        *string                            `json:"description"`
 	Values             map[string]any                     `json:"values" cfgapply:"secret"`
 	AgentCount         int                                `json:"agentCount" cfgapply:"read-only"`
+	LiveAgentCount     int                                `json:"liveAgentCount" cfgapply:"read-only"`
 	HasResource        bool                               `json:"hasResource" cfgapply:"read-only"`
 	ContentHash        *string                            `json:"contentHash" cfgapply:"read-only"`
 	Warnings           []string                           `json:"warnings" cfgapply:"read-only"`

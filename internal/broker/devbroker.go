@@ -31,6 +31,7 @@ type DevBroker struct {
 	root              *devOwner
 	logger            *slog.Logger
 	metrics           atomic.Pointer[MetricsRecorder]
+	createdAt         time.Time
 }
 
 func NewDevBroker(opts ...DevBrokerOption) *DevBroker {
@@ -44,6 +45,7 @@ func NewDevBroker(opts ...DevBrokerOption) *DevBroker {
 		root:              &devOwner{},
 		logger:            slog.Default().With("logger_name", "devbroker"),
 		queueSize:         DefaultMessageChannelSize,
+		createdAt:         time.Now(),
 	}
 	var noop MetricsRecorder = NoopMetricsRecorder{}
 	b.metrics.Store(&noop)
@@ -52,6 +54,8 @@ func NewDevBroker(opts ...DevBrokerOption) *DevBroker {
 	}
 	return b
 }
+
+func (b *DevBroker) InMemorySince() (time.Time, bool) { return b.createdAt, true }
 
 type DevBrokerOption func(*DevBroker)
 

@@ -197,6 +197,7 @@ func TestAStandDownFailsAnAcknowledgedTaskAtOnceAndCancelsItsPeerCalls(t *testin
 }
 
 func TestAFailureThatCannotBePublishedAtStandDownIsPublishedByTheNextSweepsUntilItIs(t *testing.T) {
+	t.Parallel()
 	a, _ := newReplicas(t, replicasPlan{})
 	term := a.lead(1)
 	c := a.connect()
@@ -224,6 +225,7 @@ func TestAFailureThatCannotBePublishedAtStandDownIsPublishedByTheNextSweepsUntil
 }
 
 func TestAStandDownAnswersNoTaskTwice(t *testing.T) {
+	t.Parallel()
 	a, _ := newReplicas(t, replicasPlan{})
 	term := a.lead(1)
 	c := a.connect()
@@ -249,6 +251,7 @@ func TestAStandDownAnswersNoTaskTwice(t *testing.T) {
 }
 
 func TestALateAckingAgentsRunningTaskIsRunAgainByTheNewLeaderAndAnsweredOnce(t *testing.T) {
+	t.Parallel()
 	onBothBrokerKinds(t, func(t *testing.T, releasesBinds bool) {
 		a, b := newReplicas(t, replicasPlan{releasesBinds: releasesBinds})
 		term := a.lead(1)
@@ -278,6 +281,7 @@ func TestALateAckingAgentsRunningTaskIsRunAgainByTheNewLeaderAndAnsweredOnce(t *
 }
 
 func TestStoppingALeadingReplicaStandsItDownFirst(t *testing.T) {
+	t.Parallel()
 	onBothBrokerKinds(t, func(t *testing.T, releasesBinds bool) {
 		url, _ := countingRuntime(t)
 		a, _ := newReplicas(t, replicasPlan{agentCfg: requestDriven(url, true), releasesBinds: releasesBinds})
@@ -303,6 +307,7 @@ func TestStoppingALeadingReplicaStandsItDownFirst(t *testing.T) {
 }
 
 func TestAHandshakeThatEndsAfterTheTermIsClosedForServiceRestartAndNeverJoins(t *testing.T) {
+	t.Parallel()
 	audit := &authEvents{}
 	handshakes := newGate(t)
 	a, _ := newReplicas(t, replicasPlan{tune: holdingHandshakesAt(handshakes), opts: auditedBy(audit)})
@@ -348,6 +353,7 @@ func heldWakeWatcher(t *testing.T, a *replica, c *client) (letGo func()) {
 }
 
 func TestANewerTermLeadsOnlyAfterTheOlderOneHasStoodDown(t *testing.T) {
+	t.Parallel()
 	url, _ := countingRuntime(t)
 	a, _ := newReplicas(t, replicasPlan{agentCfg: requestDriven(url, false)})
 	first := a.lead(1)
@@ -405,6 +411,7 @@ func TestATermCancelledWhileItWaitsForTheOlderOneNeverLeads(t *testing.T) {
 }
 
 func TestATermNumberLeadsAgainOnceItsEarlierRunHasEnded(t *testing.T) {
+	t.Parallel()
 	a, _ := newReplicas(t, replicasPlan{})
 	a.lead(7).end()
 	a.refusesAsFollower(token)
@@ -416,6 +423,7 @@ func TestATermNumberLeadsAgainOnceItsEarlierRunHasEnded(t *testing.T) {
 }
 
 func TestAStandDownKeepsItsConnectionsUntilDispatchHasLetGoOfTheQueue(t *testing.T) {
+	t.Parallel()
 	a, _ := newReplicas(t, replicasPlan{releasesBinds: true})
 	term := a.lead(1)
 	c := a.connect()
@@ -435,6 +443,7 @@ func TestAStandDownKeepsItsConnectionsUntilDispatchHasLetGoOfTheQueue(t *testing
 }
 
 func TestAFollowerThatSawAStopAndAReleaseListsTheAgentWhenItLeads(t *testing.T) {
+	t.Parallel()
 	url, wakes := countingRuntime(t)
 	var sinceStart atomic.Int64
 	start := time.Now()
@@ -468,6 +477,7 @@ func TestAFollowerThatSawAStopAndAReleaseListsTheAgentWhenItLeads(t *testing.T) 
 }
 
 func TestAnExLeaderThatGivesBackARequestItWasDeliveringWakesNothing(t *testing.T) {
+	t.Parallel()
 	url, wakes := countingRuntime(t)
 	authenticating := newGate(t)
 	a, _ := newReplicas(t, replicasPlan{agentCfg: requestDriven(url, false), authn: gatedAuth{gate: authenticating}})
@@ -549,6 +559,7 @@ func (r *replica) runsAgainAndCompletes(taskID string, answers <-chan *broker.Me
 }
 
 func TestARunThatReportsAStepBeforeItsRedeliveryIsRefusedThenRunAgainAndAnsweredOnce(t *testing.T) {
+	t.Parallel()
 	for name, sameReplica := range map[string]bool{"the term returns to the same replica": true, "another replica leads": false} {
 		t.Run(name, func(t *testing.T) {
 			onBothBrokerKinds(t, func(t *testing.T, releasesBinds bool) {
@@ -585,6 +596,7 @@ func TestARunThatReportsAStepBeforeItsRedeliveryIsRefusedThenRunAgainAndAnswered
 }
 
 func TestATaskIsRunAgainAfterEachOfTwoTermEndsAndAnsweredOnce(t *testing.T) {
+	t.Parallel()
 	onBothBrokerKinds(t, func(t *testing.T, releasesBinds bool) {
 		a, _ := newReplicas(t, replicasPlan{releasesBinds: releasesBinds})
 		answers := a.listen(responseTopic("T1"))
@@ -607,6 +619,7 @@ func TestATaskIsRunAgainAfterEachOfTwoTermEndsAndAnsweredOnce(t *testing.T) {
 }
 
 func TestATaskAnsweredButNotYetAcknowledgedAtStandDownIsNotRunAgain(t *testing.T) {
+	t.Parallel()
 	onBothBrokerKinds(t, func(t *testing.T, releasesBinds bool) {
 		a, b := newReplicas(t, replicasPlan{releasesBinds: releasesBinds})
 		term := a.lead(1)
@@ -628,6 +641,7 @@ func TestATaskAnsweredButNotYetAcknowledgedAtStandDownIsNotRunAgain(t *testing.T
 }
 
 func TestAResultBeingPublishedWhenTheTermEndsIsWaitedFor(t *testing.T) {
+	t.Parallel()
 	for name, publishFails := range map[string]bool{"and published": false, "and not published": true} {
 		t.Run(name, func(t *testing.T) {
 			onBothBrokerKinds(t, func(t *testing.T, releasesBinds bool) {
@@ -704,6 +718,7 @@ func TestAFrameReadAfterTheStandDownBeganIsDropped(t *testing.T) {
 }
 
 func TestAGiveBackStillInFlightWhenTheTermEndsIsWaitedForAndItsLostRequestFailsTheTask(t *testing.T) {
+	t.Parallel()
 	a, b := newReplicas(t, replicasPlan{})
 	term := a.lead(1)
 	c := a.connect()
@@ -728,6 +743,7 @@ func TestAGiveBackStillInFlightWhenTheTermEndsIsWaitedForAndItsLostRequestFailsT
 }
 
 func TestATaskWhoseRequestCouldNotGoBackAtStandDownIsFailedAtOnce(t *testing.T) {
+	t.Parallel()
 	for name, requeueFailure := range map[string]error{
 		"its redelivery limit is spent": fmt.Errorf("requeue: %w", broker.ErrRedeliveryExhausted),
 		"the requeue fails":             errors.New("the queue is full"),
@@ -753,6 +769,7 @@ func TestATaskWhoseRequestCouldNotGoBackAtStandDownIsFailedAtOnce(t *testing.T) 
 }
 
 func TestARequestDispatchHoldsWhenTheTermEndsGoesBackToTheQueue(t *testing.T) {
+	t.Parallel()
 	onBothBrokerKinds(t, func(t *testing.T, releasesBinds bool) {
 		a, b := newReplicas(t, replicasPlan{releasesBinds: releasesBinds})
 		term := a.lead(1)
@@ -790,6 +807,7 @@ func TestARequestDispatchHoldsWhenTheTermEndsGoesBackToTheQueue(t *testing.T) {
 }
 
 func TestATaskTheAgentGaveBackBeforeAStandDownIsRunByTheNewLeaderAndNotFailedByTheOld(t *testing.T) {
+	t.Parallel()
 	onBothBrokerKinds(t, func(t *testing.T, releasesBinds bool) {
 		a, b := newReplicas(t, replicasPlan{releasesBinds: releasesBinds})
 		term := a.lead(1)
@@ -812,6 +830,7 @@ func TestATaskTheAgentGaveBackBeforeAStandDownIsRunByTheNewLeaderAndNotFailedByT
 }
 
 func TestATaskCancelledBeforeItsAckIsAnsweredCanceledAtStandDownAndNeverRunAgain(t *testing.T) {
+	t.Parallel()
 	for name, sameReplica := range map[string]bool{"the same replica leads again": true, "another replica leads": false} {
 		t.Run(name, func(t *testing.T) {
 			onBothBrokerKinds(t, func(t *testing.T, releasesBinds bool) {
@@ -839,6 +858,7 @@ func TestATaskCancelledBeforeItsAckIsAnsweredCanceledAtStandDownAndNeverRunAgain
 }
 
 func TestACancelledTaskAlreadyBackInTheQueueIsAnsweredCanceledAndDroppedWhenItReturnsHere(t *testing.T) {
+	t.Parallel()
 	a, _ := newReplicas(t, replicasPlan{})
 	term := a.lead(1)
 	c := a.connect()
@@ -860,6 +880,7 @@ func TestACancelledTaskAlreadyBackInTheQueueIsAnsweredCanceledAndDroppedWhenItRe
 }
 
 func TestACancelledTaskWhoseAnswerCannotBePublishedAtStandDownIsAnsweredOnceByALaterSweep(t *testing.T) {
+	t.Parallel()
 	a, _ := newReplicas(t, replicasPlan{})
 	term := a.lead(1)
 	c := a.connect()
@@ -883,6 +904,7 @@ func TestACancelledTaskWhoseAnswerCannotBePublishedAtStandDownIsAnsweredOnceByAL
 }
 
 func TestACancelForATaskTheOldLeaderForgotIsLeftToTheNewLeader(t *testing.T) {
+	t.Parallel()
 	onBothBrokerKinds(t, func(t *testing.T, releasesBinds bool) {
 		a, b := newReplicas(t, replicasPlan{releasesBinds: releasesBinds})
 		term := a.lead(1)
@@ -948,6 +970,7 @@ func TestManyFailuresThatCannotBePublishedHoldAStandDownNoLongerThanItsOneDeadli
 }
 
 func TestStoppingWhileAStandDownIsUnderWayWaitsForIt(t *testing.T) {
+	t.Parallel()
 	a, _ := newReplicas(t, replicasPlan{})
 	term := a.lead(1)
 	c := a.connect()
@@ -976,6 +999,7 @@ func TestStoppingWhileAStandDownIsUnderWayWaitsForIt(t *testing.T) {
 }
 
 func TestAStopThatRunsOutOfTimeStillLetsTheStandDownAnswer(t *testing.T) {
+	t.Parallel()
 	a, _ := newReplicas(t, replicasPlan{})
 	term := a.lead(1)
 	c := a.connect()
@@ -1032,6 +1056,7 @@ func standDownHeldWhileItGivesBack(t *testing.T, a *replica, taskID string) (ter
 }
 
 func TestACancelThatArrivesDuringAStandDownIsLeftToTheNewLeader(t *testing.T) {
+	t.Parallel()
 	a, b := newReplicas(t, replicasPlan{})
 	term, answers, letGo := standDownHeldWhileItGivesBack(t, a, "T1")
 
@@ -1059,6 +1084,7 @@ func TestACancelThatArrivesDuringAStandDownIsLeftToTheNewLeader(t *testing.T) {
 }
 
 func TestNoTaskExpiresWhileAStandDownSettlesIt(t *testing.T) {
+	t.Parallel()
 	a, b := newReplicas(t, replicasPlan{})
 	term, answers, letGo := standDownHeldWhileItGivesBack(t, a, "T1")
 

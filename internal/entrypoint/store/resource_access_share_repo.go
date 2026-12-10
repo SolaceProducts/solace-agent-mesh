@@ -16,8 +16,9 @@ import (
 )
 
 const (
-	ResourceTypeProject     = "project"
-	ResourceTypePromptGroup = "prompt_group"
+	ResourceTypeProject       = "project"
+	ResourceTypePromptGroup   = "prompt_group"
+	ResourceTypeArtifactShare = "artifact_share"
 )
 
 type ResourceAccessShareRepo struct {

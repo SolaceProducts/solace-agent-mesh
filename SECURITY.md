@@ -9,5 +9,5 @@ information:
 
 - The Agent Mesh version. The Agent Mesh Desktop Application shows the version in its
   About dialog, and the installer filename contains it, for example
-  `solace-agent-mesh-2.409.2-desktop-free-macos-apple-silicon.dmg`.
+  `solace-agent-mesh-2.409.2-desktop-free-source-macos-apple-silicon.dmg`.
 - The steps to reproduce the vulnerability, and its impact.

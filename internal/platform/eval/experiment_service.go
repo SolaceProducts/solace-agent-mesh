@@ -79,6 +79,7 @@ type ExperimentService struct {
 	registry        *features.Registry
 	workflowTargets *WorkflowTargetValidator
 	fileDeletes     *FileDeletes
+	runAs           RunAsAuthorizer
 	logger          *slog.Logger
 }
 

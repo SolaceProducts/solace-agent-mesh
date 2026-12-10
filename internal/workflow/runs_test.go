@@ -98,8 +98,13 @@ func afterNode() *NodeConfig {
 
 func parkedTask(t *testing.T, w *WorkflowInstance, taskID string) (requestID, executionID string) {
 	t.Helper()
+	return parkedTaskFor(t, w, taskID, callerProps())
+}
+
+func parkedTaskFor(t *testing.T, w *WorkflowInstance, taskID string, props a2a.UserProperties) (requestID, executionID string) {
+	t.Helper()
 	var acks ackCounter
-	req, msg := deliveredRequest(taskID, &acks, false)
+	req, msg := deliveredRequestFor(taskID, props, &acks, false)
 	w.handleTaskRequest(t.Context(), *req, msg)
 	w.wg.Wait()
 	pause := onlyPausedRow(t, w, taskID)
@@ -113,6 +118,7 @@ func parkedTask(t *testing.T, w *WorkflowInstance, taskID string) (requestID, ex
 }
 
 func TestRun_AnswerOnAnotherAWETakesTheParkedRunOver(t *testing.T) {
+	t.Parallel()
 	a, recA := newHILWorkflow(t, gatedCallNode())
 	b, recB, brkB := newPeer(t, a)
 	replies := subscribed(t, brkB, requestAckReplyTo)
@@ -134,6 +140,7 @@ func TestRun_AnswerOnAnotherAWETakesTheParkedRunOver(t *testing.T) {
 }
 
 func TestRun_AnswerRedeliveredAfterItsAWEDiedContinuesTheRun(t *testing.T) {
+	t.Parallel()
 	a, _ := newHILWorkflow(t, gatedCallNode(), afterNode())
 	b, recB, _ := newPeer(t, a)
 	requestID, executionID := parkedTask(t, a, "task-holder-died")
@@ -168,6 +175,7 @@ func TestRun_AnswerRedeliveredAfterItsAWEDiedContinuesTheRun(t *testing.T) {
 }
 
 func TestRun_AnswerRedeliveredWithCheckpointsContinuesFromTheLastStep(t *testing.T) {
+	t.Parallel()
 	a, _ := newHILWorkflow(t, gatedCallNode(), afterNode())
 	a.checkpointRepo = wfstore.NewRunRepo(a.pausedDB)
 	requestID, executionID := parkedTask(t, a, "task-holder-died-checkpointed")
@@ -178,9 +186,11 @@ func TestRun_AnswerRedeliveredWithCheckpointsContinuesFromTheLastStep(t *testing
 	var bAcks ackCounter
 	b.handleWorkflowHILResponse(t.Context(), answerFromQueue(b, requestID, true, &bAcks, false))
 	b.wg.Wait()
-	if !recB.executed() || receiveOn(t, brkB, afterB) == nil {
+	afterRequest := receiveOn(t, brkB, afterB)
+	if !recB.executed() || afterRequest == nil {
 		t.Fatalf("first AWE: tool ran=%v, want the run continued to the step after the approval", recB.executed())
 	}
+	runningAfter := requestIDOf(t, afterRequest)
 	if run := runRowOf(t, b, executionID); run.HeldBy != requestID || slices.Contains(mustOpenPauses(t, run), requestID) {
 		t.Fatalf("run after the approved step = held by %q with open pauses %s, want held by the answer and the pause applied", run.HeldBy, run.OpenPauses)
 	}
@@ -188,18 +198,49 @@ func TestRun_AnswerRedeliveredWithCheckpointsContinuesFromTheLastStep(t *testing
 	c, recC, brkC := newPeer(t, a)
 	c.checkpointRepo = a.checkpointRepo
 	afterC := subscribed(t, brkC, a2a.AgentRequestTopic(c.cfg.Namespace, "afterAgent"))
+	replies := subscribed(t, brkC, requestAckReplyTo)
 	var cAcks ackCounter
 	c.handleWorkflowHILResponse(t.Context(), answerFromQueue(c, requestID, true, &cAcks, true))
 	c.wg.Wait()
 	if recC.executed() {
 		t.Error("the approved tool ran again on the AWE the answer was redelivered to")
 	}
-	if receiveOn(t, brkC, afterC) == nil {
-		t.Error("the step in flight at the death was not dispatched again")
+	restored := c.residentByID(executionID)
+	if cAcks.acks() != 0 || restored == nil {
+		t.Fatalf("redelivered answer acks=%d, run resident=%v; want the answer holding the run here", cAcks.acks(), restored != nil)
 	}
-	if cAcks.acks() != 0 || c.residentByID(executionID) == nil {
-		t.Errorf("redelivered answer acks=%d, run resident=%v; want the answer holding the run here", cAcks.acks(), c.residentByID(executionID) != nil)
+	if routed, node := c.findExecutionForSubTask(runningAfter); routed != restored || node != "after" {
+		t.Fatalf("reply of the step still running at the death routes to %p node %q, want the restored run's node after", routed, node)
 	}
+
+	deliverSubTaskResult(t, c, runningAfter, a2a.TaskStateCompleted)
+	c.wg.Wait()
+	if got := finalState(t, brkC, replies); got != a2a.TaskStateCompleted {
+		t.Errorf("final state after the running step answered = %q, want completed", got)
+	}
+	if again := pendingOn(t, brkC, afterC); again != nil {
+		t.Errorf("the restored run dispatched the step still running at the death again: %s", again.Payload)
+	}
+}
+
+func requestIDOf(t *testing.T, msg *broker.Message) string {
+	t.Helper()
+	var req a2a.Request
+	if err := json.Unmarshal(msg.Payload, &req); err != nil {
+		t.Fatalf("unmarshal agent request: %v", err)
+	}
+	return req.ID
+}
+
+func pendingOn(t *testing.T, brk broker.Broker, q broker.Queue) *broker.Message {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	msg, err := brk.Receive(ctx, q)
+	if err != nil {
+		return nil
+	}
+	return msg
 }
 
 func mustOpenPauses(t *testing.T, run *wfstore.WorkflowRun) []string {
@@ -212,6 +253,7 @@ func mustOpenPauses(t *testing.T, run *wfstore.WorkflowRun) []string {
 }
 
 func TestRun_RequestRedeliveredForAParkedRunIsDropped(t *testing.T) {
+	t.Parallel()
 	a, _ := newHILWorkflow(t, gatedCallNode())
 	b, recB, _ := newPeer(t, a)
 	requestID, executionID := parkedTask(t, a, "task-parked-redelivered")
@@ -236,6 +278,7 @@ func TestRun_RequestRedeliveredForAParkedRunIsDropped(t *testing.T) {
 }
 
 func TestRun_RequestRedeliveredForARunItHeldStartsOver(t *testing.T) {
+	t.Parallel()
 	a, _ := newHILWorkflow(t, gatedCallNode(), otherAgentNode())
 	b, _, _ := newPeer(t, a)
 	const taskID = "task-held-redelivered"
@@ -265,6 +308,7 @@ func TestRun_RequestRedeliveredForARunItHeldStartsOver(t *testing.T) {
 }
 
 func TestRun_DeadlineOfAParkedRunEndsItOnTheAWEThatTakesIt(t *testing.T) {
+	t.Parallel()
 	a, _ := newHILWorkflow(t, gatedCallNode())
 	b, recB, brkB := newPeer(t, a)
 	deadlines := subscribed(t, a.svc.Broker(), a2a.WorkflowDeadlineSubscription("test-ns", "wf"))
@@ -293,6 +337,7 @@ func TestRun_DeadlineOfAParkedRunEndsItOnTheAWEThatTakesIt(t *testing.T) {
 }
 
 func TestRun_CancelOfAParkedRunEndsItOnTheAWEThatTakesIt(t *testing.T) {
+	t.Parallel()
 	a, _ := newHILWorkflow(t, gatedCallNode())
 	b, recB, brkB := newPeer(t, a)
 	replies := subscribed(t, brkB, requestAckReplyTo)
@@ -319,6 +364,7 @@ func TestRun_CancelOfAParkedRunEndsItOnTheAWEThatTakesIt(t *testing.T) {
 }
 
 func TestRun_ParkWriteFailureKeepsTheRequestAndRetries(t *testing.T) {
+	t.Parallel()
 	a, _ := newHILWorkflow(t, gatedCallNode())
 	if _, err := a.pausedDB.ExecContext(t.Context(),
 		`CREATE TRIGGER fail_park BEFORE UPDATE ON workflow_checkpoint BEGIN SELECT RAISE(ABORT, 'store down'); END`); err != nil {
@@ -354,6 +400,7 @@ func identitySealer(t *testing.T, key string) auth.CredentialService {
 }
 
 func TestRun_CallerTokenIsStoredSealedAndRestored(t *testing.T) {
+	t.Parallel()
 	const token = "eyJ.caller-token.sig"
 	const key = "primary-key-1234567890ab"
 	w, brk := newHILInstance(t)
@@ -397,6 +444,7 @@ func TestRun_CallerTokenIsStoredSealedAndRestored(t *testing.T) {
 }
 
 func TestStopForReplace_LeavesRunningRunForTheNewCopy(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{
 		Name:      "replace-handover",
 		Namespace: "test-ns",
@@ -428,12 +476,17 @@ func TestStopForReplace_LeavesRunningRunForTheNewCopy(t *testing.T) {
 	if got := cancelRequestsTo(msgs, a2a.AgentRequestTopic("test-ns", "stepAgent")); got != 0 {
 		t.Errorf("%d tasks/cancel sent to the running step, want 0", got)
 	}
-	if got := removalCards(msgs); got != 1 {
-		t.Errorf("%d removal cards, want 1", got)
+	if got := removalCards(msgs); got != 0 {
+		t.Errorf("%d removal cards published by the replace stop, want none before the new copy starts", got)
+	}
+	w.PublishRemovalCard(t.Context())
+	if got := removalCards(brk.snapshot()); got != 1 {
+		t.Errorf("%d removal cards after the stopped copy retired its card, want 1", got)
 	}
 }
 
 func TestRun_AnswerWrittenWhileRunningIsAppliedAtThePark(t *testing.T) {
+	t.Parallel()
 	w, rec := newHILWorkflow(t, gatedCallNode(), otherAgentNode())
 	const taskID = "task-answer-at-park"
 	var acks ackCounter
@@ -462,13 +515,14 @@ func TestRun_AnswerWrittenWhileRunningIsAppliedAtThePark(t *testing.T) {
 }
 
 func TestStop_KeepsTheRequestOfARunNotParked(t *testing.T) {
+	t.Parallel()
 	w, _ := newHILWorkflow(t, gatedCallNode(), otherAgentNode())
 	var acks ackCounter
 	req, msg := deliveredRequest("task-stop-held", &acks, false)
 	w.handleTaskRequest(t.Context(), *req, msg)
 	w.wg.Wait()
 
-	w.failInFlightExecutions()
+	w.failInFlightExecutions(false)
 	w.settleRequestsLeftOnStop()
 
 	if acks.acks() != 0 {
@@ -511,6 +565,7 @@ func TestStopForReplace_ToolCutByTheReplaceDoesNotEndTheRun(t *testing.T) {
 }
 
 func TestRegisterExecution_IndexesTheRebuiltRunsSubTasks(t *testing.T) {
+	t.Parallel()
 	w, _ := newHILInstance(t)
 	state := NewExecutionState("wf", "exec-index")
 	state.AddPending("ask")

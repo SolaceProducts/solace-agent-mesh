@@ -188,7 +188,7 @@ var auditResources = map[string]bool{
 	entplatform.AuditResourceSystemUserToolAuth: true,
 }
 
-var knownGates = map[Gate]bool{GateAPIKeyRead: true, GateAPIKeyWrite: true, GateRBACWrite: true, GateSuperAdminRead: true, GateSignedIn: true, GatePublic: true, GateBudgetAssign: true, GateBudgetDelete: true, GateUsageRead: true, GateLinkAgentRotateToken: true}
+var knownGates = map[Gate]bool{GateAPIKeyRead: true, GateAPIKeyWrite: true, GateRBACWrite: true, GateSuperAdminRead: true, GateSuperAdminWrite: true, GateSignedIn: true, GatePublic: true, GateBudgetAssign: true, GateBudgetDelete: true, GateUsageRead: true, GateLinkAgentRotateToken: true}
 
 type keyPathVar = compliancetest.KeyPathVar
 
@@ -198,9 +198,6 @@ func complianceConfig() compliancetest.Config {
 		gates[gate] = gateDocs[gate].Text
 	}
 	scopes := catalogScopes()
-	for scope := range unofferedBudgetScopes {
-		scopes[scope] = true
-	}
 	return compliancetest.Config{
 		Scopes:               scopes,
 		Gates:                gates,
@@ -214,22 +211,8 @@ func complianceConfig() compliancetest.Config {
 	}
 }
 
-var unofferedBudgetScopes = map[string]bool{
-	rbac.ScopeBudgetCreate: true,
-	rbac.ScopeBudgetUpdate: true,
-	rbac.ScopeBudgetDelete: true,
-	rbac.ScopeBudgetAssign: true,
-}
-
-func TestUnofferedBudgetScopesAreTheUnassignableOnes(t *testing.T) {
-	for scope := range unofferedBudgetScopes {
-		if !rbac.IsUnassignableScope(scope) {
-			t.Errorf("%s is exempt from the catalog check but is assignable", scope)
-		}
-	}
-}
-
 func TestV2Compliance(t *testing.T) {
+	t.Setenv(features.EnvVarName(features.KeyLiveAgents), "true")
 	t.Setenv(features.EnvVarName(features.KeyEventCatalog), "true")
 	core, deps := newTestCore(t)
 	routes := routeTable(deps, core, core.Logger())

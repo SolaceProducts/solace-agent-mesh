@@ -169,7 +169,6 @@ var resultLevelToolFailures = map[string]bool{
 	taxonomy.DispatchClassValidation:       true,
 	string(remotetool.ErrInvalidRequest):   true,
 	string(remotetool.ErrArtifactNotFound): true,
-	taxonomy.DispatchClassCanceled:         true,
 	taxonomy.DispatchClassAuthRequired:     true,
 	taxonomy.DispatchClassBackend4xx:       true,
 }
@@ -192,6 +191,9 @@ func toolFailureLevelFor(event auth.ToolExecutionEvent) slog.Level {
 }
 
 func toolFailureLevel(code string) slog.Level {
+	if code == taxonomy.DispatchClassCanceled {
+		return slog.LevelInfo
+	}
 	if resultLevelToolFailures[code] {
 		return slog.LevelWarn
 	}
@@ -285,6 +287,18 @@ func (l *StructuredLogger) LogActivationChange(_ context.Context, event auth.Act
 		"subject", event.Subject,
 		"freeModelTerms", event.FreeModelTerms,
 		"agreementId", event.AgreementID,
+	)
+}
+
+func (l *StructuredLogger) LogVolumeChange(_ context.Context, event auth.VolumeChangeEvent) {
+	l.logger.Info("volume changed",
+		"seq", l.nextSeq(),
+		"actor", event.Actor,
+		"volumeID", event.VolumeID,
+		"action", event.Action,
+		"ownerID", event.OwnerID,
+		"creatorType", event.CreatorType,
+		"creatorName", event.CreatorName,
 	)
 }
 

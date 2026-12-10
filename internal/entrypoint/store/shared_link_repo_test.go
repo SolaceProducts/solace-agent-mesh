@@ -131,7 +131,7 @@ func TestSharedLinkRepo_Update(t *testing.T) {
 	link.AllowedDomains = &domains
 	link.RequireAuthentication = true
 
-	if err := repo.Update(ctx, link); err != nil {
+	if err := repo.Update(ctx, link, nil); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
 

@@ -27,7 +27,8 @@ type EventsRequest struct {
 const userInputFlowText = "When an agent needs the user's input, a status_update event carries a data part of type user_input_request with a request_id, an expires_at time, a source (ask_user_question or tool_approval) and the surface to render. " +
 	"The task then waits. Answer it with PUT /tasks/{id}/userInput, using the same request_id, or read it again with GET /tasks/{id}/pendingInput if the client reloaded. " +
 	"Once the answer is accepted, the stream carries a working status_update whose data part has type user_input_response, the same request_id and the status that was sent, and the task carries on. " +
-	"A question that expires sends no event: the task carries on as if it had gone unanswered. "
+	"A task can wait on several questions at once, and each is answered on its own. " +
+	"When a question closes another way, the stream carries the same user_input_response event: with status timed_out when the question expires and the task carries on as if it had gone unanswered, and with the status the user chose when it was answered somewhere else, such as the Agent Mesh inbox. "
 
 const toolAuthFlowText = "When a tool needs the user to sign in to another service, a status_update event carries a data part of type authentication_required with an auth_uri. " +
 	"Open auth_uri with window.open, because a page the client did not open itself cannot close itself afterwards. The identity provider then calls the gateway's callback at /api/v1/auth/tool/callback. " +
@@ -106,6 +107,7 @@ func EventRoutes(deps Deps) []apicontract.Route {
 			Stability: apicontract.StabilityDraft,
 			Doc: apicontract.Doc{ID: "getChatTaskPendingInput", Summary: "Get the question a task is waiting on",
 				Text: "Returns the question a running task has asked the user and is waiting for, so a client that was away, such as after a page reload, can show it again. " +
+					"When the task waits on several questions, this returns the one asked first; answer it and read again for the next. " +
 					"Only questions are returned here: a task paused for sign-in is finished through its own sign-in flow, not this route. " +
 					"Answers 204 with no body when the task is waiting on no question, has ended, or is one the caller may not read.",
 				Tag: tasksTag},

@@ -91,6 +91,21 @@ func TestRedactURL(t *testing.T) {
 			"//xxxxx@host/path",
 		},
 		{
+			"schemeless host with credentials masked",
+			"user:secret@collector.example.com:4317",
+			"xxxxx@collector.example.com:4317",
+		},
+		{
+			"schemeless host with unencoded @ in password masked through the last @",
+			"user:p@ss@collector.example.com:4317",
+			"xxxxx@collector.example.com:4317",
+		},
+		{
+			"schemeless host and port untouched",
+			"collector.example.com:4317",
+			"collector.example.com:4317",
+		},
+		{
 			"plain path untouched",
 			"specs/petstore.yaml",
 			"specs/petstore.yaml",

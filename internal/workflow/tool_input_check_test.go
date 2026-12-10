@@ -21,6 +21,7 @@ var getShipmentTarget = ToolInputTarget{
 }
 
 func TestToolInputProblem_FatalWhenARequiredParameterIsNotNamed(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name  string
 		input map[string]any
@@ -72,6 +73,7 @@ func TestToolInputProblem_FatalWhenARequiredParameterIsNotNamed(t *testing.T) {
 }
 
 func TestToolInputProblem_AnUndeclaredKeyAloneIsReportedNotFatal(t *testing.T) {
+	t.Parallel()
 	p := ToolInputProblem(getShipmentTarget, map[string]any{"tracking": "{{workflow.input.tracking}}", "tracking_number": "x"})
 	if p == nil {
 		t.Fatal("want a problem, got none")
@@ -87,6 +89,7 @@ func TestToolInputProblem_AnUndeclaredKeyAloneIsReportedNotFatal(t *testing.T) {
 }
 
 func TestToolInputProblem_NothingToReport(t *testing.T) {
+	t.Parallel()
 	cases := map[string]map[string]any{
 		"no input: at all, so the node is fed its dependency's output": nil,
 		"coalesce as the whole input":                                  {"coalesce": []any{"{{a.output}}", "{{b.output}}"}},
@@ -106,6 +109,7 @@ func TestToolInputProblem_NothingToReport(t *testing.T) {
 }
 
 func TestToolInputProblem_OperationsWithABodyOrNoParameters(t *testing.T) {
+	t.Parallel()
 	create := ToolInputTarget{
 		NodeID: "create", Connector: "carrier-api", ToolName: "create_shipment",
 		Params: []ToolParam{{Name: "destination", Required: true}, {Name: "note"}},
@@ -128,6 +132,7 @@ func TestToolInputProblem_OperationsWithABodyOrNoParameters(t *testing.T) {
 }
 
 func TestToolInputProblem_ToolDeclaredInToolsListHasNoConnectorInTheSubject(t *testing.T) {
+	t.Parallel()
 	p := ToolInputProblem(ToolInputTarget{NodeID: "n", ToolName: "t", Params: []ToolParam{{Name: "a", Required: true}}}, map[string]any{})
 	if p == nil || strings.Contains(p.Message, "connector") || !strings.Contains(p.Message, `calls tool "t"`) {
 		t.Fatalf("message = %v", p)

@@ -293,11 +293,12 @@ func TestLinkAgents_SecretsDiffSaysWhetherAReplaceWouldKeepTheStoredDigestAndWak
 			wantMatch: map[string]bool{"tokenSha256": true, "wake.clientSecret": true, "wake.headers": false},
 		},
 	}
+	shared := newEntrypointAPI(t, nil)
+	door := shared.createAgentLink("partner-link")
+	link := createLinkAgent(shared, with(linkAgentBody("Claims Desk", door.ID), "tokenSha256", callersTokenDigest))
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			api := newEntrypointAPI(t, nil)
-			door := api.createAgentLink("partner-link")
-			link := createLinkAgent(api, with(linkAgentBody("Claims Desk", door.ID), "tokenSha256", callersTokenDigest))
+			api := shared.forRow(t)
 
 			rec := api.call(http.MethodPut, "/linkAgents/"+link.ID+"/secretsDiff", map[string]any{"values": tt.values})
 
@@ -342,7 +343,7 @@ func TestLinkAgents_Lifecycle(t *testing.T) {
 		ID: created.ID, Type: "linkAgent", Name: "Claims Desk", InstanceName: "agent_" + strings.ReplaceAll(created.ID, "-", "_"),
 		Description: new("Link agent the test registers."), EntrypointID: door.ID,
 		ConnectPath: "/gw/" + door.ID + "/v1/connect", TokenPrefix: created.TokenPrefix,
-		Enabled: true, Owner: new("alice@example.com"), Peers: []string{"policy-desk"},
+		Enabled: true, Owner: new("alice@example.com"), Peers: []string{"policy-desk"}, AllowedToolScopes: []string{},
 		Wake: &LinkAgentWake{URL: "https://runtime.example.com/invocations", TokenURL: new("https://idp.example.com/oauth2/token"),
 			ClientID: new("claims-client"), ClientSecret: new("<REDACTED>"), Headers: map[string]string{"X-Api-Key": "<REDACTED>"}, TimeoutSeconds: 900, OnStart: true},
 		DeploymentStatus: "not_deployed", RuntimeStatus: RuntimeStatus{Status: "stopped", Problems: []RuntimeProblem{}},
@@ -377,7 +378,7 @@ func TestLinkAgents_Lifecycle(t *testing.T) {
 	expectStatus(t, replaced, http.StatusOK)
 	wantReplaced := LinkAgent{
 		ID: created.ID, Type: "linkAgent", Name: "Policy Desk", InstanceName: created.InstanceName, EntrypointID: door.ID,
-		ConnectPath: created.ConnectPath, TokenPrefix: created.TokenPrefix, Enabled: true, Peers: []string{},
+		ConnectPath: created.ConnectPath, TokenPrefix: created.TokenPrefix, Enabled: true, Peers: []string{}, AllowedToolScopes: []string{},
 		DeploymentStatus: "not_deployed", RuntimeStatus: RuntimeStatus{Status: "stopped", Problems: []RuntimeProblem{}},
 		CreatedBy: created.CreatedBy, UpdatedBy: created.UpdatedBy, CreatedTime: created.CreatedTime,
 	}
@@ -412,6 +413,52 @@ func TestLinkAgents_Lifecycle(t *testing.T) {
 	expectStatus(t, api.call(http.MethodDelete, "/linkAgents/"+created.ID, nil), http.StatusNoContent)
 	expectStatus(t, api.call(http.MethodGet, "/linkAgents/"+created.ID, nil), http.StatusNotFound)
 	expectStatus(t, api.call(http.MethodPut, "/linkAgents/"+created.ID+"/rotateToken", nil), http.StatusNotFound)
+}
+
+func TestLinkAgents_AllowedToolScopesAreStoredShownDeployedAndClearedByAReplaceThatLeavesThemOut(t *testing.T) {
+	api := newEntrypointAPI(t, nil)
+	door := api.createAgentLink("partner-link")
+	allowed := []string{"tool:claims_*:invoke", "agent:claims:use"}
+	body := linkAgentBody("Claims Desk", door.ID)
+	body["allowedToolScopes"] = allowed
+
+	created := createLinkAgent(api, body)
+	if diff := cmp.Diff(allowed, created.AllowedToolScopes); diff != "" {
+		t.Errorf("created allowedToolScopes mismatch (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(allowed, decodeData[LinkAgent](t, api.call(http.MethodGet, "/linkAgents/"+created.ID, nil)).AllowedToolScopes); diff != "" {
+		t.Errorf("read allowedToolScopes mismatch (-want +got):\n%s", diff)
+	}
+
+	expectStatus(t, api.deploy(door.ID), http.StatusCreated)
+	expectStatus(t, deployLinkAgent(api, created.ID, "deploy"), http.StatusCreated)
+	deployed := decodeData[LinkAgent](t, api.call(http.MethodGet, "/linkAgents/"+created.ID, nil)).Deployed
+	if deployed == nil {
+		t.Fatal("the deployed link agent has no deployed snapshot")
+	}
+	if diff := cmp.Diff(allowed, deployed.AllowedToolScopes); diff != "" {
+		t.Errorf("deployed.allowedToolScopes mismatch (-want +got):\n%s", diff)
+	}
+
+	narrowed := api.call(http.MethodPut, "/linkAgents/"+created.ID, map[string]any{
+		"name": "Claims Desk", "entrypointId": door.ID, "allowedToolScopes": []string{"agent:claims:use"}})
+	expectStatus(t, narrowed, http.StatusOK)
+	if diff := cmp.Diff([]string{"agent:claims:use"}, decodeData[LinkAgent](t, narrowed).AllowedToolScopes); diff != "" {
+		t.Errorf("replaced allowedToolScopes mismatch (-want +got):\n%s", diff)
+	}
+
+	leftOut := api.call(http.MethodPut, "/linkAgents/"+created.ID, map[string]any{"name": "Claims Desk", "entrypointId": door.ID})
+	expectStatus(t, leftOut, http.StatusOK)
+	cleared := decodeData[LinkAgent](t, leftOut)
+	if diff := cmp.Diff([]string{}, cleared.AllowedToolScopes); diff != "" {
+		t.Errorf("allowedToolScopes after a replace that leaves them out mismatch (-want +got):\n%s", diff)
+	}
+	if cleared.Deployed == nil {
+		t.Fatal("the replaced link agent has no deployed snapshot")
+	}
+	if diff := cmp.Diff(allowed, cleared.Deployed.AllowedToolScopes); diff != "" {
+		t.Errorf("deployed.allowedToolScopes changed before the next deployment (-want +got):\n%s", diff)
+	}
 }
 
 func TestLinkAgents_ReplaceKeepsAWakeSecretTheRequestLeavesOutOrRedacts(t *testing.T) {
@@ -650,12 +697,13 @@ func TestLinkAgents_RefusedRequests(t *testing.T) {
 			wantDetails: nil,
 		},
 	}
+	shared := newEntrypointAPI(t, nil)
+	door := shared.createAgentLink("partner-link")
+	slack := shared.createSlack("team-slack")
+	shared.createLinkAgentWithDigest("Taken Agent", door.ID, takenTokenDigest)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			api := newEntrypointAPI(t, nil)
-			door := api.createAgentLink("partner-link")
-			slack := api.createSlack("team-slack")
-			api.createLinkAgentWithDigest("Taken Agent", door.ID, takenTokenDigest)
+			api := shared.forRow(t)
 			body := map[string]any{}
 			for key, value := range tt.body {
 				switch value {

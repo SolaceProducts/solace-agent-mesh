@@ -30,7 +30,7 @@ func (h *messageHandler) accessibleProject(ctx context.Context, projectID, userI
 		return project, nil
 	}
 	if svc := h.core.ProjectSharing(); svc != nil {
-		hasAccess, err := svc.HasViewAccess(ctx, projectID, userID)
+		hasAccess, err := hasSharedProjectAccess(ctx, svc, projectID, userID)
 		if err != nil {
 			return nil, err
 		}
@@ -48,7 +48,7 @@ func injectProjectContext(msg *a2a.Message, project *store.Project) {
 	framing := buildProjectContext(project)
 	for i := range msg.Parts {
 		if msg.Parts[i].Kind == "text" {
-			msg.Parts[i].Text = framing + "\n\nUSER QUERY:\n" + msg.Parts[i].Text
+			msg.Parts[i].Text = framing + a2a.ProjectQueryMarker + msg.Parts[i].Text
 			return
 		}
 	}
@@ -56,7 +56,7 @@ func injectProjectContext(msg *a2a.Message, project *store.Project) {
 }
 
 func buildProjectContext(project *store.Project) string {
-	parts := []string{fmt.Sprintf("You are working in the project workspace: %q", project.Name)}
+	parts := []string{fmt.Sprintf("%s %q", a2a.ProjectFramingPrefix, project.Name)}
 	if project.SystemPrompt != nil {
 		if sp := strings.TrimSpace(*project.SystemPrompt); sp != "" {
 			parts = append(parts, "\n"+sp)

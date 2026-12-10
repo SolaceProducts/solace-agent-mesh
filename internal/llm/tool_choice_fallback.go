@@ -46,7 +46,7 @@ func ChatCompletionWithToolChoiceFallback(
 		return resp, err
 	}
 	if choices.Mark(memoKey) && logger != nil {
-		logger.Warn("model refused a forced tool choice; leaving the choice to it",
+		logger.WarnContext(ctx, "model refused a forced tool choice; leaving the choice to it",
 			"policyKey", memoKey, "toolChoice", req.ToolChoice, "error", err)
 	}
 	req.ToolChoice = ""

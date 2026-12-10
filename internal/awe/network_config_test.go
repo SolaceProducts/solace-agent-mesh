@@ -71,33 +71,6 @@ func TestParseNetworkPolicies_EmptyAllowlistAcceptedAtParseTime(t *testing.T) {
 	}
 }
 
-func TestParseVolumeSlots_AllowExecPropagates(t *testing.T) {
-	raw := []any{
-		map[string]any{
-			"name":       "project",
-			"provision":  "prompt_user",
-			"allow_exec": true,
-		},
-		map[string]any{
-			"name":      "docs",
-			"provision": "prompt_user",
-		},
-	}
-	slots, err := parseVolumeSlots(raw)
-	if err != nil {
-		t.Fatalf("parseVolumeSlots: %v", err)
-	}
-	if len(slots) != 2 {
-		t.Fatalf("want 2 slots, got %d", len(slots))
-	}
-	if !slots[0].AllowExec {
-		t.Errorf("project slot should have AllowExec=true")
-	}
-	if slots[1].AllowExec {
-		t.Errorf("docs slot should default to AllowExec=false")
-	}
-}
-
 func TestExtractNetworkBindings_PerToolMapping(t *testing.T) {
 	entries := []hilEntryRecord{
 		{

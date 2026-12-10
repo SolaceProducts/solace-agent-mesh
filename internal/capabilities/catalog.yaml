@@ -52,7 +52,7 @@ capabilities:
 
   - key: google_chat_gateway
     name: Google Chat Entrypoint
-    description: "Let people reach agents from Google Chat direct messages, spaces and group chats through a Google Workspace Chat app. Early Access on all platforms."
+    description: "Let people reach agents from Google Chat direct messages, spaces and group chats through a Google Workspace Chat app. Early Access on all platforms; on by default, and off wherever the google_chat_gateway flag is turned off."
     maturity: early_access
 
   - key: agent_link_gateway
@@ -81,3 +81,8 @@ capabilities:
     name: Web Search Connector
     description: "Let AI agents search the web through Tavily or Exa and cite their sources. Early Access on all platforms."
     maturity: early_access
+
+  - key: mcp_aws_context_connector
+    name: AWS Context Connector
+    description: "Let AI agents answer from an AWS Context agent context, signing with the agent's AWS identity or each user's own AWS sign-in. Experimental on all platforms."
+    maturity: experimental

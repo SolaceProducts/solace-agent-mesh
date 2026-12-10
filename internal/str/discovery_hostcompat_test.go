@@ -205,6 +205,9 @@ tools:
 	if !strings.Contains(failures[0], "cannot run on this host") || !strings.Contains(failures[0], "exec format error") {
 		t.Errorf("failure should carry the arch-mismatch self-diagnosis; got %q", failures[0])
 	}
+	if !p.discoveryPartial {
+		t.Error("a program whose --schema could not run left the discovered list counted as complete")
+	}
 }
 
 func TestDiscoverToolsInto_ExecFormatError_CarriesHint(t *testing.T) {

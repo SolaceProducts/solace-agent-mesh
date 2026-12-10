@@ -40,6 +40,7 @@ func (sharedNameWriterTool) Execute(ctx context.Context, args map[string]any, tc
 }
 
 func TestMapIterationsReadTheirOwnCreatedArtifact(t *testing.T) {
+	t.Parallel()
 	items := []any{"A", "B", "C", "D", "E", "F"}
 	art := &artifact.ScopedService{Inner: memory.New(), Scope: "namespace", Namespace: "ns"}
 	brk := broker.NewDevBroker()

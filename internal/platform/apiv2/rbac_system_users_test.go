@@ -7,12 +7,14 @@ package apiv2
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
 	"sync"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/google/uuid"
 
 	entplatform "github.com/SolaceProducts/solace-agent-mesh/internal/platform/admin"
@@ -29,6 +31,25 @@ func (a *entrypointAPI) createSystemUser(name string, roleIDs ...string) Service
 	created := decodeData[ServiceAccount](a.t, rec)
 	expectLocation(a.t, rec, "/rbac/serviceAccounts/"+created.ID)
 	return created
+}
+
+func (a *entrypointAPI) serviceAccountDependents(id string) *ServiceAccountDependents {
+	a.t.Helper()
+	rec := a.call(http.MethodGet, "/rbac/serviceAccounts/"+id+"?expand=dependents", nil)
+	expectStatus(a.t, rec, http.StatusOK)
+	return decodeData[ServiceAccount](a.t, rec).Dependents
+}
+
+func (a *entrypointAPI) builtinServiceAccountID(sub string) string {
+	a.t.Helper()
+	page := decodeList[ServiceAccount](a.t, a.call(http.MethodGet, "/rbac/serviceAccounts?pageSize=100", nil))
+	for _, account := range page.Data {
+		if account.Sub == sub {
+			return account.ID
+		}
+	}
+	a.t.Fatalf("list %v lacks %s", systemUserNames(page.Data), sub)
+	return ""
 }
 
 func systemUserNames(users []ServiceAccount) []string {
@@ -140,6 +161,172 @@ func TestSystemUsers_BuiltinsAre409(t *testing.T) {
 		http.StatusConflict, msgBuiltinSystemUser)
 }
 
+func TestSystemUsers_DeleteRefusedWhileSomethingRunsAsItOrNamesIt(t *testing.T) {
+	logs := captureLogs(t)
+	api := newRBACAPI(t)
+	role := api.createRole("su-role")
+	webhook := api.createSystemUser("webhook", role.ID)
+	api.createSystemUser("other", role.ID)
+
+	gateways := store.NewGatewayRepo(api.core.DB())
+	seedEntrypoint := func(name, gwType, values string) string {
+		t.Helper()
+		gw := &store.Gateway{Name: name, Type: gwType, Values: &values, CreatedBy: "test", UpdatedBy: "test"}
+		if err := gateways.Create(t.Context(), gw); err != nil {
+			t.Fatalf("seed entrypoint: %v", err)
+		}
+		return gw.ID
+	}
+	dependents := []string{
+		seedEntrypoint("support-entrypoint", "webhook", `{"runAs":"webhook"}`),
+		seedEntrypoint("alerts-entrypoint", "event_mesh", `{"event_rules":[{"name":"a","runAs":"other"},{"name":"b","runAs":"system:webhook"}]}`),
+		seedEntrypoint("billing-entrypoint", "slack", `{"run_as":"system:webhook"}`),
+		seedEntrypoint("real-user-entrypoint", "slack", `{"run_as":"system:webhook","use_user_identity_in_channels":true}`),
+	}
+	seedEntrypoint("unrelated-entrypoint", "mcp", `{"runAs":"other"}`)
+	repointedID := seedEntrypoint("repointed-entrypoint", "webhook", `{"runAs":"other"}`)
+	deployments := store.NewGatewayDeploymentRepo(api.core.DB())
+	var deployedAt int64
+	seedDeployment := func(action, snapshot string, dataSnapshot *string) {
+		t.Helper()
+		deployedAt++
+		d := &store.GatewayDeployment{GatewayID: repointedID, Status: "success", Action: action, GatewayConfigSnapshot: &snapshot, GatewayDataSnapshot: dataSnapshot, CreatedBy: "test", CreatedTime: deployedAt}
+		if err := deployments.Create(t.Context(), d); err != nil {
+			t.Fatalf("seed deployment: %v", err)
+		}
+	}
+	renderedRunningAsWebhook := "apps:\n  - name: repointed\n    app_config:\n      run_as: webhook\n"
+	seedDeployment("deploy", renderedRunningAsWebhook, nil)
+	runAs := "system:webhook"
+	experiment := &store.EvalExperiment{Name: "nightly", TargetAgent: "agent", RunAs: &runAs, CreatedBy: "test", UpdatedBy: "test"}
+	if err := store.NewEvalExperimentRepo(api.core.DB()).Create(t.Context(), experiment, nil); err != nil {
+		t.Fatalf("seed experiment: %v", err)
+	}
+
+	path := "/rbac/serviceAccounts/" + webhook.ID
+	if plain := decodeData[ServiceAccount](t, api.call(http.MethodGet, path, nil)); plain.Dependents != nil {
+		t.Errorf("dependents without expand = %+v, want null", plain.Dependents)
+	}
+	wantDependents := &ServiceAccountDependents{
+		Entrypoints: []ServiceAccountEntrypoint{
+			{ID: dependents[1], Name: "alerts-entrypoint", EntrypointType: "event_mesh", Saved: true},
+			{ID: dependents[2], Name: "billing-entrypoint", EntrypointType: "slack", Saved: true},
+			{ID: dependents[3], Name: "real-user-entrypoint", EntrypointType: "slack"},
+			{ID: repointedID, Name: "repointed-entrypoint", EntrypointType: "webhook", Deployed: true},
+			{ID: dependents[0], Name: "support-entrypoint", EntrypointType: "webhook", Saved: true},
+		},
+		EvaluationExperiments: []EvaluationExperimentRef{{ID: experiment.ID, Name: "nightly"}},
+	}
+	if diff := cmp.Diff(wantDependents, api.serviceAccountDependents(webhook.ID)); diff != "" {
+		t.Errorf("dependents (-want +got):\n%s", diff)
+	}
+	expectMessage(t, api.call(http.MethodDelete, path, nil), http.StatusConflict,
+		`The service account is in use by entrypoints "alerts-entrypoint", "billing-entrypoint", "real-user-entrypoint", "repointed-entrypoint", and "support-entrypoint", and by evaluation experiment "nightly". To delete this service account, first delete them or set them to run as another service account. An entrypoint you have already changed must also be redeployed, because a deployed entrypoint keeps running as this service account until then.`)
+	if !loggedRBACAudit(logs.String(), "rejected", entplatform.AuditResourceSystemUser, webhook.ID) {
+		t.Errorf("no rejected audit entry for a refused system user delete:\n%s", logs.String())
+	}
+
+	for _, id := range dependents {
+		if err := gateways.Delete(t.Context(), id); err != nil {
+			t.Fatalf("delete entrypoint: %v", err)
+		}
+	}
+	repointedAndNightlyInUse := `The service account is in use by entrypoint "repointed-entrypoint", and by evaluation experiment "nightly". To delete this service account, first delete them or set them to run as another service account. An entrypoint you have already changed must also be redeployed, because a deployed entrypoint keeps running as this service account until then.`
+	expectMessage(t, api.call(http.MethodDelete, path, nil), http.StatusConflict, repointedAndNightlyInUse)
+
+	seedDeployment("undeploy", renderedRunningAsWebhook, nil)
+	expectMessage(t, api.call(http.MethodDelete, "/rbac/systemUsers/"+webhook.ID, nil), http.StatusConflict,
+		`The service account is in use by evaluation experiment "nightly". To delete this service account, first delete that evaluation experiment or set it to run as another service account.`)
+
+	deployedValuesRunningAsWebhook := `{"name":"repointed-entrypoint","type":"webhook","values":{"runAs":"webhook"}}`
+	seedDeployment("deploy", "apps:\n  - name: repointed\n    app_config:\n      gateway_id: repointed\n", &deployedValuesRunningAsWebhook)
+	expectMessage(t, api.call(http.MethodDelete, path, nil), http.StatusConflict, repointedAndNightlyInUse)
+	seedDeployment("undeploy", renderedRunningAsWebhook, nil)
+
+	savedOnlyID := seedEntrypoint("saved-only-entrypoint", "webhook", `{"runAs":"webhook"}`)
+	expectMessage(t, api.call(http.MethodDelete, path, nil), http.StatusConflict,
+		`The service account is in use by entrypoint "saved-only-entrypoint", and by evaluation experiment "nightly". To delete this service account, first delete them or set them to run as another service account.`)
+	expectStatus(t, api.call(http.MethodGet, path, nil), http.StatusOK)
+
+	if err := gateways.Delete(t.Context(), savedOnlyID); err != nil {
+		t.Fatalf("delete entrypoint: %v", err)
+	}
+	if err := store.NewEvalExperimentRepo(api.core.DB()).Delete(t.Context(), experiment.ID, nil); err != nil {
+		t.Fatalf("delete experiment: %v", err)
+	}
+	seedEntrypoint("mcp-identity-entrypoint", "mcp", `{"runAs":"webhook","enableAuth":"false","defaultUserIdentity":"billing-bot"}`)
+	expectMessage(t, api.call(http.MethodDelete, path, nil), http.StatusConflict,
+		`The service account is in use by entrypoint "mcp-identity-entrypoint". To delete this service account, first delete that entrypoint or set it to run as another service account.`)
+}
+
+func TestSystemUsers_DefaultAccountDependentsIncludeEmptyRunAsSavedOrDeployed(t *testing.T) {
+	api := newRBACAPI(t)
+	empty := `{}`
+	gw := &store.Gateway{Name: "anonymous-webhook", Type: "webhook", Values: &empty, CreatedBy: "test", UpdatedBy: "test"}
+	if err := store.NewGatewayRepo(api.core.DB()).Create(t.Context(), gw); err != nil {
+		t.Fatalf("seed entrypoint: %v", err)
+	}
+	named := `{"runAs":"someone-else"}`
+	other := &store.Gateway{Name: "named-webhook", Type: "webhook", Values: &named, CreatedBy: "test", UpdatedBy: "test"}
+	if err := store.NewGatewayRepo(api.core.DB()).Create(t.Context(), other); err != nil {
+		t.Fatalf("seed entrypoint: %v", err)
+	}
+	repointed := &store.Gateway{Name: "repointed-webhook", Type: "webhook", Values: &named, CreatedBy: "test", UpdatedBy: "test"}
+	if err := store.NewGatewayRepo(api.core.DB()).Create(t.Context(), repointed); err != nil {
+		t.Fatalf("seed entrypoint: %v", err)
+	}
+	renderedWithoutRunAs := "apps:\n  - name: repointed\n    app_config:\n      gateway_id: repointed\n"
+	deployedUnset := `{"name":"repointed-webhook","type":"webhook","values":{}}`
+	deployment := &store.GatewayDeployment{GatewayID: repointed.ID, Status: "success", Action: "deploy", GatewayConfigSnapshot: &renderedWithoutRunAs, GatewayDataSnapshot: &deployedUnset, CreatedBy: "test", CreatedTime: 1}
+	if err := store.NewGatewayDeploymentRepo(api.core.DB()).Create(t.Context(), deployment); err != nil {
+		t.Fatalf("seed deployment: %v", err)
+	}
+
+	want := &ServiceAccountDependents{
+		Entrypoints: []ServiceAccountEntrypoint{
+			{ID: gw.ID, Name: "anonymous-webhook", EntrypointType: "webhook", Saved: true},
+			{ID: repointed.ID, Name: "repointed-webhook", EntrypointType: "webhook", Deployed: true},
+		},
+		EvaluationExperiments: []EvaluationExperimentRef{},
+	}
+	if diff := cmp.Diff(want, api.serviceAccountDependents(api.builtinServiceAccountID(rbac.DefaultSystemUserSub))); diff != "" {
+		t.Errorf("default account dependents (-want +got):\n%s", diff)
+	}
+}
+
+func TestSystemUsers_EvalAccountDependentsIncludeExperimentsWithoutRunAs(t *testing.T) {
+	api := newRBACAPI(t)
+	experiments := store.NewEvalExperimentRepo(api.core.DB())
+	blank, named := "", "system:someone-else"
+	ids := map[string]string{}
+	for name, runAs := range map[string]*string{"null-run-as": nil, "blank-run-as": &blank, "named-run-as": &named} {
+		experiment := &store.EvalExperiment{Name: name, TargetAgent: "agent", RunAs: runAs, CreatedBy: "test", UpdatedBy: "test"}
+		if err := experiments.Create(t.Context(), experiment, nil); err != nil {
+			t.Fatalf("seed experiment %s: %v", name, err)
+		}
+		ids[name] = experiment.ID
+	}
+
+	eval, _, err := store.NewUsersRepo(api.core.DB()).GetByIssuerSub(t.Context(), rbac.SystemUserIssuer, rbac.EvalSystemUserSub)
+	if err != nil || eval == nil {
+		t.Fatalf("GetByIssuerSub(%q, %q) = %v, %v, want the seeded eval account", rbac.SystemUserIssuer, rbac.EvalSystemUserSub, eval, err)
+	}
+	seededIDs := slices.Collect(maps.Values(ids))
+	got := []EvaluationExperimentRef{}
+	for _, experiment := range api.serviceAccountDependents(eval.ID).EvaluationExperiments {
+		if slices.Contains(seededIDs, experiment.ID) {
+			got = append(got, experiment)
+		}
+	}
+	want := []EvaluationExperimentRef{
+		{ID: ids["blank-run-as"], Name: "blank-run-as"},
+		{ID: ids["null-run-as"], Name: "null-run-as"},
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("eval account dependents, seeded experiments only (-want +got):\n%s", diff)
+	}
+}
+
 func TestSystemUsers_Paging(t *testing.T) {
 	api := newRBACAPI(t)
 	role := api.createRole("su-role")
@@ -209,6 +396,9 @@ func TestSystemUsers_Scopes(t *testing.T) {
 
 	expectStatus(t, api.call(http.MethodGet, "/rbac/serviceAccounts", nil, reader), http.StatusOK)
 	expectStatus(t, api.call(http.MethodGet, "/rbac/serviceAccounts/"+su.ID, nil, reader), http.StatusOK)
+	expectMessage(t, api.call(http.MethodGet, "/rbac/serviceAccounts/"+su.ID+"?expand=dependents", nil, reader, rbac.ScopeEntrypointRead), http.StatusForbidden, msgNoPermission)
+	expectMessage(t, api.call(http.MethodGet, "/rbac/serviceAccounts/"+su.ID+"?expand=dependents", nil, reader, rbac.ScopeEvaluationRead), http.StatusForbidden, msgNoPermission)
+	expectStatus(t, api.call(http.MethodGet, "/rbac/serviceAccounts/"+su.ID+"?expand=dependents", nil, reader, rbac.ScopeEntrypointRead, rbac.ScopeEvaluationRead), http.StatusOK)
 	expectMessage(t, api.call(http.MethodPost, "/rbac/serviceAccounts", body, reader), http.StatusForbidden, msgNotSuperuser)
 	expectMessage(t, api.call(http.MethodPut, "/rbac/serviceAccounts/"+su.ID, body, reader), http.StatusForbidden, msgNotSuperuser)
 	expectMessage(t, api.call(http.MethodDelete, "/rbac/serviceAccounts/"+su.ID, nil, "rbac:*:*"), http.StatusForbidden, msgNotSuperuser)

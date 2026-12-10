@@ -26,6 +26,7 @@ func newControlTestExecutor(t *testing.T, brk broker.Broker, authToken string) *
 }
 
 func TestBuildControlQuerier_WithBroker(t *testing.T) {
+	t.Parallel()
 	e := newControlTestExecutor(t, broker.NewDevBroker(), "jwt-abc")
 	if e.buildControlQuerier() == nil {
 		t.Fatal("expected a non-nil ControlQuerier when a broker is available")
@@ -33,6 +34,7 @@ func TestBuildControlQuerier_WithBroker(t *testing.T) {
 }
 
 func TestBuildControlQuerier_NoBroker(t *testing.T) {
+	t.Parallel()
 	e := newControlTestExecutor(t, nil, "")
 	if e.buildControlQuerier() != nil {
 		t.Fatal("expected a nil ControlQuerier when no broker is configured")
@@ -40,6 +42,7 @@ func TestBuildControlQuerier_NoBroker(t *testing.T) {
 }
 
 func TestBuildToolContext_WiresControlQuerier(t *testing.T) {
+	t.Parallel()
 	e := newControlTestExecutor(t, broker.NewDevBroker(), "jwt-abc")
 	tc := e.buildToolContext(&NodeConfig{ID: "n1", Type: "tool", ToolName: "query_task_health"}, NodeCompletion{NodeID: "n1", SubTaskID: "sub-1"})
 	if tc.ControlQuerier == nil {

@@ -38,13 +38,13 @@ func NewAuthMiddleware(
 
 			authHeader := r.Header.Get("Authorization")
 			if authHeader == "" {
-				auth.WriteError(w, http.StatusUnauthorized, auth.ErrorAuthenticationRequired, "Missing authorization header")
+				auth.WriteErrorReq(w, r, http.StatusUnauthorized, auth.ErrorAuthenticationRequired, "Missing authorization header")
 				return
 			}
 
 			token, isBearer := apikey.BearerCredential(authHeader)
 			if !isBearer {
-				auth.WriteError(w, http.StatusUnauthorized, auth.ErrorAuthenticationRequired, "Invalid authorization header format")
+				auth.WriteErrorReq(w, r, http.StatusUnauthorized, auth.ErrorAuthenticationRequired, "Invalid authorization header format")
 				return
 			}
 
@@ -60,18 +60,22 @@ func NewAuthMiddleware(
 
 			if authenticator == nil {
 				log.Error("authenticator not initialized", "path", r.URL.Path)
-				auth.WriteError(w, http.StatusServiceUnavailable, auth.ErrorServiceUnavailable, "Auth service unavailable")
+				auth.WriteErrorReq(w, r, http.StatusServiceUnavailable, auth.ErrorServiceUnavailable, "Auth service unavailable")
 				return
 			}
 
 			samIdentity, err := authenticator.Authenticate(r.Context(), token, "")
 			if err != nil {
-				log.Warn("token validation failed", "error", err)
-				auth.WriteError(w, http.StatusUnauthorized, auth.ErrorInvalidToken, "Invalid or expired session token, please log in again")
+				auth.WriteErrorReq(w, r, http.StatusUnauthorized, auth.ErrorInvalidToken, "Invalid or expired session token, please log in again")
 				return
 			}
 			if samIdentity == nil {
-				auth.WriteError(w, http.StatusUnauthorized, auth.ErrorInvalidToken, "Authentication failed")
+				auth.WriteErrorReq(w, r, http.StatusUnauthorized, auth.ErrorInvalidToken, "Authentication failed")
+				return
+			}
+
+			if samIdentity.AuthMethod == auth.AuthMethodChatApp {
+				auth.WriteErrorReq(w, r, http.StatusForbidden, auth.ErrorAuthorizationFailure, "This token is only valid for the chat API")
 				return
 			}
 
@@ -164,21 +168,21 @@ func requireSuperAdmin(logger *slog.Logger, resource string, handler http.Handle
 	}
 }
 
-type readRefusal struct {
+type gateRefusal struct {
 	logMessage string
 	message    string
 }
 
-func requireSuperAdminToRead(logger *slog.Logger, refusal readRefusal, next http.HandlerFunc) http.HandlerFunc {
-	return requireReadGrant(logger, refusal, "not a super administrator", rbac.IsSuperAdmin, next)
+func requireSuperAdminGrant(logger *slog.Logger, refusal gateRefusal, next http.HandlerFunc) http.HandlerFunc {
+	return requireGrant(logger, refusal, "not a super administrator", rbac.IsSuperAdmin, next)
 }
 
-func requireScopeToRead(logger *slog.Logger, scope string, refusal readRefusal, next http.HandlerFunc) http.HandlerFunc {
+func requireScopeToRead(logger *slog.Logger, scope string, refusal gateRefusal, next http.HandlerFunc) http.HandlerFunc {
 	holds := func(scopes []string) bool { return rbac.HasStrictScope(scopes, scope) }
-	return requireReadGrant(logger, refusal, "missing scope", holds, next)
+	return requireGrant(logger, refusal, "missing scope", holds, next)
 }
 
-func requireReadGrant(logger *slog.Logger, refusal readRefusal, reason string, holds func([]string) bool, next http.HandlerFunc) http.HandlerFunc {
+func requireGrant(logger *slog.Logger, refusal gateRefusal, reason string, holds func([]string) bool, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		identity, ok := auth.SubjectFromContext(r.Context())
 		if !ok || identity == nil {

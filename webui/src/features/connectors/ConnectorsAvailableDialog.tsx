@@ -21,13 +21,15 @@ import { CONNECTOR_APP_TYPE } from "@/types";
 
 import { ConnectorIcon } from "./ConnectorIcon";
 
+const isAppConnector = (schema: ConnectorSchema) => CONNECTOR_APP_TYPE.includes(schema.type) || (schema.type === "mcp" && schema.subtype === "aws_context");
+
 const getLabels = (schema: ConnectorSchema) => {
     const [label, type] = schema.name.split(" | ");
-    if (schema.type === "mcp") return { label, subLabel: "Convert any MCP server into a connector for your agents." };
+    if (schema.type === "mcp" && schema.subtype === "remote") return { label, subLabel: "Convert any MCP server into a connector for your agents." };
     if (schema.type === "api") return { label, subLabel: "Allow agents to connect to any existing API with a spec." };
     if (schema.type === "slack") return { label, subLabel: "Messaging" };
 
-    const isCustom = !CONNECTOR_APP_TYPE.includes(schema.type);
+    const isCustom = !isAppConnector(schema);
     return { label, subLabel: isCustom || schema.type === "event_mesh" ? schema.description : type };
 };
 
@@ -39,12 +41,12 @@ export const ConnectorsAvailableDialog = ({ triggerButton }: ConnectorsAvailable
     const { handleCreateConnector, connectorSchemas, platformConfigured, connectorSchemasRefetch } = useChatContext();
     const { data: capabilities } = useCapabilities();
 
-    const appsConnectorSchemas = (connectorSchemas?.filter(schema => CONNECTOR_APP_TYPE.includes(schema.type)) ?? []).sort((a, b) => {
+    const appsConnectorSchemas = (connectorSchemas?.filter(isAppConnector) ?? []).sort((a, b) => {
         if (a.type === "event_mesh") return -1;
         if (b.type === "event_mesh") return 1;
         return 0;
     });
-    const customConnectorSchemas = connectorSchemas?.filter(schema => !CONNECTOR_APP_TYPE.includes(schema.type)) ?? [];
+    const customConnectorSchemas = connectorSchemas?.filter(schema => !isAppConnector(schema)) ?? [];
 
     const handleSelect = (type: ConnectorType, subtype: ConnectorSubType) => {
         const connector: Connector = { id: "new", name: "", description: "", type, subtype, values: {} };

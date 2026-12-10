@@ -47,6 +47,10 @@ func (v *TokenValidator) Validate(ctx context.Context, token string) (*auth.Subj
 	}
 	identity, samErr := auth.ForSAMAccessToken(token, samTokenVerifier{v.signer}, NewScopeExpander(v.authzSvc))
 	if samErr == nil {
+		if identity.RefusedAtPath("") {
+			observability.RecordAuthTokenValidationFailure(v.gatewayID, authReasonChatTokenOutOfScope)
+			return nil, errChatTokenNotAccepted
+		}
 		return identity, nil
 	}
 	v.logger.Debug("SAM token validation failed; falling through to IdP", "error", samErr)
@@ -69,6 +73,8 @@ func (v *TokenValidator) recordValidationFailure(samErr error) {
 	}
 	observability.RecordAuthTokenValidationFailure(v.gatewayID, reason)
 }
+
+var errChatTokenNotAccepted = errors.New("token validator: chat app tokens are only accepted by the chat API")
 
 var errAPIKeyNotAccepted = errors.New("token validator: api keys are not accepted on this surface")
 

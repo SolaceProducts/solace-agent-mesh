@@ -39,6 +39,7 @@ const (
 	RoleGateway  Role = "gdk"
 	RolePlatform Role = "platform"
 	RoleNotify   Role = "notify"
+	RoleAWE      Role = "awe"
 )
 
 func QueueName(namespace string, role Role) string {

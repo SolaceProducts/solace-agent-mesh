@@ -24,14 +24,29 @@ type userByIDResolver interface {
 	ResolveByID(ctx context.Context, id string) (identityResolution, error)
 }
 
+var errUserNotResolved = errors.New("authz lookup: user not resolved")
+
+type userScopeResolver struct {
+	composer                    *rbac.Composer
+	users                       userIdentityResolver
+	lookupUnnamedByResolvedUser bool
+}
+
 func (h *AuthzLookupHandler) ResolveUserScopes(ctx context.Context, userID, platformUserID string) (rbac.Resolution, error) {
-	if h == nil || h.composer == nil {
+	if h == nil {
+		return rbac.Resolution{}, errors.New("authz lookup: composer unavailable")
+	}
+	return userScopeResolver{composer: h.composer, users: h.userResolver}.ResolveUserScopes(ctx, userID, platformUserID)
+}
+
+func (r userScopeResolver) ResolveUserScopes(ctx context.Context, userID, platformUserID string) (rbac.Resolution, error) {
+	if r.composer == nil {
 		return rbac.Resolution{}, errors.New("authz lookup: composer unavailable")
 	}
 	if platformUserID == "" {
 		return rbac.Resolution{}, errors.New("authz lookup: the user has no platform user id")
 	}
-	byID, ok := h.userResolver.(userByIDResolver)
+	byID, ok := r.users.(userByIDResolver)
 	if !ok {
 		return rbac.Resolution{}, errors.New("authz lookup: no user store to resolve the user from")
 	}
@@ -40,9 +55,12 @@ func (h *AuthzLookupHandler) ResolveUserScopes(ctx context.Context, userID, plat
 		return rbac.Resolution{}, fmt.Errorf("authz lookup: resolve user %s: %w", platformUserID, err)
 	}
 	if resolved.Outcome != identity.LookupMatched {
-		return rbac.Resolution{}, fmt.Errorf("authz lookup: user %s not resolved: %s %s", platformUserID, resolved.Outcome, resolved.RefusalReason)
+		return rbac.Resolution{}, fmt.Errorf("%w: user %s: %s %s", errUserNotResolved, platformUserID, resolved.Outcome, resolved.RefusalReason)
 	}
-	resolution, err := h.composer.Lookup(userID, "", resolved.Context)
+	if userID == "" && r.lookupUnnamedByResolvedUser {
+		userID = resolved.Identity
+	}
+	resolution, err := r.composer.Lookup(userID, "", resolved.Context)
 	if err != nil {
 		return rbac.Resolution{}, fmt.Errorf("authz lookup: resolve user scopes: %w", err)
 	}

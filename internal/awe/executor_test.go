@@ -16,7 +16,6 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/config"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/runtime"
-	"github.com/SolaceProducts/solace-agent-mesh/internal/volume"
 )
 
 type mockInstance struct {
@@ -440,89 +439,6 @@ func TestExecutorLoadConfigMissingKind(t *testing.T) {
 
 func TestExecutorImplementsComponent(t *testing.T) {
 	var _ runtime.Component = (*Executor)(nil)
-}
-
-type mockVolumeService struct {
-	cleanupCalls atomic.Int32
-}
-
-func (m *mockVolumeService) Create(_ context.Context, _ volume.CreateOptions) (string, error) {
-	return "", nil
-}
-func (m *mockVolumeService) Get(_ context.Context, _ string) (*volume.Volume, error) {
-	return nil, nil
-}
-func (m *mockVolumeService) List(_ context.Context, _ string, _ volume.ListFilter) ([]*volume.Volume, error) {
-	return nil, nil
-}
-func (m *mockVolumeService) Delete(_ context.Context, _ string, _ volume.CallerType) error {
-	return nil
-}
-func (m *mockVolumeService) RemoveIfExpired(_ context.Context, _ string) (bool, error) {
-	return false, nil
-}
-
-func (m *mockVolumeService) AcquireWriteLock(_ context.Context, _ string, _ string, _ time.Duration) error {
-	return nil
-}
-func (m *mockVolumeService) ReleaseWriteLock(_ context.Context, _ string, _ string) error {
-	return nil
-}
-func (m *mockVolumeService) RecordAccess(_ context.Context, _ string) error { return nil }
-func (m *mockVolumeService) Resolve(_ context.Context, _ string) (string, error) {
-	return "", nil
-}
-func (m *mockVolumeService) CleanupExpired(_ context.Context) (int, error) {
-	m.cleanupCalls.Add(1)
-	return 0, nil
-}
-
-func (m *mockVolumeService) AssociateSession(_ context.Context, _ string, _ string) error {
-	return nil
-}
-
-func (m *mockVolumeService) ListSessionVolumes(_ context.Context, _ string) ([]string, error) {
-	return nil, nil
-}
-
-func (m *mockVolumeService) UserUsage(_ context.Context, _ string) (int64, error) {
-	return 0, nil
-}
-
-func (m *mockVolumeService) RefreshSize(_ context.Context, _ string) (int64, error) {
-	return 0, nil
-}
-
-func (m *mockVolumeService) RefreshAllSizes(_ context.Context) (int, error) {
-	return 0, nil
-}
-
-func (m *mockVolumeService) PerUserQuotaBytes() int64 { return 0 }
-
-var _ volume.Service = (*mockVolumeService)(nil)
-
-func TestExecutorStartLaunchesVolumeCleanup(t *testing.T) {
-	volSvc := &mockVolumeService{}
-	svc := runtime.NewRuntime(broker.NewDevBroker(), nil, runtime.WithVolumes(volSvc)).Services()
-	exe := NewExecutor(svc)
-
-	exe.AddInstance(newMockInstance("a", "agent"))
-
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-
-	if err := exe.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
-
-	time.Sleep(50 * time.Millisecond)
-
-	if volSvc.cleanupCalls.Load() < 1 {
-		t.Error("expected CleanupExpired to be called at least once on startup")
-	}
-
-	cancel()
-	time.Sleep(50 * time.Millisecond)
 }
 
 func TestExecutorStartNoVolumeService(t *testing.T) {

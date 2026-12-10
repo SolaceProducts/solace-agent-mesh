@@ -94,7 +94,7 @@ func TestChatV2GuardEnforcesTheScopeOfAScopedRoute(t *testing.T) {
 	const scope = "agent:_:read"
 	rt := apicontract.Route{Method: http.MethodGet, Path: "/scoped", Scope: scope}
 	served := false
-	h := chatV2Guard(rt, func(http.ResponseWriter, *http.Request) { served = true })
+	h := chatV2Guard(originPolicy{})(rt, func(http.ResponseWriter, *http.Request) { served = true })
 
 	denied := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, chatv2.Prefix+"/scoped", nil)
@@ -121,7 +121,7 @@ func TestChatV2RefusesARouteWithNoAuthorization(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			assertPanics(t, func() { chatV2Registration(rt) })
-			assertPanics(t, func() { chatV2Guard(rt, func(http.ResponseWriter, *http.Request) {}) })
+			assertPanics(t, func() { chatV2Guard(originPolicy{})(rt, func(http.ResponseWriter, *http.Request) {}) })
 		})
 	}
 }

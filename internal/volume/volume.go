@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/SolaceProducts/solace-agent-mesh/internal/volume/objectvol"
 )
 
 type Service interface {
@@ -31,7 +33,7 @@ type Service interface {
 
 	Resolve(ctx context.Context, id string) (string, error)
 
-	CleanupExpired(ctx context.Context) (int, error)
+	CleanupExpired(ctx context.Context) ([]*Volume, error)
 
 	AssociateSession(ctx context.Context, volumeID string, sessionID string) error
 
@@ -44,6 +46,26 @@ type Service interface {
 	RefreshAllSizes(ctx context.Context) (int, error)
 
 	PerUserQuotaBytes() int64
+}
+
+type objectStoreBackedService interface {
+	ObjectStoreBacked() bool
+}
+
+func ObjectStoreBacked(svc Service) bool {
+	backed, ok := svc.(objectStoreBackedService)
+	return ok && backed.ObjectStoreBacked()
+}
+
+type checkedVolumeDeleter interface {
+	DeleteChecked(ctx context.Context, checked *Volume, callerType CallerType) error
+}
+
+func DeleteChecked(ctx context.Context, svc Service, checked *Volume, callerType CallerType) error {
+	if deleter, ok := svc.(checkedVolumeDeleter); ok {
+		return deleter.DeleteChecked(ctx, checked, callerType)
+	}
+	return svc.Delete(ctx, checked.ID, callerType)
 }
 
 type Volume struct {
@@ -64,6 +86,8 @@ type Volume struct {
 	Linked                bool
 	ExternalPath          string
 	ExternalPathContainer string
+
+	Generation string
 }
 
 func (v *Volume) IsExpired() bool {
@@ -118,15 +142,22 @@ const (
 )
 
 var (
-	ErrNotFound       = errors.New("volume not found")
-	ErrLocked         = errors.New("volume is write-locked")
-	ErrNotLockHolder  = errors.New("lock not held by this holder")
-	ErrPermission     = errors.New("permission denied")
-	ErrExpired        = errors.New("volume has expired")
-	ErrInvalidOptions = errors.New("invalid create options")
-	ErrQuotaExceeded  = errors.New("user storage quota exceeded")
-	ErrAlreadyExists  = errors.New("a volume with this id already exists")
+	ErrNotFound        = errors.New("volume not found")
+	ErrLocked          = errors.New("volume is write-locked")
+	ErrNotLockHolder   = errors.New("lock not held by this holder")
+	ErrPermission      = errors.New("permission denied")
+	ErrExpired         = errors.New("volume has expired")
+	ErrInvalidOptions  = errors.New("invalid create options")
+	ErrInvalidHostPath = errors.New("invalid host path")
+	ErrQuotaExceeded   = errors.New("user storage quota exceeded")
+	ErrAlreadyExists   = errors.New("a volume with this id already exists")
+
+	ErrStoreUnavailable = objectvol.ErrStoreUnavailable
 )
+
+type SavedSizeRecorder interface {
+	RecordSavedSize(ctx context.Context, id, generation string, manifest, totalBytes int64) error
+}
 
 type LockError struct {
 	VolumeID string

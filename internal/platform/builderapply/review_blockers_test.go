@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	entplatform "github.com/SolaceProducts/solace-agent-mesh/internal/platform/admin"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/runas"
 )
 
 func TestApply_ConnectorArtifactWithoutValuesKeepsStoredValues(t *testing.T) {
@@ -322,7 +323,7 @@ func TestApply_EntrypointDescriptionAuthorshipNeedsReadableText(t *testing.T) {
 		}
 		gw := gatewayNamed(t, svc, "OrderEvents")
 		if _, err := svc.deps.Gateways.Update(t.Context(), gw.ID,
-			entplatform.UpdateGatewayRequest{Description: operatorWrote}, "operator"); err != nil {
+			entplatform.UpdateGatewayRequest{Description: operatorWrote}, runas.PlatformCaller("operator")); err != nil {
 			t.Fatalf("seed operator edit: %v", err)
 		}
 	}

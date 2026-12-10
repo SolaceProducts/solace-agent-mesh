@@ -1,0 +1,27 @@
+test_case_id: "spend_workflow_tool_node_transcribe_001"
+description: "ToolNodeTranscribeWorkflow's tool node runs transcribe_audio on the media-model configuration; the transcription is booked to the workflow node and the tool at that configuration's price."
+tags: ["spend", "image_tools"]
+skip_intermediate_events: true
+expected_completion_timeout_seconds: 20
+
+setup_artifacts:
+  - filename: "test_audio.wav"
+    content_base64: "UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA="
+    mime_type: "audio/wav"
+
+gateway_input:
+  target_agent_name: "ToolNodeTranscribeWorkflow"
+  user_identity: "spend_user@example.com"
+  parts:
+    - type: "data"
+      data:
+        input_text: "Transcribe the call"
+
+primed_transcription_responses:
+  - response: '{"text": "hello there", "usage": {"type": "tokens", "input_tokens": 200, "output_tokens": 22, "total_tokens": 222}}'
+
+llm_interactions: []
+
+expected_gateway_output:
+  - type: "final_response"
+    task_state: "completed"

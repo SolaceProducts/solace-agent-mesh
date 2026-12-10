@@ -1093,3 +1093,56 @@ func TestTriggerPublisherWithoutBrokerFails(t *testing.T) {
 		t.Fatal("publish without a broker returned no error")
 	}
 }
+
+func TestATrialCancelledWhileItsDeleteIsRecordedIsNotSent(t *testing.T) {
+	t.Parallel()
+	br := broker.NewDevBroker()
+	if err := br.Connect(t.Context()); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { _ = br.Disconnect(context.Background()) })
+	cli := NewBrokerClient(br, "ns", nil, nil)
+	if err := cli.Start(t.Context()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	t.Cleanup(cli.Stop)
+	_ = cli.RegisterRun("run-1")
+	q, err := br.CreateDirectSubscription()
+	if err != nil {
+		t.Fatalf("agent sub: %v", err)
+	}
+	if err = br.Subscribe(q, "ns/a2a/v1/agent/request/Orchestrator"); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+
+	runCtx, stopRun := context.WithCancel(t.Context())
+	cancelledID, err := cli.PublishTask(runCtx, PublishTaskParams{RunID: "run-1", AgentName: "Orchestrator", Prompt: "first",
+		BeforePublish: func(string, string) { stopRun() }})
+	if err == nil {
+		t.Fatal("a trial whose run stopped while its delete was recorded was sent")
+	}
+	sentID, err := cli.PublishTask(t.Context(), PublishTaskParams{RunID: "run-1", AgentName: "Orchestrator", Prompt: "second"})
+	if err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+
+	receiveCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	msg, err := br.Receive(receiveCtx, q)
+	if err != nil || msg == nil {
+		t.Fatalf("the agent received nothing: %v", err)
+	}
+	var req struct {
+		Params struct {
+			Message struct {
+				TaskID string `json:"taskId"`
+			} `json:"message"`
+		} `json:"params"`
+	}
+	if err = json.Unmarshal(msg.Payload, &req); err != nil {
+		t.Fatal(err)
+	}
+	if req.Params.Message.TaskID != sentID {
+		t.Errorf("first trial the agent received = %s, want %s; the cancelled trial %s must not be sent", req.Params.Message.TaskID, sentID, cancelledID)
+	}
+}

@@ -8,8 +8,10 @@ package googlechat
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -173,9 +175,23 @@ func TestInit_HTTPSDeliveryWithoutAMountFailsLoudly(t *testing.T) {
 	if !errors.Is(err, errEventsRouteUnmounted) {
 		t.Fatalf("Init = %v, want errEventsRouteUnmounted", err)
 	}
-	ingressQueue := a2a.GoogleChatIngressQueueName("test-ns", "gc-https")
+	ingressQueue := a2a.GoogleChatIngressQueueNameV2("test-ns", "gc-https")
 	if core.Services().Broker().(*broker.DevBroker).HasQueue(ingressQueue) {
 		t.Errorf("the failed Init left ingress queue %q provisioned", ingressQueue)
+	}
+}
+
+func TestInit_HTTPSDeliveryWhoseStoreFailsReleasesTheIngressQueue(t *testing.T) {
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
+	a := NewAdapter(map[string]any{"endpoint_url": addOnEndpointForTest})
+	a.SetOnHandlerReady(func(http.Handler) {})
+	core := newHTTPSCore(t, a)
+	if err := core.Init(t.Context(), nil); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("Init with no scratch store directory = %v, want fs.ErrNotExist", err)
+	}
+	ingressQueue := a2a.GoogleChatIngressQueueNameV2("test-ns", "gc-https")
+	if core.Services().Broker().(*broker.DevBroker).HasQueue(ingressQueue) {
+		t.Errorf("the failed Init left ingress queue %q bound", ingressQueue)
 	}
 }
 
@@ -197,12 +213,37 @@ func TestWarnIfSpoolNotDurable(t *testing.T) {
 
 type deprovisionRecorder struct {
 	*broker.DevBroker
-	names []string
+	names    []string
+	firstErr error
 }
 
 func (b *deprovisionRecorder) DeprovisionQueue(name string) error {
 	b.names = append(b.names, name)
+	if len(b.names) == 1 && b.firstErr != nil {
+		return b.firstErr
+	}
 	return b.DevBroker.DeprovisionQueue(name)
+}
+
+func TestDeprovisionAdapterQueues_AFailedDeleteStillDeletesTheOtherName(t *testing.T) {
+	a := newTestAdapter(t, store.TestDB(t), newFakeChat())
+	dev := broker.NewDevBroker()
+	errDown := errors.New("broker down")
+	recorder := &deprovisionRecorder{DevBroker: dev, firstErr: errDown}
+	attachCoreOn(t, a, dev, recorder)
+
+	err := a.DeprovisionAdapterQueues(t.Context())
+
+	if !errors.Is(err, errDown) {
+		t.Errorf("DeprovisionAdapterQueues = %v, want %v", err, errDown)
+	}
+	want := []string{
+		a2a.GoogleChatIngressQueueName("test-ns", a.gatewayID),
+		a2a.GoogleChatIngressQueueNameV2("test-ns", a.gatewayID),
+	}
+	if !slices.Equal(recorder.names, want) {
+		t.Errorf("deprovisioned %v, want %v", recorder.names, want)
+	}
 }
 
 func TestDeprovisionAdapterQueues_RemovesTheIngressQueueWhateverTheDelivery(t *testing.T) {
@@ -216,7 +257,10 @@ func TestDeprovisionAdapterQueues_RemovesTheIngressQueueWhateverTheDelivery(t *t
 			if err := a.DeprovisionAdapterQueues(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			want := []string{a2a.GoogleChatIngressQueueName("test-ns", a.gatewayID)}
+			want := []string{
+				a2a.GoogleChatIngressQueueName("test-ns", a.gatewayID),
+				a2a.GoogleChatIngressQueueNameV2("test-ns", a.gatewayID),
+			}
 			if !slices.Equal(recorder.names, want) {
 				t.Errorf("deprovisioned %v, want %v", recorder.names, want)
 			}

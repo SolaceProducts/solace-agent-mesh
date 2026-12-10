@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	platpkg "github.com/SolaceProducts/solace-agent-mesh/internal/platform"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 	"gopkg.in/yaml.v3"
@@ -370,6 +371,9 @@ func (l *agentRegistryMeshLister) MeshAgents() []toolAuthMeshAgent {
 	cards := l.registry.List()
 	agents := make([]toolAuthMeshAgent, 0, len(cards))
 	for i := range cards {
+		if _, belongsToALiveAgent := a2a.LiveAgentFromCard(cards[i]); belongsToALiveAgent {
+			continue
+		}
 		agents = append(agents, toolAuthMeshAgent{
 			RoutingName: cards[i].Name,
 			DisplayName: platpkg.DisplayName(&cards[i]),

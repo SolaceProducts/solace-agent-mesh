@@ -191,7 +191,7 @@ func mustSaveFeedback(t *testing.T, a *Adapter, row *store.WhatsAppOutbound, rat
 
 func feedbackRows(t *testing.T, a *Adapter, taskID string) []*store.Feedback {
 	t.Helper()
-	rows, err := store.NewFeedbackRepo(a.core.Store()).Search(context.Background(), "", 0, 0, taskID, "", "", 10, 0)
+	rows, err := store.NewFeedbackRepo(a.core.Store()).Search(context.Background(), store.FeedbackFilter{TaskID: taskID}, 10, 0)
 	if err != nil {
 		t.Fatalf("search feedback: %v", err)
 	}

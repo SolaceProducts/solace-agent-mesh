@@ -13,5 +13,7 @@ export const sessionKeys = {
     details: () => [...sessionKeys.all, "detail"] as const,
     detail: (id: string) => [...sessionKeys.details(), id] as const,
     chatTasks: (id: string) => [...sessionKeys.detail(id), "chat-tasks"] as const,
+    agents: () => [...sessionKeys.all, "agent"] as const,
+    agent: (id: string) => [...sessionKeys.agents(), id] as const,
     contextUsage: (id: string, agentName?: string) => [...sessionKeys.detail(id), "context-usage", agentName ?? null] as const,
 };

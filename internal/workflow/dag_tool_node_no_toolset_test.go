@@ -17,6 +17,7 @@ import (
 )
 
 func TestInvokeToolNode_IterationPaths_NoToolsBlock_FailsNodeNotProcess(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		routing NodeCompletion
@@ -69,6 +70,7 @@ func (panickingTool) Execute(context.Context, map[string]any, *tool.Context) (*t
 }
 
 func TestInvokeToolNode_PanickingTool_FailsNodeNotProcess(t *testing.T) {
+	t.Parallel()
 	node := &NodeConfig{ID: "boom_node", Type: "tool", ToolName: "boom"}
 	nodes := []*NodeConfig{node}
 	cfg := &WorkflowConfig{Name: "wf", Namespace: "ns", Nodes: nodes}
@@ -101,6 +103,7 @@ func TestInvokeToolNode_PanickingTool_FailsNodeNotProcess(t *testing.T) {
 }
 
 func TestInvokeToolNode_PanicInIteration_IdentifiesItemAndThrottlesStacks(t *testing.T) {
+	t.Parallel()
 	node := &NodeConfig{ID: "boom_node", Type: "tool", ToolName: "boom"}
 	nodes := []*NodeConfig{node}
 	cfg := &WorkflowConfig{Name: "wf", Namespace: "ns", Nodes: nodes}
@@ -160,6 +163,7 @@ func TestInvokeToolNode_PanicInIteration_IdentifiesItemAndThrottlesStacks(t *tes
 }
 
 func TestInvokeToolNode_TwoDistinctPanickingNodes_BothReportInFull(t *testing.T) {
+	t.Parallel()
 	first := &NodeConfig{ID: "node_a", Type: "tool", ToolName: "boom"}
 	second := &NodeConfig{ID: "node_b", Type: "tool", ToolName: "boom"}
 	nodes := []*NodeConfig{first, second}

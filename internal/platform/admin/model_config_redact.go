@@ -6,6 +6,7 @@
 package platform
 
 import (
+	"encoding/json"
 	"maps"
 	"strings"
 
@@ -22,6 +23,33 @@ var modelAuthSecretKeys = map[string][]string{
 	"none":                    {},
 	"azure_workload_identity": {},
 	"oauth2_delegated":        {},
+}
+
+var hiddenModelAuthKeys = func() map[string]struct{} {
+	hidden := make(map[string]struct{})
+	for _, keys := range modelAuthSecretKeys {
+		for _, key := range keys {
+			hidden[key] = struct{}{}
+			if runtimeKey, ok := platpkg.OAuthKeyMap[key]; ok {
+				hidden[runtimeKey] = struct{}{}
+			}
+		}
+	}
+	return hidden
+}()
+
+func ModelAuthValueHidden(authType, key string, value any) bool {
+	_, knownType := modelAuthSecretKeys[authType]
+	_, secretName := hiddenModelAuthKeys[key]
+	return !knownType || secretName || !isScalarAuthValue(value)
+}
+
+func isScalarAuthValue(v any) bool {
+	switch v.(type) {
+	case string, bool, float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, json.Number:
+		return true
+	}
+	return false
 }
 
 func redactModelAuthConfig(authConfig map[string]any) map[string]any {

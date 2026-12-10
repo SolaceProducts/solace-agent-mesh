@@ -25,6 +25,11 @@ import (
 
 func newCoverageAdapter(t *testing.T, configure ...func(*entrypoint.GatewayCore)) *HTTPSSEAdapter {
 	t.Helper()
+	return newCoverageAdapterWithRuntimeOptions(t, nil, configure...)
+}
+
+func newCoverageAdapterWithRuntimeOptions(t *testing.T, extraOpts []runtime.Option, configure ...func(*entrypoint.GatewayCore)) *HTTPSSEAdapter {
+	t.Helper()
 
 	brk := broker.NewDevBroker()
 	if err := brk.Connect(context.Background()); err != nil {
@@ -68,17 +73,19 @@ func newCoverageAdapter(t *testing.T, configure ...func(*entrypoint.GatewayCore)
 	featReg := features.NewRegistry()
 	featReg.Register(features.Definition{Key: features.KeyObservabilityAgent, Name: "sentinel", Default: true})
 	featReg.Register(features.Definition{Key: features.KeyActivityMonitor, Name: "activity", Default: true})
-	featReg.Register(features.Definition{Key: "volumes", Name: "volumes", Default: true})
+	featReg.Register(features.Definition{Key: features.KeyAgentMemory, Name: "agent memory", Default: true})
+	featReg.Register(features.Definition{Key: features.KeyVolumes, Name: "volumes", Default: true})
 	featReg.Register(features.Definition{Key: featureKeyVoiceInteraction, Name: "voice", Default: true})
 
-	rt := runtime.NewRuntime(brk, nil,
+	opts := []runtime.Option{
 		runtime.WithLogger(slog.Default()),
 		runtime.WithArtifacts(artSvc),
 		runtime.WithVolumes(volSvc),
 		runtime.WithDefaultLLM(&mockLLMClient{response: "unused"}),
 		runtime.WithFeatureRegistry(featReg),
 		testProductAnalyticsOption(t, "sqlite:///"+t.TempDir()+"/product-analytics.db"),
-	)
+	}
+	rt := runtime.NewRuntime(brk, nil, append(opts, extraOpts...)...)
 	core.SetServices(rt.Services())
 	core.SetActivation(activation.NewService(activation.NewStore(t.TempDir()), nil, slog.Default()))
 	for _, c := range configure {
@@ -194,7 +201,7 @@ func TestGetGrandfatherDoesNotGrow(t *testing.T) {
 }
 
 func TestAuthenticatedOnlyRoutesDoNotGrow(t *testing.T) {
-	const ceiling = 53
+	const ceiling = 51
 
 	adapter := newCoverageAdapter(t)
 	var grandfathered []string
@@ -214,6 +221,7 @@ func TestCoverageAdapterWiresConditionalBlocks(t *testing.T) {
 		"/api/v1/volumes":        "feature flag \"volumes\" plus a non-nil Volumes service",
 		"/api/v1/activity/":      "feature flag KeyActivityMonitor",
 		"/api/v1/analytics":      "feature flag KeyObservabilityAgent",
+		"/api/v1/memories":       "feature flag KeyAgentMemory",
 		"/api/v1/artifacts":      "a non-nil Artifacts service",
 		"/api/v1/speech/stt":     "feature flag voice_interaction plus a speech config block whose credentials parse as valid",
 		"/api/v1/scheduledTasks": "scheduler_service.enabled",

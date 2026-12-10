@@ -6,6 +6,7 @@
 package toolauth
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -265,5 +266,31 @@ func TestRefreshFailureLogAttrs_OmitsTheProviderAnswer(t *testing.T) {
 	}
 	if !strings.Contains(attrs, "server_error") || !strings.Contains(attrs, "503") {
 		t.Errorf("log fields = %s, want the OAuth code and HTTP status", attrs)
+	}
+}
+
+type undeletableCredentials struct {
+	*mockCredentialService
+}
+
+func (u undeletableCredentials) Delete(context.Context, string, string, string, string) error {
+	return errors.New("credential store unavailable")
+}
+
+func TestGetOAuthToken_RejectedRefreshWhoseGrantCannotBeDeleted_IsLogged(t *testing.T) {
+	endpoint := newTokenEndpoint(t, http.StatusBadRequest, `{"error":"invalid_grant"}`)
+	h := newOutageHandler(endpoint, &fakeClock{now: time.Now()})
+	var logs bytes.Buffer
+	h.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	credSvc := newMockCredentialService()
+	storeExpiredToken(t, credSvc)
+	toolCtx := testToolCtx(credSvc)
+	toolCtx.CredentialService = undeletableCredentials{credSvc}
+
+	if _, err := h.GetOAuthToken(t.Context(), toolCtx); !errors.Is(err, ErrAuthRequired) {
+		t.Fatalf("GetOAuthToken with a rejected refresh token: got %v, want ErrAuthRequired", err)
+	}
+	if !strings.Contains(logs.String(), "could not delete a grant whose refresh token was rejected") || !strings.Contains(logs.String(), "credential store unavailable") {
+		t.Errorf("the failed delete was not logged with its cause; logs: %s", logs.String())
 	}
 }

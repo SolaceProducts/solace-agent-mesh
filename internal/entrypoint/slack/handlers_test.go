@@ -1291,13 +1291,7 @@ func TestHandleEventsAPI(t *testing.T) {
 				Request: &socketmode.Request{EnvelopeID: "env-events-" + tc.name},
 			}
 			a.handleEventsAPI(client, evt)
-			deadline := time.Now().Add(2 * time.Second)
-			for time.Now().Before(deadline) && calls.Posts() < tc.wantPosts {
-				time.Sleep(10 * time.Millisecond)
-			}
-			if tc.wantPosts == 0 {
-				time.Sleep(100 * time.Millisecond)
-			}
+			a.wg.Wait()
 			if calls.Posts() != tc.wantPosts {
 				t.Errorf("posts = %d, want %d", calls.Posts(), tc.wantPosts)
 			}

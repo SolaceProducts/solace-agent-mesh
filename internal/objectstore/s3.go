@@ -20,6 +20,7 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go/logging"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/awsretry"
 )
@@ -78,6 +79,10 @@ func withS3LegacyRetryer(opts []func(*awsconfig.LoadOptions) error, cfg map[stri
 	return append(opts, awsconfig.WithRetryer(awsretry.Provider(attempts)))
 }
 
+func withS3QuietLogger(opts []func(*awsconfig.LoadOptions) error) []func(*awsconfig.LoadOptions) error {
+	return append(opts, awsconfig.WithLogger(logging.Nop{}))
+}
+
 func newS3FromConfig(cfg map[string]any) (*Client, error) {
 	bucketName, _ := cfg["bucket_name"].(string)
 	if bucketName == "" {
@@ -119,6 +124,7 @@ func newS3FromConfig(cfg map[string]any) (*Client, error) {
 	opts = append(opts, awsconfig.WithRegion(region), awsconfig.WithHTTPClient(tunedS3HTTPClient()))
 	opts = withS3Retry(opts, cfg)
 	opts = withS3LegacyRetryer(opts, cfg)
+	opts = withS3QuietLogger(opts)
 	if accessKey != "" && secretKey != "" {
 		opts = append(opts, awsconfig.WithCredentialsProvider(
 			credentials.NewStaticCredentialsProvider(accessKey, secretKey, sessionToken),
@@ -163,6 +169,7 @@ func newS3FromEnv() (*Client, error) {
 	opts = append(opts, awsconfig.WithRegion(region), awsconfig.WithHTTPClient(tunedS3HTTPClient()))
 	opts = withS3Retry(opts, nil)
 	opts = withS3LegacyRetryer(opts, nil)
+	opts = withS3QuietLogger(opts)
 	if accessKey != "" && secretKey != "" {
 		opts = append(opts, awsconfig.WithCredentialsProvider(
 			credentials.NewStaticCredentialsProvider(accessKey, secretKey, ""),

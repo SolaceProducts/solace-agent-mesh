@@ -29,6 +29,7 @@ func rbacTools() []runtime.Option {
 }
 
 func TestATaskSaysWhichOfTheAgentsToolScopesItsUserHolds(t *testing.T) {
+	t.Parallel()
 	r := newRigWith(t, nil, rbacTools()...)
 	c := r.connect()
 	c.send(map[string]any{"type": typeDescribe, "agent": map[string]any{"tools": []any{
@@ -49,6 +50,7 @@ func TestATaskSaysWhichOfTheAgentsToolScopesItsUserHolds(t *testing.T) {
 }
 
 func TestAnAgentCannotDescribeItselfRepeatedlyToProbeMoreScopesThanTheLimit(t *testing.T) {
+	t.Parallel()
 	r := newRigWith(t, nil, rbacTools()...)
 	c := r.connect()
 	describeWith := func(first, count int) {
@@ -71,6 +73,7 @@ func TestAnAgentCannotDescribeItselfRepeatedlyToProbeMoreScopesThanTheLimit(t *t
 }
 
 func TestAnAgentWithoutToolScopesIsGrantedNone(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	f := r.taskOn(c, "T1", nil)
 	if f.Task.GrantedToolScopes == nil || len(f.Task.GrantedToolScopes) != 0 || !strings.Contains(string(f.Raw), `"grantedToolScopes":[]`) {
@@ -79,6 +82,7 @@ func TestAnAgentWithoutToolScopesIsGrantedNone(t *testing.T) {
 }
 
 func TestARefusedPromptNamesItsRequestID(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	c.send(map[string]any{"type": typePrompt, "taskId": "T9", "requestId": "q-7", "questions": []any{map[string]any{"question": "Which?"}}})
@@ -92,6 +96,7 @@ func TestARefusedPromptNamesItsRequestID(t *testing.T) {
 }
 
 func TestAFailureThatIsNotAModelCallsEndsTheTaskWithANativeInternalError(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	answers := r.listen(responseTopic("T1"))
@@ -118,6 +123,7 @@ func TestAFailureThatIsNotAModelCallsEndsTheTaskWithANativeInternalError(t *test
 }
 
 func TestAPromptAnswerThatArrivesWhileTheAgentIsDisconnectedReachesItsNextConnection(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	status := r.listen(statusTopic("T1"))
@@ -139,6 +145,7 @@ func TestAPromptAnswerThatArrivesWhileTheAgentIsDisconnectedReachesItsNextConnec
 }
 
 func TestAPeerResultThatArrivesWhileTheAgentIsDisconnectedReachesItsNextConnection(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	requests := r.listen(a2a.AgentRequestTopic(testNS, peerName))
@@ -155,6 +162,7 @@ func TestAPeerResultThatArrivesWhileTheAgentIsDisconnectedReachesItsNextConnecti
 }
 
 func TestAnAgentThatReconnectsAnswersItsOpenTaskAndPromptFromTheNewConnection(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	status := r.listen(statusTopic("T1"))
@@ -176,6 +184,7 @@ func TestAnAgentThatReconnectsAnswersItsOpenTaskAndPromptFromTheNewConnection(t 
 }
 
 func TestASuggestionCanSendItselfAndQuestionsCanHaveAMessageAboveThem(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	cards := r.listen(a2a.DiscoveryAgentCardsTopic(testNS))
 	c := r.connect()
@@ -227,6 +236,7 @@ func (w *warnCounter) WithAttrs([]slog.Attr) slog.Handler { return w }
 func (w *warnCounter) WithGroup(string) slog.Handler      { return w }
 
 func TestTellingATaskWhichToolScopesItsUserHoldsWritesNoAuditEventOrWarning(t *testing.T) {
+	t.Parallel()
 	audit, logged := &auditRecorder{}, &warnCounter{}
 	logger := slog.New(logged)
 	r := newRigWith(t, nil, runtime.WithToolAuthorizer(rbac.NewToolAuth(audit, logger)), runtime.WithAgentAuthorizer(rbac.NewAgentAuth(audit, logger)))
@@ -245,6 +255,7 @@ func TestTellingATaskWhichToolScopesItsUserHoldsWritesNoAuditEventOrWarning(t *t
 }
 
 func TestMoreHeldAnswersThanAConnectionsOutboxHoldsAllReachTheNextConnectionInOrder(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	_ = c.ws.Close()
@@ -268,6 +279,7 @@ func TestMoreHeldAnswersThanAConnectionsOutboxHoldsAllReachTheNextConnectionInOr
 }
 
 func TestHeldAnswersQueuedButNotWrittenWhenTheConnectionClosesStayHeld(t *testing.T) {
+	t.Parallel()
 	a := &Adapter{cfg: &Config{TaskTTL: time.Hour, MaxFrameBytes: defaultMaxFrameBytes}, now: time.Now, logger: slog.Default()}
 	s := &agentState{a: a, cfg: &AgentConfig{Name: agentName}, tasks: map[string]*taskBinding{"T1": {}}, held: map[string]heldAnswer{},
 		conns: map[string]*conn{}}
@@ -294,6 +306,7 @@ func TestHeldAnswersQueuedButNotWrittenWhenTheConnectionClosesStayHeld(t *testin
 }
 
 func TestAFrameSentWhileHeldAnswersAreDeliveredNeitherClosesTheConnectionNorLosesAnAnswer(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	_ = c.ws.Close()
@@ -333,6 +346,7 @@ func TestAFrameSentWhileHeldAnswersAreDeliveredNeitherClosesTheConnectionNorLose
 }
 
 func TestWhatIsHeldForAnAgentIsBoundedInBytes(t *testing.T) {
+	t.Parallel()
 	a := &Adapter{cfg: &Config{TaskTTL: time.Hour, MaxFrameBytes: defaultMaxFrameBytes}, now: time.Now, logger: slog.Default()}
 	s := &agentState{a: a, cfg: &AgentConfig{Name: agentName}, tasks: map[string]*taskBinding{"T1": {}}, held: map[string]heldAnswer{}}
 	reply := strings.Repeat("p", 7<<20)
@@ -350,6 +364,7 @@ func TestWhatIsHeldForAnAgentIsBoundedInBytes(t *testing.T) {
 }
 
 func TestAHeldAnswerClaimedAsItsConnectionClosesStaysHeldForTheNextConnection(t *testing.T) {
+	t.Parallel()
 	for range 30 {
 		a := &Adapter{cfg: &Config{TaskTTL: time.Hour, MaxFrameBytes: defaultMaxFrameBytes}, now: time.Now, logger: slog.Default(), ctx: t.Context()}
 		s := &agentState{a: a, cfg: &AgentConfig{Name: agentName}, tasks: map[string]*taskBinding{"T1": {}}, held: map[string]heldAnswer{},
@@ -392,6 +407,7 @@ func deliverHeldTo(s *agentState, c *conn) <-chan struct{} {
 }
 
 func TestAMessageWithAFieldOfTheWrongTypeIsRefusedWithItsRef(t *testing.T) {
+	t.Parallel()
 	_, c := connectedRig(t, nil)
 	c.send(map[string]any{"type": typeResult, "taskId": "T1", "state": stateCompleted, "files": "not a list"})
 	c.refused(errCodeBadMessage, "T1")

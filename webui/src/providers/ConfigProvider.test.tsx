@@ -25,7 +25,6 @@ const mockConfigData = {
 describe("ConfigProvider", () => {
     let ConfigProvider: React.ComponentType<{ children: React.ReactNode }>;
     let useConfigContext: typeof import("@/providers/contexts").useConfigContext;
-    let mockFetchCsrfToken: ReturnType<typeof vi.fn>;
     let mockWebuiGet: ReturnType<typeof vi.fn>;
     let mockApiConfigure: ReturnType<typeof vi.fn>;
     let queryClient: QueryClient;
@@ -35,16 +34,8 @@ describe("ConfigProvider", () => {
 
         queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
-        mockFetchCsrfToken = vi.fn().mockResolvedValue(null);
         mockWebuiGet = vi.fn();
         mockApiConfigure = vi.fn();
-
-        vi.doMock("@/providers/contexts/CsrfContext", () => ({
-            useCsrfContext: () => ({
-                fetchCsrfToken: mockFetchCsrfToken,
-                clearCsrfToken: vi.fn(),
-            }),
-        }));
 
         vi.doMock("@/api/client", () => ({
             api: {
@@ -135,50 +126,15 @@ describe("ConfigProvider", () => {
         });
     });
 
-    describe("CSRF retry on 403", () => {
-        test("retries config with CSRF token after initial 403", async () => {
-            mockFetchCsrfToken.mockResolvedValue("csrf-token-xyz");
-            let configCallCount = 0;
+    test("shows error state when the config request is refused with 403", async () => {
+        mockWebuiGet.mockResolvedValue(makeErrorResponse(403, "Forbidden"));
 
-            mockWebuiGet.mockImplementation(async () => {
-                configCallCount++;
-                if (configCallCount === 1) return makeErrorResponse(403, "Forbidden");
-                return makeOkResponse(mockConfigData);
-            });
+        renderWithQuery(<div data-testid="child">Hello</div>);
 
-            renderWithQuery(<div data-testid="child">Hello</div>);
-
-            await waitFor(() => {
-                expect(screen.getByTestId("child")).toBeInTheDocument();
-            });
-
-            expect(mockFetchCsrfToken).toHaveBeenCalled();
-            expect(configCallCount).toBe(2);
+        await waitFor(() => {
+            expect(screen.getByText("Configuration Error")).toBeInTheDocument();
         });
-
-        test("shows error state when CSRF retry config fetch also fails", async () => {
-            mockFetchCsrfToken.mockResolvedValue("csrf-token-xyz");
-
-            mockWebuiGet.mockResolvedValue(makeErrorResponse(403, "Forbidden"));
-
-            renderWithQuery(<div data-testid="child">Hello</div>);
-
-            await waitFor(() => {
-                expect(screen.getByText("Configuration Error")).toBeInTheDocument();
-            });
-        });
-
-        test("shows error state when CSRF token cannot be obtained after 403", async () => {
-            mockFetchCsrfToken.mockResolvedValue(null);
-
-            mockWebuiGet.mockResolvedValue(makeErrorResponse(403, "Forbidden"));
-
-            renderWithQuery(<div data-testid="child">Hello</div>);
-
-            await waitFor(() => {
-                expect(screen.getByText("Configuration Error")).toBeInTheDocument();
-            });
-        });
+        expect(mockWebuiGet).toHaveBeenCalledTimes(1);
     });
 
     describe("platformConfigured derivation", () => {

@@ -21,7 +21,7 @@ location until status is succeeded, failed, or cancelled.`,
 			"CreatedTime":   {Doc: "CreatedTime is when Agent Mesh accepted the work."},
 			"CompletedTime": {Doc: "CompletedTime is when the work finished, or null while it is pending or in progress."},
 			"Status":        {Doc: "Status is the state of the work: pending until it starts, inProgress while it runs, then succeeded, failed, or cancelled."},
-			"Error":         {Doc: "Error says why the work failed, or is null unless status is failed."},
+			"Error":         {Doc: "Error says why the work failed, or is null when it did not fail. A project file upload that succeeds but could not convert some files to searchable text also sets it, with status succeeded."},
 		},
 	}
 }

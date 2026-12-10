@@ -49,10 +49,14 @@ func AuditUsageRead(ctx context.Context, logger *slog.Logger, route, subjectID s
 	if id, ok := auth.SubjectFromContext(ctx); ok && id != nil {
 		actor, actorUserID = id.UserID(), id.PlatformUserID()
 	}
+	logUsageRead(ctx, withAuditCredential(ctx, logger), actor, actorUserID, route, subjectID, attrs...)
+}
+
+func logUsageRead(ctx context.Context, logger *slog.Logger, actor, actorUserID, route, subjectID string, attrs ...any) {
 	if subjectID != "" {
 		attrs = append(attrs, "subjectID", subjectID)
 	}
-	withAuditCredential(ctx, logger).Info(msgUsageRead,
+	logger.InfoContext(ctx, msgUsageRead,
 		append([]any{"actor", actor, "actorUserID", actorUserID, "route", route, "crossUser", true}, attrs...)...)
 }
 

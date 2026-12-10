@@ -22,6 +22,11 @@ import type {
 import { api } from "../client";
 
 const SHARE_BASE = "/api/v1/share";
+export const PREVIEW_INVITEE_PARAM = "viewer";
+
+const previewQuery = (previewInviteeId?: string | null) => (previewInviteeId ? `?${PREVIEW_INVITEE_PARAM}=${encodeURIComponent(previewInviteeId)}` : "");
+
+export const sharedArtifactPath = (shareId: string, filename: string, previewInviteeId?: string | null) => `${SHARE_BASE}/${shareId}/artifacts/${encodeURIComponent(filename)}${previewQuery(previewInviteeId)}`;
 
 export async function createShareLink(sessionId: string, options: CreateShareLinkRequest = {}): Promise<ShareLink> {
     return api.webui.post(`${SHARE_BASE}/${sessionId}`, options) as Promise<ShareLink>;
@@ -55,8 +60,8 @@ export async function listShareLinks(
     return api.webui.get(`${SHARE_BASE}${qs ? `?${qs}` : ""}`) as Promise<ShareLinksListResponse>;
 }
 
-export async function viewSharedSession(shareId: string): Promise<SharedSessionView> {
-    return api.webui.get(`${SHARE_BASE}/${shareId}`, { credentials: "include" }) as Promise<SharedSessionView>;
+export async function viewSharedSession(shareId: string, previewInviteeId?: string | null): Promise<SharedSessionView> {
+    return api.webui.get<SharedSessionView>(`${SHARE_BASE}/${shareId}${previewQuery(previewInviteeId)}`, { credentials: "include" });
 }
 
 export async function updateShareLink(shareId: string, options: UpdateShareLinkRequest): Promise<ShareLink> {
@@ -67,9 +72,8 @@ export async function deleteShareLink(shareId: string): Promise<void> {
     await api.webui.delete(`${SHARE_BASE}/${shareId}`);
 }
 
-export async function getSharedArtifactContent(shareId: string, filename: string): Promise<{ content: string; mimeType: string }> {
-    const encodedFilename = encodeURIComponent(filename);
-    const response = await api.webui.get(`${SHARE_BASE}/${shareId}/artifacts/${encodedFilename}`, { fullResponse: true, credentials: "include" });
+export async function getSharedArtifactContent(shareId: string, filename: string, previewInviteeId?: string | null): Promise<{ content: string; mimeType: string }> {
+    const response = await api.webui.get(sharedArtifactPath(shareId, filename, previewInviteeId), { fullResponse: true, credentials: "include" });
 
     if (!response.ok) {
         throw new Error(`Failed to fetch shared artifact content: ${response.statusText}`);
@@ -89,9 +93,8 @@ export async function getSharedArtifactContent(shareId: string, filename: string
     return { content, mimeType };
 }
 
-export async function downloadSharedArtifact(shareId: string, filename: string): Promise<Blob> {
-    const encodedFilename = encodeURIComponent(filename);
-    const response = await api.webui.get(`${SHARE_BASE}/${shareId}/artifacts/${encodedFilename}`, { fullResponse: true, credentials: "include" });
+export async function downloadSharedArtifact(shareId: string, filename: string, previewInviteeId?: string | null): Promise<Blob> {
+    const response = await api.webui.get(sharedArtifactPath(shareId, filename, previewInviteeId), { fullResponse: true, credentials: "include" });
 
     if (!response.ok) {
         throw new Error(`Failed to download: ${response.statusText}`);
@@ -133,8 +136,7 @@ export async function markShareViewed(shareId: string): Promise<{ viewedAt: stri
 }
 
 export async function updateShareSnapshot(shareId: string, userEmail?: string): Promise<{ snapshotTime: string }> {
-    const body = userEmail ? { userEmail } : undefined;
-    return api.webui.post<{ snapshotTime: string }>(`${SHARE_BASE}/${shareId}/updateSnapshot`, body);
+    return api.webui.post<{ snapshotTime: string }>(`${SHARE_BASE}/${shareId}/updateSnapshot`, userEmail ? { userEmail } : undefined);
 }
 
 export async function forkSharedChat(shareId: string): Promise<ForkSharedChatResponse> {

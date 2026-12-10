@@ -28,6 +28,7 @@ type SkillResponse struct {
 	Description     *string                  `json:"description"`
 	Tags            []string                 `json:"tags"`
 	DiscoveryStatus string                   `json:"discoveryStatus" cfgapply:"read-only"`
+	DiscoveryErrors []string                 `json:"discoveryErrors" cfgapply:"read-only"`
 	HasReferences   bool                     `json:"hasReferences" cfgapply:"read-only"`
 	HasAssets       bool                     `json:"hasAssets" cfgapply:"read-only"`
 	HasTools        bool                     `json:"hasTools" cfgapply:"read-only"`
@@ -38,6 +39,7 @@ type SkillResponse struct {
 	Toolsets        []string                 `json:"toolsets" cfgapply:"read-only"`
 	Bundle          *apiv2.SkillBundle       `json:"bundle" cfgapply:"read-only"`
 	Agents          []apiv2.SkillAgent       `json:"agents" cfgapply:"read-only"`
+	LiveAgentCount  int                      `json:"liveAgentCount" cfgapply:"read-only"`
 	ConfigSummary   *apiv2.ConfigSummary     `json:"configSummary" cfgapply:"read-only"`
 	CreatedBy       *string                  `json:"createdBy" cfgapply:"read-only"`
 	UpdatedBy       *string                  `json:"updatedBy" cfgapply:"read-only"`

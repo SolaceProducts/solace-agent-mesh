@@ -4,11 +4,13 @@
 // included in the LICENSE file.
 
 import { memo, useCallback, useState } from "react";
-import { Download, FolderOpen, MessageCircle, X } from "lucide-react";
+import { Download, FolderOpen, Maximize2, MessageCircle, X } from "lucide-react";
 
 import { type ArtifactWithSession, isProjectArtifact } from "@/api/artifacts";
 
 import { formatBytes } from "@/utils/format";
+
+import { openArtifactPage } from "@/features/artifactPage/artifactPageUrl";
 
 import { Button, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/ui";
 import { formatTimestamp } from "@/utils";
@@ -56,7 +58,7 @@ export const StandaloneArtifactPreview = memo(function StandaloneArtifactPreview
                         <h3 className="truncate text-sm font-semibold" title={artifact.filename}>
                             {artifact.filename}
                         </h3>
-                        {artifact.projectName && <ProjectBadge text={artifact.projectName} className="flex-shrink-0" />}
+                        {artifact.projectName && <ProjectBadge text={artifact.projectName} className="max-w-1/2 sm:max-w-1/2" />}
                         {source.availableVersions.length > 1 && source.currentVersion !== null && (
                             <Select value={source.currentVersion.toString()} onValueChange={handleVersionChange}>
                                 <SelectTrigger className="h-[16px] py-0 text-xs shadow-none">
@@ -88,6 +90,12 @@ export const StandaloneArtifactPreview = memo(function StandaloneArtifactPreview
                         <Button variant="ghost" size="sm" onClick={() => onGoToProject(artifact)} tooltip="Go to Project">
                             <FolderOpen className="h-4 w-4 md:mr-1" />
                             <span className="hidden md:inline">Go to Project</span>
+                        </Button>
+                    )}
+                    {showGoToChat && (
+                        <Button variant="ghost" size="sm" onClick={() => openArtifactPage(artifact.sessionId, artifact.filename)} tooltip="Open full page">
+                            <Maximize2 className="h-4 w-4 md:mr-1" />
+                            <span className="hidden md:inline">Full page</span>
                         </Button>
                     )}
                     {showGoToChat && (

@@ -31,15 +31,15 @@ func (r *TaskRepo) Create(ctx context.Context, t *Task) error {
 				token_usage_details, execution_mode, last_activity_time, background_execution_enabled,
 				max_execution_time_ms, session_id, events_buffered, events_consumed, kind, post_compaction_remaining_tokens,
 				agent_name, error_message, handler_name, handler_type, trigger_kind,
-				channel, entrypoint_id, entrypoint_name, trigger_source)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				channel, entrypoint_id, entrypoint_name, trigger_source, trace_id)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			t.ID, t.UserID, t.ParentTaskID, t.StartTime, t.EndTime, t.Status,
 			t.InitialRequestText, t.TotalInputTokens, t.TotalOutputTokens, t.TotalCachedInputTokens,
 			t.TokenUsageDetails, t.ExecutionMode, t.LastActivityTime, dbutil.BoolToInt(t.BackgroundExecutionEnabled),
 			t.MaxExecutionTimeMs, t.SessionID, dbutil.BoolToInt(t.EventsBuffered), dbutil.BoolToInt(t.EventsConsumed),
 			taskKindOrDefault(t.Kind), t.PostCompactionRemainingTokens,
 			t.AgentName, t.ErrorMessage, t.HandlerName, t.HandlerType, t.TriggerKind,
-			t.Channel, t.EntrypointID, t.EntrypointName, t.TriggerSource,
+			t.Channel, t.EntrypointID, t.EntrypointName, t.TriggerSource, t.TraceID,
 		); err != nil {
 			return err
 		}
@@ -59,7 +59,7 @@ func (r *TaskRepo) GetByID(ctx context.Context, id string) (*Task, error) {
 		`SELECT id, user_id, parent_task_id, start_time, end_time, status,
 			initial_request_text, total_input_tokens, total_output_tokens, total_cached_input_tokens,
 			token_usage_details, execution_mode, last_activity_time, background_execution_enabled,
-			max_execution_time_ms, session_id, events_buffered, events_consumed, kind, post_compaction_remaining_tokens, agent_name, error_message, handler_name, handler_type,
+			max_execution_time_ms, session_id, events_buffered, events_consumed, kind, post_compaction_remaining_tokens, agent_name, error_message, handler_name, handler_type, trace_id,
 			`+taskTriggerColumns+`
 		 FROM tasks WHERE id = ?`, id)
 }
@@ -77,10 +77,11 @@ func (r *TaskRepo) FillClassificationFromRequest(ctx context.Context, id string,
 			channel         = COALESCE(channel, ?),
 			entrypoint_id   = COALESCE(entrypoint_id, ?),
 			entrypoint_name = COALESCE(entrypoint_name, ?),
-			trigger_source  = COALESCE(trigger_source, ?)
+			trigger_source  = COALESCE(trigger_source, ?),
+			trace_id        = COALESCE(trace_id, ?)
 		 WHERE id = ?`,
 		from.HandlerName, from.HandlerType, from.ParentTaskID, from.AgentName, from.TriggerKind,
-		from.Channel, from.EntrypointID, from.EntrypointName, from.TriggerSource,
+		from.Channel, from.EntrypointID, from.EntrypointName, from.TriggerSource, from.TraceID,
 		id,
 	)
 	if err != nil {
@@ -145,7 +146,7 @@ func (r *TaskRepo) ListActiveBackground(ctx context.Context, userID string) ([]*
 		`SELECT id, user_id, parent_task_id, start_time, end_time, status,
 			initial_request_text, total_input_tokens, total_output_tokens, total_cached_input_tokens,
 			token_usage_details, execution_mode, last_activity_time, background_execution_enabled,
-			max_execution_time_ms, session_id, events_buffered, events_consumed, kind, post_compaction_remaining_tokens, agent_name, error_message, handler_name, handler_type
+			max_execution_time_ms, session_id, events_buffered, events_consumed, kind, post_compaction_remaining_tokens, agent_name, error_message, handler_name, handler_type, trace_id
 		 FROM tasks
 		 WHERE user_id = ? AND execution_mode = 'background' AND end_time IS NULL
 		 ORDER BY start_time DESC`,
@@ -275,7 +276,7 @@ func (r *TaskRepo) Search(ctx context.Context, vis TaskVisibility, opts TaskSear
 		`id, user_id, parent_task_id, start_time, end_time, status,
 		initial_request_text, total_input_tokens, total_output_tokens, total_cached_input_tokens,
 		token_usage_details, execution_mode, last_activity_time, background_execution_enabled,
-		max_execution_time_ms, session_id, events_buffered, events_consumed, kind, post_compaction_remaining_tokens, agent_name, error_message, handler_name, handler_type,
+		max_execution_time_ms, session_id, events_buffered, events_consumed, kind, post_compaction_remaining_tokens, agent_name, error_message, handler_name, handler_type, trace_id,
 		`+taskTriggerColumns,
 		"tasks", where, string(sortField)+` `+string(sortDir)+`, id DESC`,
 		args, limit, offset, "TaskRepo.Search")

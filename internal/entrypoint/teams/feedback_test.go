@@ -107,7 +107,7 @@ func TestTeamsRecordFeedback_PersistsAndFires(t *testing.T) {
 
 	requireRecorded(t, recordErr(a.recordFeedback(t.Context(), act, fbCtx, data)))
 
-	fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), "*", 0, 0, taskID, "", "", 10, 0)
+	fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), store.FeedbackFilter{UserID: "*", TaskID: taskID}, 10, 0)
 	if err != nil {
 		t.Fatalf("search feedback: %v", err)
 	}
@@ -156,7 +156,7 @@ func TestTeamsHandleFeedbackSubmit_RoutingAndValidation(t *testing.T) {
 	_, _ = a.submitFeedback(t.Context(), mk("sideways"), fbCtx)
 	_, _ = a.submitFeedback(t.Context(), mk("down"), fbCtx)
 
-	fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), "*", 0, 0, taskID, "", "", 10, 0)
+	fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), store.FeedbackFilter{UserID: "*", TaskID: taskID}, 10, 0)
 	if err != nil {
 		t.Fatalf("search: %v", err)
 	}
@@ -359,7 +359,7 @@ func TestTeamsRecordFeedback_DropPaths(t *testing.T) {
 		if recorded {
 			t.Errorf("%s: reported a capture, want none", tc.desc)
 		}
-		fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), "*", 0, 0, tc.fbCtx.TaskID, "", "", 10, 0)
+		fbs, err := store.NewFeedbackRepo(a.core.Store()).Search(t.Context(), store.FeedbackFilter{UserID: "*", TaskID: tc.fbCtx.TaskID}, 10, 0)
 		if err != nil {
 			t.Fatalf("%s: search: %v", tc.desc, err)
 		}

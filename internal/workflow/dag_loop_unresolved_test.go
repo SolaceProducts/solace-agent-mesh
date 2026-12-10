@@ -39,6 +39,7 @@ func driveOneIteration(t *testing.T, nodes []*NodeConfig, bodyOutput map[string]
 }
 
 func TestHandleLoopIterationComplete_UnquotedStaleConditionStopsInsteadOfFailing(t *testing.T) {
+	t.Parallel()
 	nodes := loopNodes("{{body1.output.count}} < 10", 10)
 	state, out := driveOneIteration(t, nodes, map[string]any{"val": 1})
 
@@ -58,6 +59,7 @@ func TestHandleLoopIterationComplete_UnquotedStaleConditionStopsInsteadOfFailing
 }
 
 func TestHandleLoopIterationComplete_AbstentionOutranksMaxIterations(t *testing.T) {
+	t.Parallel()
 	nodes := loopNodes("{{body1.output.count}} < 10", 1)
 	state, out := driveOneIteration(t, nodes, map[string]any{"val": 1})
 
@@ -73,6 +75,7 @@ func TestHandleLoopIterationComplete_AbstentionOutranksMaxIterations(t *testing.
 }
 
 func TestHandleLoopIterationComplete_MaxIterationsStillReported(t *testing.T) {
+	t.Parallel()
 	nodes := loopNodes("true", 1)
 	state, out := driveOneIteration(t, nodes, map[string]any{"val": 1})
 
@@ -88,6 +91,7 @@ func TestHandleLoopIterationComplete_MaxIterationsStillReported(t *testing.T) {
 }
 
 func TestHandleLoopIterationComplete_NegatedStaleArmStopsInsteadOfSpinning(t *testing.T) {
+	t.Parallel()
 	nodes := loopNodes(
 		`'{{body1.output.status}}' == 'running' or '{{body1.output.count}}' != '10'`, 100)
 	state, out := driveOneIteration(t, nodes, map[string]any{"status": "done"})
@@ -107,6 +111,7 @@ func TestHandleLoopIterationComplete_NegatedStaleArmStopsInsteadOfSpinning(t *te
 }
 
 func TestHandleLoopIterationComplete_CompoundStaleArmStillDecides(t *testing.T) {
+	t.Parallel()
 	nodes := loopNodes(`'{{body1.output.missing}}' == '' or '{{body1.output.status}}' == 'go'`, 10)
 	_, out := driveOneIteration(t, nodes, map[string]any{"status": "go"})
 

@@ -30,6 +30,7 @@ func assertCreatedArtifact(t *testing.T, output map[string]any, wantRef string, 
 }
 
 func TestClassifyToolResult_NamesPreSavedArtifact(t *testing.T) {
+	t.Parallel()
 	res := tool.OK("2 records saved",
 		tool.WithDataObjects(tool.DataObject{
 			Name:        "CaseComment_records.csv",
@@ -44,6 +45,7 @@ func TestClassifyToolResult_NamesPreSavedArtifact(t *testing.T) {
 }
 
 func TestClassifyToolResult_NamesFrameworkSavedArtifact(t *testing.T) {
+	t.Parallel()
 	res := tool.OK("wrote it",
 		tool.WithDataObjects(tool.DataObject{
 			Name:    "generated.png",
@@ -59,6 +61,7 @@ func TestClassifyToolResult_NamesFrameworkSavedArtifact(t *testing.T) {
 }
 
 func TestClassifyToolResult_OmitsWhenSeveralArtifacts(t *testing.T) {
+	t.Parallel()
 	res := tool.OK("wrote two", tool.WithDataObjects(
 		tool.DataObject{Name: "a.txt", Content: []byte("a")},
 		tool.DataObject{Name: "b.txt", Content: []byte("b")},
@@ -76,6 +79,7 @@ func TestClassifyToolResult_OmitsWhenSeveralArtifacts(t *testing.T) {
 }
 
 func TestClassifyToolResult_DeduplicatesAcrossBothSources(t *testing.T) {
+	t.Parallel()
 	res := tool.OK("saved",
 		tool.WithDataObjects(tool.DataObject{
 			Name:        "report.csv",
@@ -90,6 +94,7 @@ func TestClassifyToolResult_DeduplicatesAcrossBothSources(t *testing.T) {
 }
 
 func TestClassifyToolResult_PinsHighestVersionOfOneName(t *testing.T) {
+	t.Parallel()
 	_, output, err := classifyToolResult("some_tool", tool.OK("saved three times"), nil,
 		[]savedArtifact{{name: "draft.md", version: 3}, {name: "draft.md", version: 5}, {name: "draft.md", version: 4}})
 	if err != nil {
@@ -99,6 +104,7 @@ func TestClassifyToolResult_PinsHighestVersionOfOneName(t *testing.T) {
 }
 
 func TestClassifyToolResult_PinsHighestVersionAcrossSources(t *testing.T) {
+	t.Parallel()
 	res := tool.OK("saved",
 		tool.WithDataObjects(tool.DataObject{
 			Name:        "report.csv",
@@ -113,6 +119,7 @@ func TestClassifyToolResult_PinsHighestVersionAcrossSources(t *testing.T) {
 }
 
 func TestClassifyToolResult_KeepsToolsOwnVersionAndNameKeys(t *testing.T) {
+	t.Parallel()
 	res := tool.OK("done", tool.WithData(map[string]any{
 		"created_artifact_version": "tool's version",
 		"created_artifact_name":    "tool's name",
@@ -131,6 +138,7 @@ func TestClassifyToolResult_KeepsToolsOwnVersionAndNameKeys(t *testing.T) {
 }
 
 func TestClassifyToolResult_AbsentWhenNothingSaved(t *testing.T) {
+	t.Parallel()
 	_, output, err := classifyToolResult("get_current_time", tool.OK("now"), nil, nil)
 	if err != nil {
 		t.Fatalf("classify: %v", err)
@@ -143,6 +151,7 @@ func TestClassifyToolResult_AbsentWhenNothingSaved(t *testing.T) {
 }
 
 func TestClassifyToolResult_DoesNotOverrideToolsOwnField(t *testing.T) {
+	t.Parallel()
 	res := tool.OK("done",
 		tool.WithData(map[string]any{"created_artifact": "the tool's own value"}),
 		tool.WithDataObjects(tool.DataObject{
@@ -162,6 +171,7 @@ func TestClassifyToolResult_DoesNotOverrideToolsOwnField(t *testing.T) {
 }
 
 func TestSavedArtifactCollector_MakesFacadeSaveNameable(t *testing.T) {
+	t.Parallel()
 	c := &savedArtifactCollector{}
 	c.record(context.Background(), tool.ArtifactSavedInfo{Filename: "build_manifest.yaml", Version: 1})
 	c.record(context.Background(), tool.ArtifactSavedInfo{Filename: ""})
@@ -175,6 +185,7 @@ func TestSavedArtifactCollector_MakesFacadeSaveNameable(t *testing.T) {
 }
 
 func TestSavedArtifactCollector_ConcurrentRecords(t *testing.T) {
+	t.Parallel()
 	c := &savedArtifactCollector{}
 	var wg sync.WaitGroup
 	for i := range 32 {

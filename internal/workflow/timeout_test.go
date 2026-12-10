@@ -13,6 +13,7 @@ import (
 )
 
 func TestEffectiveNodeTimeout_NodeOverridesDefault(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{DefaultNodeTimeout: 30 * time.Second}
 	state := NewExecutionState("wf", "e1")
 	dag := &DependencyGraph{Nodes: map[string]*NodeConfig{}, InnerNodes: map[string]bool{}}
@@ -26,6 +27,7 @@ func TestEffectiveNodeTimeout_NodeOverridesDefault(t *testing.T) {
 }
 
 func TestEffectiveNodeTimeout_FallsBackToDefault(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{DefaultNodeTimeout: 30 * time.Second}
 	state := NewExecutionState("wf", "e1")
 	dag := &DependencyGraph{Nodes: map[string]*NodeConfig{}, InnerNodes: map[string]bool{}}
@@ -39,6 +41,7 @@ func TestEffectiveNodeTimeout_FallsBackToDefault(t *testing.T) {
 }
 
 func TestEffectiveNodeTimeout_ZeroWhenUnset(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{}
 	state := NewExecutionState("wf", "e1")
 	dag := &DependencyGraph{Nodes: map[string]*NodeConfig{}, InnerNodes: map[string]bool{}}
@@ -52,6 +55,7 @@ func TestEffectiveNodeTimeout_ZeroWhenUnset(t *testing.T) {
 }
 
 func TestParseWorkflowConfig_DefaultNodeTimeoutMatchesPython(t *testing.T) {
+	t.Parallel()
 	raw := map[string]any{
 		"output_mapping": map[string]any{"r": "d"},
 		"nodes": []any{
@@ -72,6 +76,7 @@ func TestParseWorkflowConfig_DefaultNodeTimeoutMatchesPython(t *testing.T) {
 }
 
 func TestParseWorkflowConfig_ExplicitDefaultNodeTimeoutOverrides(t *testing.T) {
+	t.Parallel()
 	raw := map[string]any{
 		"output_mapping":       map[string]any{"r": "d"},
 		"default_node_timeout": "10s",
@@ -151,6 +156,7 @@ func TestArmNodeTimer_FiresAndPushesTimeoutCompletion(t *testing.T) {
 }
 
 func TestArmNodeTimer_NoTimerWhenZero(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{}
 	state := NewExecutionState("wf", "e1")
 	dag := &DependencyGraph{Nodes: map[string]*NodeConfig{}, InnerNodes: map[string]bool{}}
@@ -377,6 +383,7 @@ func TestRun_AgentNodeTimeoutMessageIncludesDuration(t *testing.T) {
 }
 
 func TestRun_TimerCancelledOnNormalCompletion(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "work", Type: "agent", AgentName: "agentA", Timeout: 500 * time.Millisecond},
 	}
@@ -459,6 +466,7 @@ func TestRun_TimerCleanupOnContextCancel(t *testing.T) {
 }
 
 func TestRun_TimeoutTriggersRetry(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "work", Type: "agent", AgentName: "agentA", Timeout: 10 * time.Millisecond},
 	}
@@ -507,6 +515,7 @@ func TestRun_TimeoutTriggersRetry(t *testing.T) {
 }
 
 func TestRun_RetryPolicyOnFailureSkipsSystemError(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "work", Type: "agent", AgentName: "agentA", Timeout: 10 * time.Millisecond},
 	}
@@ -556,6 +565,7 @@ func TestRun_RetryPolicyOnFailureSkipsSystemError(t *testing.T) {
 }
 
 func TestRun_RetryPolicyOnErrorRetriesSystemError(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "work", Type: "agent", AgentName: "agentA", Timeout: 10 * time.Millisecond},
 	}
@@ -693,6 +703,7 @@ func TestExecuteExitHandlers_FirstSlowSecondStillRuns(t *testing.T) {
 }
 
 func TestHandleCompletion_DropsDuplicateAfterTimeout(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "work", Type: "agent", AgentName: "agentA"},
 	}
@@ -724,6 +735,7 @@ func TestHandleCompletion_DropsDuplicateAfterTimeout(t *testing.T) {
 }
 
 func TestHandleMapChildCompletion_DropsDuplicate(t *testing.T) {
+	t.Parallel()
 	mapNode := &NodeConfig{
 		ID:           "m",
 		Type:         "map",
@@ -775,6 +787,7 @@ func TestHandleMapChildCompletion_DropsDuplicate(t *testing.T) {
 }
 
 func TestHandleMapChildCompletion_NilOutputStillDedups(t *testing.T) {
+	t.Parallel()
 	mapNode := &NodeConfig{ID: "m", Type: "map", TemplateNode: "inner"}
 	inner := &NodeConfig{ID: "inner", Type: "agent", AgentName: "agentA"}
 	cfg := &WorkflowConfig{Name: "test-wf", Namespace: "ns", Nodes: []*NodeConfig{mapNode, inner}}

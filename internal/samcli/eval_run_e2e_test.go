@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/SolaceProducts/solace-agent-mesh/internal/rbac"
 )
 
 type evalStub struct {
@@ -26,6 +28,7 @@ type evalStub struct {
 	cancelled []string
 	triggers  int
 	interrupt sync.Once
+	noCosts   bool
 }
 
 var evalStubExperiments = []map[string]any{
@@ -295,6 +298,9 @@ func (s *evalStub) results(runID string) []map[string]any {
 	if strings.Contains(runID, "wf") {
 		results[0]["cost"] = "0.0060000000"
 		results[1]["cost"] = nil
+		if s.noCosts {
+			results[0]["cost"] = nil
+		}
 	}
 	return results
 }
@@ -738,6 +744,17 @@ func TestEvalRunE2E_MaxCostGatesOnTheKnownCosts(t *testing.T) {
 	}
 	if obj["knownCost"] != "0.0060000000" || obj["unknownCostTrials"] != float64(1) || !strings.Contains(fmt.Sprint(obj["error"]), "over --max-cost") {
 		t.Errorf("json summary = %v, want the known cost, one unknown trial and the breach", obj)
+	}
+}
+
+func TestEvalRunE2E_MaxCostFailsWhenNoTrialCostIsKnown(t *testing.T) {
+	srv, stub := newEvalStub(t)
+	stub.noCosts = true
+
+	_, _, err := runEvalCmd(t, "eval", "run", "order-flow", "--url", srv.URL, "--insecure", "--poll-every", "10ms", "--max-cost", "100")
+
+	if err == nil || !strings.Contains(err.Error(), "--max-cost 100 could not be checked") || !strings.Contains(err.Error(), rbac.ScopeReadUsage) {
+		t.Errorf("err = %v, want a failure that says the ceiling could not be checked and names %s", err, rbac.ScopeReadUsage)
 	}
 }
 

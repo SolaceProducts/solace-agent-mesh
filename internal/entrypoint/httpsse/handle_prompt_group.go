@@ -14,9 +14,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
+
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/store"
-	"github.com/SolaceProducts/solace-agent-mesh/internal/idgen"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/rbac"
 )
 
@@ -103,31 +104,60 @@ func isPromptsEnabled(core *entrypoint.GatewayCore) bool {
 	return core.Store() != nil
 }
 
-func (h *promptGroupHandler) checkPermission(r *http.Request, groupID, userID, required string) (int, string) {
-	role, err := resolvePromptGroupRole(r.Context(), h.core, h.groupRepo, h.shareRepo, groupID, userID)
+const (
+	promptGroupNameMax = 255
+	promptTextMax      = 10000
+	promptRoleOwner    = "owner"
+	promptRoleEditor   = "editor"
+	promptRoleViewer   = "viewer"
+	promptRequireRead  = "read"
+	promptRequireWrite = "write"
+	promptRequireOwner = "delete"
+)
+
+func (h *promptGroupHandler) requireRole(ctx context.Context, groupID, userID, required string) (string, *sessionFailure) {
+	role, err := resolvePromptGroupRole(ctx, h.core, h.groupRepo, h.shareRepo, groupID, userID)
 	if err != nil {
 		h.logger.Error("check permission error", "error", err)
-		return http.StatusInternalServerError, msgInternalErr
+		return "", failSession(http.StatusInternalServerError, msgInternalErr)
 	}
 	if role == "" {
-		return http.StatusNotFound, msgPromptGroupNotFound
+		return "", failSession(http.StatusNotFound, msgPromptGroupNotFound)
 	}
-
 	switch required {
-	case "read":
-		return 0, ""
-	case "write":
-		if role == "viewer" {
-			return http.StatusForbidden, "not authorized to modify this prompt group"
+	case promptRequireWrite:
+		if role == promptRoleViewer {
+			return role, failSession(http.StatusForbidden, "not authorized to modify this prompt group")
 		}
-		return 0, ""
-	case "delete":
-		if role != "owner" {
-			return http.StatusForbidden, "not authorized to delete this prompt group"
+	case promptRequireOwner:
+		if role != promptRoleOwner {
+			return role, failSession(http.StatusForbidden, "not authorized to delete this prompt group")
 		}
-		return 0, ""
+	}
+	return role, nil
+}
+
+func (h *promptGroupHandler) checkPermission(r *http.Request, groupID, userID, required string) (int, string) {
+	if _, fail := h.requireRole(r.Context(), groupID, userID, required); fail != nil {
+		return fail.status, fail.message
 	}
 	return 0, ""
+}
+
+func (h *promptGroupHandler) authorizedGroup(ctx context.Context, groupID, userID, required string) (*store.PromptGroup, string, *sessionFailure) {
+	role, fail := h.requireRole(ctx, groupID, userID, required)
+	if fail != nil {
+		return nil, "", fail
+	}
+	group, err := h.groupRepo.GetByID(ctx, groupID)
+	if err != nil {
+		h.logger.Error(msgGetPromptGroupErr, "error", err)
+		return nil, "", failSession(http.StatusInternalServerError, msgInternalErr)
+	}
+	if group == nil {
+		return nil, "", failSession(http.StatusNotFound, msgPromptGroupNotFound)
+	}
+	return group, role, nil
 }
 
 func resolveSharedGroupRole(ctx context.Context, groupRepo *store.PromptGroupRepo, shareRepo *store.ResourceAccessShareRepo, groupID, userID string) (string, error) {
@@ -142,20 +172,14 @@ func resolveSharedGroupRole(ctx context.Context, groupRepo *store.PromptGroupRep
 	if group == nil {
 		return "", nil
 	}
-	if strings.ToLower(group.UserID) == userID {
-		return "owner", nil
+	if artifact.SameOwner(group.UserID, userID) {
+		return promptRoleOwner, nil
 	}
-	levels, err := shareRepo.GetUserAccessLevels(ctx, userID, store.ResourceTypePromptGroup)
+	levels, err := sharedPromptGroupLevels(ctx, shareRepo, userID)
 	if err != nil {
 		return "", err
 	}
-	switch levels[groupID] {
-	case "resource_editor":
-		return "editor", nil
-	case "resource_viewer":
-		return "viewer", nil
-	}
-	return "", nil
+	return promptRoleOfLevel(levels[groupID]), nil
 }
 
 func resolvePromptGroupRole(ctx context.Context, core *entrypoint.GatewayCore, groupRepo *store.PromptGroupRepo, shareRepo *store.ResourceAccessShareRepo, groupID, userID string) (string, error) {
@@ -169,10 +193,14 @@ func resolvePromptGroupRole(ctx context.Context, core *entrypoint.GatewayCore, g
 	if group == nil {
 		return "", nil
 	}
-	if strings.EqualFold(group.UserID, userID) {
-		return "owner", nil
+	if artifact.SameOwner(group.UserID, userID) {
+		return promptRoleOwner, nil
 	}
 	return "", nil
+}
+
+func promptRoleOfLevel(level string) string {
+	return promptRoleOfStoredLevel[level]
 }
 
 func (h *promptGroupHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
@@ -187,46 +215,88 @@ func (h *promptGroupHandler) handleCreate(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if req.Name == "" || len(req.Name) > 255 {
+	if req.Name == "" || len(req.Name) > promptGroupNameMax {
 		writeError(w, http.StatusBadRequest, "name is required (1-255 characters)")
 		return
 	}
-	if req.InitialPrompt == "" || len(req.InitialPrompt) > 10000 {
+	if req.InitialPrompt == "" || len(req.InitialPrompt) > promptTextMax {
 		writeError(w, http.StatusBadRequest, "initialPrompt is required (1-10000 characters)")
 		return
 	}
 
-	userID := resolveUserID(r, h.core)
+	group, prompt, fail := h.createGroup(r.Context(), resolveUserID(r, h.core), promptGroupInput{
+		Name: req.Name, Description: req.Description, Category: req.Category, Command: req.Command,
+		PromptText: req.InitialPrompt, CheckCommand: true,
+	})
+	if fail != nil {
+		fail.write(w)
+		return
+	}
 
-	if req.Command != nil && *req.Command != "" {
-		exists, err := h.groupRepo.CommandExistsForUser(r.Context(), *req.Command, userID, "")
-		if err != nil {
-			h.logger.Error("check command error", "error", err)
-			writeError(w, http.StatusInternalServerError, msgInternalErr)
-			return
+	resp := groupToResponse(group)
+	pr := promptToResponse(prompt)
+	resp.ProductionPrompt = &pr
+	writeJSON(w, http.StatusCreated, resp)
+}
+
+type promptGroupInput struct {
+	Name         string
+	Description  *string
+	Category     *string
+	Command      *string
+	AuthorName   *string
+	PromptText   string
+	CheckCommand bool
+}
+
+func (h *promptGroupHandler) commandTaken(ctx context.Context, command, userID, exceptGroupID string) (bool, *sessionFailure) {
+	exists, err := h.groupRepo.CommandExistsForUser(ctx, command, userID, exceptGroupID)
+	if err != nil {
+		h.logger.Error("check command error", "error", err)
+		return false, failSession(http.StatusInternalServerError, msgInternalErr)
+	}
+	return exists, nil
+}
+
+func noEmptyCommand(command *string) *string {
+	if command != nil && *command == "" {
+		return nil
+	}
+	return command
+}
+
+func (h *promptGroupHandler) discardGroup(ctx context.Context, groupID string) {
+	if err := h.groupRepo.Delete(ctx, groupID); err != nil {
+		h.logger.Error("remove half-created prompt group", "groupID", groupID, "error", err)
+	}
+}
+
+func (h *promptGroupHandler) createGroup(ctx context.Context, userID string, in promptGroupInput) (*store.PromptGroup, *store.Prompt, *sessionFailure) {
+	if in.CheckCommand && in.Command != nil && *in.Command != "" {
+		exists, fail := h.commandTaken(ctx, *in.Command, userID, "")
+		if fail != nil {
+			return nil, nil, fail
 		}
 		if exists {
-			writeError(w, http.StatusConflict, "command already exists for this user")
-			return
+			return nil, nil, failSession(http.StatusConflict, "command already exists for this user")
 		}
 	}
 
 	group := &store.PromptGroup{
-		Name:        req.Name,
-		Description: req.Description,
-		Category:    req.Category,
-		Command:     req.Command,
+		Name:        in.Name,
+		Description: in.Description,
+		Category:    in.Category,
+		Command:     noEmptyCommand(in.Command),
+		AuthorName:  in.AuthorName,
 		UserID:      userID,
 	}
-
-	if err := h.groupRepo.Create(r.Context(), group); err != nil {
+	if err := h.groupRepo.Create(ctx, group); err != nil {
 		h.logger.Error("create prompt group error", "error", err)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
-		return
+		return nil, nil, failSession(http.StatusInternalServerError, msgInternalErr)
 	}
 
 	prompt := &store.Prompt{
-		PromptText:  req.InitialPrompt,
+		PromptText:  in.PromptText,
 		GroupID:     group.ID,
 		UserID:      userID,
 		Version:     1,
@@ -235,21 +305,76 @@ func (h *promptGroupHandler) handleCreate(w http.ResponseWriter, r *http.Request
 		Category:    group.Category,
 		Command:     group.Command,
 	}
-	if err := h.promptRepo.Create(r.Context(), prompt); err != nil {
+	if err := h.promptRepo.Create(ctx, prompt); err != nil {
 		h.logger.Error("create initial prompt error", "error", err)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
-		return
+		h.discardGroup(ctx, group.ID)
+		return nil, nil, failSession(http.StatusInternalServerError, msgInternalErr)
 	}
 
 	group.ProductionPromptID = &prompt.ID
-	if err := h.groupRepo.SetProductionPrompt(r.Context(), group.ID, prompt.ID); err != nil {
-		h.logger.Error("set production prompt error", "error", err)
+	if err := h.groupRepo.SetProductionPrompt(ctx, group.ID, prompt.ID); err != nil {
+		h.logger.Error("set production prompt error", "error", err, "groupID", group.ID)
+		h.discardGroup(ctx, group.ID)
+		return nil, nil, failSession(http.StatusInternalServerError, msgInternalErr)
+	}
+	return group, prompt, nil
+}
+
+type promptGroupPage struct {
+	Groups  []*store.PromptGroup
+	Prompts map[string]*store.Prompt
+	Levels  map[string]string
+	Total   int
+}
+
+func (h *promptGroupHandler) listGroups(ctx context.Context, userID, category, search string, limit, offset int) (promptGroupPage, *sessionFailure) {
+	var page promptGroupPage
+	var sharedIDs []string
+	if isPromptSharingEnabled(h.core) {
+		levels, err := sharedPromptGroupLevels(ctx, h.shareRepo, strings.ToLower(userID))
+		if err != nil {
+			h.logger.Error("list shared prompt-group ids", "userID", userID, "error", err)
+		}
+		page.Levels = levels
+		sharedIDs = make([]string, 0, len(levels))
+		for id := range levels {
+			sharedIDs = append(sharedIDs, id)
+		}
 	}
 
-	resp := groupToResponse(group)
-	pr := promptToResponse(prompt)
-	resp.ProductionPrompt = &pr
-	writeJSON(w, http.StatusCreated, resp)
+	groups, total, err := h.groupRepo.ListByUser(ctx, userID, sharedIDs, category, search, limit, offset)
+	if err != nil {
+		if clientCanceled(err) {
+			return page, failSession(statusClientClosed, msgRequestCanceled)
+		}
+		h.logger.Error("list prompt groups error", "error", err)
+		return page, failSession(http.StatusInternalServerError, msgInternalErr)
+	}
+	page.Groups = groups
+	page.Total = total
+	page.Prompts = h.productionPrompts(ctx, groups)
+	return page, nil
+}
+
+func (h *promptGroupHandler) productionPrompts(ctx context.Context, groups []*store.PromptGroup) map[string]*store.Prompt {
+	promptIDs := make([]string, 0, len(groups))
+	for _, g := range groups {
+		if g.ProductionPromptID != nil {
+			promptIDs = append(promptIDs, *g.ProductionPromptID)
+		}
+	}
+	byID := make(map[string]*store.Prompt, len(promptIDs))
+	if len(promptIDs) == 0 {
+		return byID
+	}
+	prompts, err := h.promptRepo.GetByIDs(ctx, promptIDs)
+	if err != nil {
+		return byID
+	}
+	for _, p := range prompts {
+		byID[p.ID] = p
+	}
+	return byID
 }
 
 func (h *promptGroupHandler) handleList(w http.ResponseWriter, r *http.Request) {
@@ -264,59 +389,28 @@ func (h *promptGroupHandler) handleList(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, pageErr.Error())
 		return
 	}
-	category := r.URL.Query().Get("category")
-	search := r.URL.Query().Get("search")
 
-	var sharedIDs []string
-	if isPromptSharingEnabled(h.core) {
-		levels, err := h.shareRepo.GetUserAccessLevels(r.Context(), strings.ToLower(userID), store.ResourceTypePromptGroup)
-		if err != nil {
-			h.logger.Error("list shared prompt-group ids", "userID", userID, "error", err)
-		}
-		sharedIDs = make([]string, 0, len(levels))
-		for id := range levels {
-			sharedIDs = append(sharedIDs, id)
-		}
-	}
-
-	offset := (page - 1) * pageSize
-	groups, total, err := h.groupRepo.ListByUser(r.Context(), userID, sharedIDs, category, search, pageSize, offset)
-	if err != nil {
-		h.logger.Error("list prompt groups error", "error", err)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
+	listing, fail := h.listGroups(r.Context(), userID, r.URL.Query().Get("category"), r.URL.Query().Get("search"), pageSize, (page-1)*pageSize)
+	if fail != nil {
+		fail.write(w)
 		return
 	}
 
-	result := make([]PromptGroupResponse, 0, len(groups))
-	promptIDs := make([]string, 0)
-	for _, g := range groups {
-		result = append(result, groupToResponse(g))
+	result := make([]PromptGroupResponse, 0, len(listing.Groups))
+	for _, g := range listing.Groups {
+		resp := groupToResponse(g)
 		if g.ProductionPromptID != nil {
-			promptIDs = append(promptIDs, *g.ProductionPromptID)
-		}
-	}
-
-	if len(promptIDs) > 0 {
-		prompts, err := h.promptRepo.GetByIDs(r.Context(), promptIDs)
-		if err == nil {
-			promptMap := make(map[string]*store.Prompt, len(prompts))
-			for _, p := range prompts {
-				promptMap[p.ID] = p
-			}
-			for i, g := range groups {
-				if g.ProductionPromptID != nil {
-					if p, ok := promptMap[*g.ProductionPromptID]; ok {
-						pr := promptToResponse(p)
-						result[i].ProductionPrompt = &pr
-					}
-				}
+			if p, ok := listing.Prompts[*g.ProductionPromptID]; ok {
+				pr := promptToResponse(p)
+				resp.ProductionPrompt = &pr
 			}
 		}
+		result = append(result, resp)
 	}
 
 	writeJSON(w, http.StatusOK, PaginatedResponse[PromptGroupResponse]{
 		Data: result,
-		Meta: PaginationMeta{Pagination: newPaginationInfo(page, pageSize, total)},
+		Meta: PaginationMeta{Pagination: newPaginationInfo(page, pageSize, listing.Total)},
 	})
 }
 
@@ -332,7 +426,7 @@ func (h *promptGroupHandler) handleListAll(w http.ResponseWriter, r *http.Reques
 	var sharedAccess map[string]string
 	var sharedIDs []string
 	if sharingEnabled {
-		levels, err := h.shareRepo.GetUserAccessLevels(r.Context(), userID, store.ResourceTypePromptGroup)
+		levels, err := sharedPromptGroupLevels(r.Context(), h.shareRepo, userID)
 		if err != nil {
 			h.logger.Error("list shared prompt-group access levels", "userID", userID, "error", err)
 		}
@@ -345,8 +439,7 @@ func (h *promptGroupHandler) handleListAll(w http.ResponseWriter, r *http.Reques
 
 	groups, err := h.groupRepo.ListAllByUser(r.Context(), userID, sharedIDs)
 	if err != nil {
-		h.logger.Error("list all prompt groups error", "error", err)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
+		writeInternalError(w, h.logger, msgInternalErr, "list all prompt groups error", err)
 		return
 	}
 
@@ -355,7 +448,7 @@ func (h *promptGroupHandler) handleListAll(w http.ResponseWriter, r *http.Reques
 	for _, g := range groups {
 		resp := groupToResponse(g)
 		if sharingEnabled {
-			if strings.ToLower(g.UserID) == userID {
+			if artifact.SameOwner(g.UserID, userID) {
 				resp.AccessLevel = "owner"
 			} else if level, ok := sharedAccess[g.ID]; ok {
 				resp.AccessLevel = level
@@ -419,10 +512,10 @@ func (h *promptGroupHandler) handleGet(w http.ResponseWriter, r *http.Request) {
 
 	resp := groupToResponse(group)
 	if isPromptSharingEnabled(h.core) {
-		if strings.ToLower(group.UserID) == userID {
+		if artifact.SameOwner(group.UserID, userID) {
 			resp.AccessLevel = "owner"
 		} else {
-			levels, err := h.shareRepo.GetUserAccessLevels(r.Context(), userID, store.ResourceTypePromptGroup)
+			levels, err := sharedPromptGroupLevels(r.Context(), h.shareRepo, userID)
 			if err != nil {
 				h.logger.Error("get prompt-group access level", "userID", userID, "groupID", groupID, "error", err)
 			} else if lvl := levels[groupID]; lvl != "" {
@@ -432,6 +525,106 @@ func (h *promptGroupHandler) handleGet(w http.ResponseWriter, r *http.Request) {
 	}
 	h.attachProductionPrompt(r, &resp, group)
 	writeJSON(w, http.StatusOK, resp)
+}
+
+type promptGroupChanges struct {
+	Name          *string
+	Description   fieldChange
+	Category      fieldChange
+	Command       fieldChange
+	InitialPrompt *string
+}
+
+func (h *promptGroupHandler) updateGroup(ctx context.Context, userID string, group *store.PromptGroup, c promptGroupChanges) *sessionFailure {
+	if c.Name != nil {
+		group.Name = *c.Name
+	}
+	if c.Description.Set {
+		group.Description = c.Description.Value
+	}
+	if c.Category.Set {
+		group.Category = c.Category.Value
+	}
+	if c.Command.Set {
+		if fail := h.changeCommand(ctx, userID, group, c.Command.Value); fail != nil {
+			return fail
+		}
+	}
+
+	if c.InitialPrompt != nil && *c.InitialPrompt != "" {
+		version, fail := h.createNewVersion(ctx, userID, group, *c.InitialPrompt)
+		if fail != nil {
+			return fail
+		}
+		group.ProductionPromptID = &version.ID
+		if fail := h.saveGroup(ctx, group); fail != nil {
+			h.discardVersion(ctx, version)
+			return fail
+		}
+		return nil
+	}
+	return h.saveGroup(ctx, group)
+}
+
+func (h *promptGroupHandler) saveGroup(ctx context.Context, group *store.PromptGroup) *sessionFailure {
+	if err := h.groupRepo.Update(ctx, group); err != nil {
+		h.logger.Error("update prompt group error", "error", err)
+		return failSession(http.StatusInternalServerError, msgInternalErr)
+	}
+	return nil
+}
+
+func (h *promptGroupHandler) discardVersion(ctx context.Context, version *store.Prompt) {
+	if err := h.promptRepo.Delete(context.WithoutCancel(ctx), version.ID); err != nil {
+		h.logger.Error("discard unused prompt version error", "groupID", version.GroupID, "promptID", version.ID, "error", err)
+	}
+}
+
+func (h *promptGroupHandler) changeCommand(ctx context.Context, userID string, group *store.PromptGroup, command *string) *sessionFailure {
+	if isPromptSharingEnabled(h.core) {
+		role, err := resolveSharedGroupRole(ctx, h.groupRepo, h.shareRepo, group.ID, userID)
+		if err != nil {
+			h.logger.Error("prompt command update role lookup error", "error", err)
+			return failSession(http.StatusInternalServerError, msgInternalErr)
+		}
+		if role != promptRoleOwner {
+			return failSession(http.StatusForbidden, "only the owner can change the chat shortcut")
+		}
+	}
+	if command != nil && *command != "" {
+		exists, fail := h.commandTaken(ctx, *command, userID, group.ID)
+		if fail != nil {
+			return fail
+		}
+		if exists {
+			return failSession(http.StatusConflict, "command already exists for this user")
+		}
+	}
+	group.Command = noEmptyCommand(command)
+	return nil
+}
+
+func (h *promptGroupHandler) createNewVersion(ctx context.Context, userID string, group *store.PromptGroup, text string) (*store.Prompt, *sessionFailure) {
+	maxVer, err := h.promptRepo.MaxVersion(ctx, group.ID)
+	if err != nil {
+		h.logger.Error("read latest prompt version error", "groupID", group.ID, "error", err)
+		return nil, failSession(http.StatusInternalServerError, msgInternalErr)
+	}
+	prompt := &store.Prompt{
+		PromptText:  text,
+		GroupID:     group.ID,
+		UserID:      userID,
+		Version:     maxVer + 1,
+		Name:        &group.Name,
+		Description: group.Description,
+		Category:    group.Category,
+		Command:     group.Command,
+	}
+	if err := h.promptRepo.Create(ctx, prompt); err != nil {
+		h.logger.Error("create prompt version error", "error", err)
+		return nil, failSession(http.StatusInternalServerError, msgInternalErr)
+	}
+	return prompt, nil
 }
 
 func (h *promptGroupHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
@@ -464,78 +657,34 @@ func (h *promptGroupHandler) handleUpdate(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if req.Name != nil {
-		if *req.Name == "" || len(*req.Name) > 255 {
-			writeError(w, http.StatusBadRequest, "name must be 1-255 characters")
-			return
-		}
-		group.Name = *req.Name
-	}
-	if req.Description != nil {
-		group.Description = req.Description
-	}
-	if req.Category != nil {
-		group.Category = req.Category
-	}
-	if req.Command != nil {
-		if isPromptSharingEnabled(h.core) {
-			role, roleErr := resolveSharedGroupRole(r.Context(), h.groupRepo, h.shareRepo, groupID, userID)
-			if roleErr != nil {
-				h.logger.Error("prompt command update role lookup error", "error", roleErr)
-				writeError(w, http.StatusInternalServerError, msgInternalErr)
-				return
-			}
-			if role != "owner" {
-				writeError(w, http.StatusForbidden, "only the owner can change the chat shortcut")
-				return
-			}
-		}
-		if *req.Command != "" {
-			exists, err := h.groupRepo.CommandExistsForUser(r.Context(), *req.Command, userID, groupID)
-			if err != nil {
-				h.logger.Error("check command error", "error", err)
-				writeError(w, http.StatusInternalServerError, msgInternalErr)
-				return
-			}
-			if exists {
-				writeError(w, http.StatusConflict, "command already exists for this user")
-				return
-			}
-		}
-		group.Command = req.Command
-	}
-
-	if err := h.groupRepo.Update(r.Context(), group); err != nil {
-		h.logger.Error("update prompt group error", "error", err)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
+	if req.Name != nil && (*req.Name == "" || len(*req.Name) > promptGroupNameMax) {
+		writeError(w, http.StatusBadRequest, "name must be 1-255 characters")
 		return
 	}
 
-	if req.InitialPrompt != nil && *req.InitialPrompt != "" {
-		maxVer, _ := h.promptRepo.MaxVersion(r.Context(), groupID)
-		prompt := &store.Prompt{
-			PromptText:  *req.InitialPrompt,
-			GroupID:     groupID,
-			UserID:      userID,
-			Version:     maxVer + 1,
-			Name:        &group.Name,
-			Description: group.Description,
-			Category:    group.Category,
-			Command:     group.Command,
-		}
-		if err := h.promptRepo.Create(r.Context(), prompt); err != nil {
-			h.logger.Error("create prompt version error", "error", err)
-		} else {
-			group.ProductionPromptID = &prompt.ID
-			if err := h.groupRepo.SetProductionPrompt(r.Context(), groupID, prompt.ID); err != nil {
-				h.logger.Warn("set production prompt after version create", "error", err, "groupID", groupID, "promptID", prompt.ID)
-			}
-		}
+	if fail := h.updateGroup(r.Context(), userID, group, promptGroupChanges{
+		Name:          req.Name,
+		Description:   changeTo(req.Description),
+		Category:      changeTo(req.Category),
+		Command:       changeTo(req.Command),
+		InitialPrompt: req.InitialPrompt,
+	}); fail != nil {
+		fail.write(w)
+		return
 	}
 
 	resp := groupToResponse(group)
 	h.attachProductionPrompt(r, &resp, group)
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (h *promptGroupHandler) setPinned(ctx context.Context, group *store.PromptGroup, pinned bool) *sessionFailure {
+	group.IsPinned = pinned
+	if err := h.groupRepo.Update(ctx, group); err != nil {
+		h.logger.Error("toggle pin error", "error", err)
+		return failSession(http.StatusInternalServerError, msgInternalErr)
+	}
+	return nil
 }
 
 func (h *promptGroupHandler) handlePin(w http.ResponseWriter, r *http.Request) {
@@ -562,16 +711,25 @@ func (h *promptGroupHandler) handlePin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	group.IsPinned = !group.IsPinned
-	if err := h.groupRepo.Update(r.Context(), group); err != nil {
-		h.logger.Error("toggle pin error", "error", err)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
+	if fail := h.setPinned(r.Context(), group, !group.IsPinned); fail != nil {
+		fail.write(w)
 		return
 	}
 
 	resp := groupToResponse(group)
 	h.attachProductionPrompt(r, &resp, group)
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (h *promptGroupHandler) deleteGroup(ctx context.Context, groupID, userID, actor string, actorKnown bool) *sessionFailure {
+	if fail := deleteGroupShares(ctx, h.core, h.logger, groupID, userID, actor, actorKnown); fail != nil {
+		return fail
+	}
+	if err := h.groupRepo.Delete(ctx, groupID); err != nil {
+		h.logger.Error("delete prompt group error", "error", err)
+		return failSession(http.StatusInternalServerError, msgInternalErr)
+	}
+	return nil
 }
 
 func (h *promptGroupHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
@@ -592,40 +750,44 @@ func (h *promptGroupHandler) handleDelete(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if !deletePromptGroupShares(w, r, h.core, h.logger, groupID, userID) {
-		return
-	}
-	if err := h.groupRepo.Delete(r.Context(), groupID); err != nil {
-		h.logger.Error("delete prompt group error", "error", err)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
+	actor, actorKnown := resolveCallerEmail(r)
+	if fail := h.deleteGroup(r.Context(), groupID, userID, actor, actorKnown); fail != nil {
+		fail.write(w)
 		return
 	}
 
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func deletePromptGroupShares(w http.ResponseWriter, r *http.Request, core *entrypoint.GatewayCore, logger *slog.Logger, groupID, userID string) bool {
+func deleteGroupShares(ctx context.Context, core *entrypoint.GatewayCore, logger *slog.Logger, groupID, userID, actor string, actorKnown bool) *sessionFailure {
 	if !isPromptSharingEnabled(core) {
-		return true
+		return nil
 	}
 	svc := core.PromptSharing()
 	if svc == nil {
-		return true
+		return nil
 	}
-	actor, ok := resolveCallerEmail(r)
-	if !ok {
+	if !actorKnown {
 		if rbac.IsSystemPrincipal(userID) {
-			return true
+			return nil
 		}
-		writeAuditActorMissing(w, logger, r, userID)
-		return false
+		return logFailure(logger, http.StatusInternalServerError, msgInternalErr, "audit actor unavailable: identity has no email claim", nil, "userID", userID)
 	}
-	if err := svc.DeleteAllShares(r.Context(), groupID, actor); err != nil {
-		logger.Error("delete prompt shares error", "promptGroupID", groupID, "error", err)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
-		return false
+	if err := svc.DeleteAllShares(ctx, groupID, actor); err != nil {
+		return logFailure(logger, http.StatusInternalServerError, msgInternalErr, "delete prompt shares error", err, "promptGroupID", groupID)
 	}
-	return true
+	return nil
+}
+
+func (h *promptGroupHandler) exportablePrompt(ctx context.Context, group *store.PromptGroup) (*store.Prompt, *sessionFailure) {
+	if group.ProductionPromptID == nil {
+		return nil, failSession(http.StatusNotFound, "no production prompt set")
+	}
+	prompt, err := h.promptRepo.GetByID(ctx, *group.ProductionPromptID)
+	if err != nil || prompt == nil {
+		return nil, failSession(http.StatusNotFound, "production prompt not found")
+	}
+	return prompt, nil
 }
 
 func (h *promptGroupHandler) handleExport(w http.ResponseWriter, r *http.Request) {
@@ -652,14 +814,9 @@ func (h *promptGroupHandler) handleExport(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if group.ProductionPromptID == nil {
-		writeError(w, http.StatusNotFound, "no production prompt set")
-		return
-	}
-
-	prompt, err := h.promptRepo.GetByID(r.Context(), *group.ProductionPromptID)
-	if err != nil || prompt == nil {
-		writeError(w, http.StatusNotFound, "production prompt not found")
+	prompt, fail := h.exportablePrompt(r.Context(), group)
+	if fail != nil {
+		fail.write(w)
 		return
 	}
 
@@ -672,7 +829,7 @@ func (h *promptGroupHandler) handleExport(w http.ResponseWriter, r *http.Request
 	}
 
 	writeJSON(w, http.StatusOK, PromptExportResponse{
-		Version:    "1.0",
+		Version:    promptExportVersion,
 		ExportedAt: time.Now().UTC().Format(time.RFC3339),
 		Prompt: PromptExportPayload{
 			Name:        group.Name,
@@ -683,6 +840,82 @@ func (h *promptGroupHandler) handleExport(w http.ResponseWriter, r *http.Request
 			Metadata:    metadata,
 		},
 	})
+}
+
+const promptExportVersion = "1.0"
+
+type promptImport struct {
+	Name             string
+	Description      *string
+	Category         *string
+	Command          *string
+	PromptText       string
+	AuthorName       *string
+	PreserveCommand  bool
+	PreserveCategory bool
+}
+
+type promptImported struct {
+	Group    *store.PromptGroup
+	Prompt   *store.Prompt
+	Warnings []string
+}
+
+func (h *promptGroupHandler) resolveImportedCommand(ctx context.Context, command *string, userID string, warnings *[]string) (*string, *sessionFailure) {
+	cmd := *command
+	exists, fail := h.commandTaken(ctx, cmd, userID, "")
+	if fail != nil {
+		return nil, fail
+	}
+	if !exists {
+		return &cmd, nil
+	}
+	for i := 2; i <= 100; i++ {
+		candidate := fmt.Sprintf("%s-%d", cmd, i)
+		exists, fail = h.commandTaken(ctx, candidate, userID, "")
+		if fail != nil {
+			return nil, fail
+		}
+		if !exists {
+			*warnings = append(*warnings, fmt.Sprintf("command renamed to '%s' to avoid conflict", candidate))
+			return &candidate, nil
+		}
+	}
+	*warnings = append(*warnings, "could not resolve command conflict, command removed")
+	return nil, nil
+}
+
+func (h *promptGroupHandler) importGroup(ctx context.Context, userID string, in promptImport) (promptImported, *sessionFailure) {
+	warnings := []string{}
+	if len(in.Name) > promptGroupNameMax {
+		in.Name = truncateStr(in.Name, promptGroupNameMax)
+		warnings = append(warnings, "name was truncated to 255 characters")
+	}
+	if len(in.PromptText) > promptTextMax {
+		in.PromptText = truncateStr(in.PromptText, promptTextMax)
+		warnings = append(warnings, "promptText was truncated to 10000 characters")
+	}
+
+	var command *string
+	if in.PreserveCommand && in.Command != nil && *in.Command != "" {
+		var fail *sessionFailure
+		if command, fail = h.resolveImportedCommand(ctx, in.Command, userID, &warnings); fail != nil {
+			return promptImported{}, fail
+		}
+	}
+	var category *string
+	if in.PreserveCategory {
+		category = in.Category
+	}
+
+	group, prompt, fail := h.createGroup(ctx, userID, promptGroupInput{
+		Name: in.Name, Description: in.Description, Category: category, Command: command,
+		AuthorName: in.AuthorName, PromptText: in.PromptText,
+	})
+	if fail != nil {
+		return promptImported{}, fail
+	}
+	return promptImported{Group: group, Prompt: prompt, Warnings: warnings}, nil
 }
 
 func (h *promptGroupHandler) handleImport(w http.ResponseWriter, r *http.Request) {
@@ -697,106 +930,31 @@ func (h *promptGroupHandler) handleImport(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if req.PromptData.Version != "1.0" {
+	if req.PromptData.Version != promptExportVersion {
 		writeError(w, http.StatusBadRequest, "unsupported import version: "+req.PromptData.Version)
 		return
 	}
 
-	userID := resolveUserID(r, h.core)
 	pd := req.PromptData.Prompt
-	var warnings []string
-
-	if len(pd.Name) > 255 {
-		pd.Name = truncateStr(pd.Name, 255)
-		warnings = append(warnings, "name was truncated to 255 characters")
+	in := promptImport{
+		Name: pd.Name, Description: pd.Description, Category: pd.Category, Command: pd.Command, PromptText: pd.PromptText,
+		PreserveCommand:  req.Options.PreserveCommand == nil || *req.Options.PreserveCommand,
+		PreserveCategory: req.Options.PreserveCategory == nil || *req.Options.PreserveCategory,
 	}
-	if len(pd.PromptText) > 10000 {
-		pd.PromptText = truncateStr(pd.PromptText, 10000)
-		warnings = append(warnings, "promptText was truncated to 10000 characters")
+	if an, ok := pd.Metadata["authorName"].(string); ok {
+		in.AuthorName = &an
 	}
 
-	var command *string
-	preserveCommand := req.Options.PreserveCommand == nil || *req.Options.PreserveCommand
-	if preserveCommand && pd.Command != nil && *pd.Command != "" {
-		cmd := *pd.Command
-		exists, _ := h.groupRepo.CommandExistsForUser(r.Context(), cmd, userID, "")
-		if exists {
-			resolved := false
-			for i := 2; i <= 100; i++ {
-				candidate := fmt.Sprintf("%s-%d", cmd, i)
-				exists, _ = h.groupRepo.CommandExistsForUser(r.Context(), candidate, userID, "")
-				if !exists {
-					cmd = candidate
-					warnings = append(warnings, fmt.Sprintf("command renamed to '%s' to avoid conflict", cmd))
-					resolved = true
-					break
-				}
-			}
-			if !resolved {
-				command = nil
-				warnings = append(warnings, "could not resolve command conflict, command removed")
-			} else {
-				command = &cmd
-			}
-		} else {
-			command = &cmd
-		}
-	}
-
-	var category *string
-	preserveCategory := req.Options.PreserveCategory == nil || *req.Options.PreserveCategory
-	if preserveCategory {
-		category = pd.Category
-	}
-
-	group := &store.PromptGroup{
-		Name:        pd.Name,
-		Description: pd.Description,
-		Category:    category,
-		Command:     command,
-		UserID:      userID,
-	}
-	if md := pd.Metadata; md != nil {
-		if an, ok := md["authorName"].(string); ok {
-			group.AuthorName = &an
-		}
-	}
-
-	if err := h.groupRepo.Create(r.Context(), group); err != nil {
-		h.logger.Error("import create group error", "error", err)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
+	imported, fail := h.importGroup(r.Context(), resolveUserID(r, h.core), in)
+	if fail != nil {
+		fail.write(w)
 		return
-	}
-
-	prompt := &store.Prompt{
-		ID:          idgen.New(),
-		PromptText:  pd.PromptText,
-		GroupID:     group.ID,
-		UserID:      userID,
-		Version:     1,
-		Name:        &group.Name,
-		Description: group.Description,
-		Category:    category,
-		Command:     command,
-	}
-	if err := h.promptRepo.Create(r.Context(), prompt); err != nil {
-		h.logger.Error("import create prompt error", "error", err)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
-		return
-	}
-
-	if err := h.groupRepo.SetProductionPrompt(r.Context(), group.ID, prompt.ID); err != nil {
-		h.logger.Warn("set production prompt during import", "error", err, "groupID", group.ID, "promptID", prompt.ID)
-	}
-
-	if warnings == nil {
-		warnings = []string{}
 	}
 
 	writeJSON(w, http.StatusOK, PromptImportResponse{
 		Success:       true,
-		PromptGroupID: group.ID,
-		Warnings:      warnings,
+		PromptGroupID: imported.Group.ID,
+		Warnings:      imported.Warnings,
 	})
 }
 

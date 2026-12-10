@@ -139,7 +139,7 @@ func TestResolveToolPackageInfos_NestedAgentOverlayCoversAllTools(t *testing.T) 
 	)
 	params := `{"type":"object"}`
 	schemaB := `[{"key":"api_key","type":"string","secret":true}]`
-	f.svc.HandleToolInit(ctx, "multi_tool_pkg__tool_b", "second tool", ToolInitMeta{Params: &params, ConfigSchema: &schemaB})
+	announceCurrent(ctx, t, f.svc, f.repo, "multi_tool_pkg__tool_b", "second tool", ToolInitMeta{Params: &params, ConfigSchema: &schemaB})
 
 	db := f.repo.DB()
 	agentRepo := store.NewAgentRepo(db)
@@ -590,7 +590,7 @@ func TestOrphanedRequiredScopes_BlocksDiscoveryReady(t *testing.T) {
 		t.Fatalf("UpdateZipInfo: %v", err)
 	}
 	params := `{"type":"object"}`
-	f.svc.HandleToolInit(ctx, "compliance_tools__migrate", "renamed tool", ToolInitMeta{
+	announceCurrent(ctx, t, f.svc, f.repo, "compliance_tools__migrate", "renamed tool", ToolInitMeta{
 		Params:           &params,
 		PackageToolNames: []string{"migrate"},
 	})
@@ -627,7 +627,7 @@ func TestOrphanedRequiredScopes_ConfigRecoverable(t *testing.T) {
 		t.Fatalf("UpdateZipInfo: %v", err)
 	}
 	params := `{"type":"object"}`
-	f.svc.HandleToolInit(ctx, "compliance_tools__migrate", "renamed tool", ToolInitMeta{
+	announceCurrent(ctx, t, f.svc, f.repo, "compliance_tools__migrate", "renamed tool", ToolInitMeta{
 		Params:           &params,
 		PackageToolNames: []string{"migrate"},
 	})
@@ -679,7 +679,7 @@ func TestOrphanedRequiredScopes_PartialDiscoveryNotForcedReady(t *testing.T) {
 		t.Fatalf("UpdateZipInfo: %v", err)
 	}
 	params := `{"type":"object"}`
-	f.svc.HandleToolInit(ctx, "compliance_tools__migrate", "renamed tool", ToolInitMeta{
+	announceCurrent(ctx, t, f.svc, f.repo, "compliance_tools__migrate", "renamed tool", ToolInitMeta{
 		Params:           &params,
 		PackageToolNames: []string{"migrate", "helper"},
 	})

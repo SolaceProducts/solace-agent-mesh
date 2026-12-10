@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,21 +27,33 @@ func checkpointFlag() *features.Registry {
 	return flagsOn(features.KeyWorkflowCheckpointResume)
 }
 
-func assertSubTaskSuperseded(t *testing.T, a *checkpointAWE, exec *WorkflowExecution, subTaskID, agentName string) {
+func assertSubTaskReattached(t *testing.T, a *checkpointAWE, exec *WorkflowExecution, subTaskID, agentName string) {
 	t.Helper()
-	if !cancelSentFor(a.brk.snapshot(), a2a.AgentRequestTopic("test-ns", agentName), subTaskID) {
-		t.Errorf("restored run did not cancel the dead attempt's sub-task at %q", agentName)
+	if exec == nil {
+		t.Fatal("the run was not restored")
 	}
+	msgs := a.brk.snapshot()
+	if cancelSentFor(msgs, a2a.AgentRequestTopic("test-ns", agentName), subTaskID) {
+		t.Errorf("restored run cancelled the sub-task still running at %q", agentName)
+	}
+	if nodeStartPublishedFor(msgs, subTaskID) {
+		t.Errorf("restored run published a node start again for the sub-task still running at %q", agentName)
+	}
+	if routed, _ := a.w.findExecutionForSubTask(subTaskID); routed != exec {
+		t.Errorf("reply of the sub-task still running at %q routes to %p, want the restored run %p", agentName, routed, exec)
+	}
+}
+
+func assertNodeTimerKept(t *testing.T, exec *WorkflowExecution, subTaskID string) {
+	t.Helper()
 	exec.Executor.mu.Lock()
 	defer exec.Executor.mu.Unlock()
-	if node, ok := exec.State.NodeForSubTask(subTaskID); ok {
-		t.Errorf("restored run still routes the dead attempt's sub-task to %q", node)
-	}
 	for _, timer := range exec.State.Timers {
-		if timer.SubTaskID == subTaskID {
-			t.Errorf("restored run keeps the dead attempt's %s timer", timer.Kind)
+		if timer.Kind == TimerKindNodeTimeout && timer.SubTaskID == subTaskID {
+			return
 		}
 	}
+	t.Errorf("restored run dropped the node timeout of the sub-task still running: timers %+v", exec.State.Timers)
 }
 
 func cancelSentFor(msgs []capturedMessage, topic, subTaskID string) bool {
@@ -67,7 +80,8 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-func TestCheckpointResume_MapRelaunchesOnlyItsUnfinishedBranch(t *testing.T) {
+func TestCheckpointResume_MapWaitsForItsBranchInFlightAndLaunchesTheRestOnce(t *testing.T) {
+	t.Parallel()
 	cfg := func() *WorkflowConfig {
 		return &WorkflowConfig{
 			Name:      "fanout",
@@ -87,28 +101,30 @@ func TestCheckpointResume_MapRelaunchesOnlyItsUnfinishedBranch(t *testing.T) {
 	if got := first.sendsTo("itemWorker"); got != 2 {
 		t.Fatalf("first process launched %d branches, want 2 (one done, one in flight)", got)
 	}
-	deadBranch := lastRequestIDSentTo(t, first.brk.snapshot(), a2a.AgentRequestTopic("test-ns", "itemWorker"))
+	runningBranch := first.lastSubTaskTo(t, "itemWorker")
 	first.kill()
 
 	second := startCheckpointAWE(t, cfg(), dbURL, checkpointFlag())
 	second.deliver(t, taskID, &secondAcks, true)
-	if got := second.sendsTo("itemWorker"); got != 1 {
-		t.Fatalf("restored map launched %d branches, want only the one in flight", got)
+	if got := second.sendsTo("itemWorker"); got != 0 {
+		t.Fatalf("restored map launched %d branches while one is still running, want 0", got)
 	}
 	restored := executionFor(second.w, taskID)
-	assertSubTaskSuperseded(t, second, restored, deadBranch, "itemWorker")
+	assertSubTaskReattached(t, second, restored, runningBranch, "itemWorker")
+	assertNodeTimerKept(t, restored, runningBranch)
 	restored.Executor.mu.Lock()
 	branches := slices.Clone(restored.State.ActiveBranches["fanout"])
+	restoredAttempts := len(restored.State.RestoredAttempts)
 	restored.Executor.mu.Unlock()
-	if len(branches) != 2 || branches[0].Index != 0 || branches[1].Index != 1 {
-		t.Fatalf("restored map branches = %+v, want one per launched item (0 and 1)", branches)
+	if len(branches) != 2 || branches[0].Index != 0 || branches[1].Index != 1 || branches[1].SubTaskID != runningBranch {
+		t.Fatalf("restored map branches = %+v, want one per launched item (0 and 1), item 1 on its running sub-task", branches)
 	}
-	if _, attempt := lastRetryIdentitySentTo(t, second.brk.snapshot(), a2a.AgentRequestTopic("test-ns", "itemWorker")); attempt != 1 {
-		t.Errorf("relaunched branch retry attempt = %d, want 1", attempt)
+	if restoredAttempts != 0 {
+		t.Errorf("restored map counted %d restored attempts, want 0", restoredAttempts)
 	}
-	second.answer(t, "itemWorker", "result-b")
-	if got := second.sendsTo("itemWorker"); got != 2 {
-		t.Fatalf("restored map launched %d branches after the relaunched one finished, want the last item next", got)
+	second.answerSubTask(t, runningBranch, "result-b")
+	if got := second.sendsTo("itemWorker"); got != 1 {
+		t.Fatalf("restored map launched %d branches after the running one finished, want the last item once", got)
 	}
 	second.answer(t, "itemWorker", "result-c")
 
@@ -116,8 +132,10 @@ func TestCheckpointResume_MapRelaunchesOnlyItsUnfinishedBranch(t *testing.T) {
 	if final == nil || final.Status.State != a2a.TaskStateCompleted {
 		t.Fatalf("restored map run final response = %+v, want completed", final)
 	}
-	exec := executionFor(second.w, taskID)
-	if exec != nil {
+	if got := first.sendsTo("itemWorker") + second.sendsTo("itemWorker"); got != 3 {
+		t.Errorf("branches launched across both processes = %d, want one per item", got)
+	}
+	if executionFor(second.w, taskID) != nil {
 		t.Fatalf("finished run still registered")
 	}
 	if secondAcks.acks() != 1 {
@@ -126,6 +144,7 @@ func TestCheckpointResume_MapRelaunchesOnlyItsUnfinishedBranch(t *testing.T) {
 }
 
 func TestCheckpointResume_LoopContinuesWithTheIterationInFlight(t *testing.T) {
+	t.Parallel()
 	cfg := func() *WorkflowConfig {
 		return &WorkflowConfig{
 			Name:      "looping",
@@ -142,30 +161,29 @@ func TestCheckpointResume_LoopContinuesWithTheIterationInFlight(t *testing.T) {
 	var firstAcks, secondAcks ackCounter
 	first.deliver(t, taskID, &firstAcks, false)
 	first.answer(t, "loopWorker", "iteration-0")
-	deadIteration := lastRequestIDSentTo(t, first.brk.snapshot(), a2a.AgentRequestTopic("test-ns", "loopWorker"))
+	runningIteration := first.lastSubTaskTo(t, "loopWorker")
 	first.kill()
 
 	second := startCheckpointAWE(t, cfg(), dbURL, checkpointFlag())
 	second.deliver(t, taskID, &secondAcks, true)
-	if got := second.sendsTo("loopWorker"); got != 1 {
-		t.Fatalf("restored loop dispatched %d iterations, want only the one in flight", got)
+	if got := second.sendsTo("loopWorker"); got != 0 {
+		t.Fatalf("restored loop dispatched %d iterations while one is still running, want 0", got)
 	}
 	restored := executionFor(second.w, taskID)
-	assertSubTaskSuperseded(t, second, restored, deadIteration, "loopWorker")
+	assertSubTaskReattached(t, second, restored, runningIteration, "loopWorker")
+	assertNodeTimerKept(t, restored, runningIteration)
 	restored.Executor.mu.Lock()
 	iterations := len(restored.State.ActiveBranches["repeat"])
+	restoredAttempts := len(restored.State.RestoredAttempts)
 	restored.Executor.mu.Unlock()
-	if iterations != 2 {
-		t.Errorf("restored loop records %d iterations, want 2 (the finished one and the relaunched one)", iterations)
+	if iterations != 2 || restoredAttempts != 0 {
+		t.Errorf("restored loop records %d iterations and %d restored attempts, want 2 (the finished one and the running one) and 0", iterations, restoredAttempts)
 	}
-	if _, attempt := lastRetryIdentitySentTo(t, second.brk.snapshot(), a2a.AgentRequestTopic("test-ns", "loopWorker")); attempt != 1 {
-		t.Errorf("relaunched iteration retry attempt = %d, want 1", attempt)
-	}
-	second.answer(t, "loopWorker", "iteration-1")
+	second.answerSubTask(t, runningIteration, "iteration-1")
 	second.answer(t, "loopWorker", "iteration-2")
 
-	if got := first.sendsTo("loopWorker") + second.sendsTo("loopWorker"); got != 4 {
-		t.Errorf("iterations dispatched across both processes = %d, want 4 (three plus the one in flight again)", got)
+	if got := first.sendsTo("loopWorker") + second.sendsTo("loopWorker"); got != 3 {
+		t.Errorf("iterations dispatched across both processes = %d, want 3", got)
 	}
 	if finalTaskOn(t, second.brk.snapshot(), checkpointReplyTo) == nil {
 		t.Fatal("restored loop run did not answer its caller")
@@ -173,6 +191,7 @@ func TestCheckpointResume_LoopContinuesWithTheIterationInFlight(t *testing.T) {
 }
 
 func TestCheckpointResume_RetryBackoffKeepsItsTimerAndCount(t *testing.T) {
+	t.Parallel()
 	cfg := func() *WorkflowConfig {
 		return &WorkflowConfig{
 			Name:      "retrying",
@@ -235,14 +254,16 @@ func TestCheckpointResume_ParkedTimerKeepsItsOriginalFiringTime(t *testing.T) {
 	var firstAcks, secondAcks ackCounter
 	first.deliver(t, taskID, &firstAcks, false)
 	wantFiresAt := wakeTimerFiresAt(t, executionFor(first.w, taskID), "cool")
+	runningWork := first.lastSubTaskTo(t, "workAgent")
 	first.kill()
 
 	second := startCheckpointAWEWith(t, cfg(), dbURL, svc())
 	second.deliver(t, taskID, &secondAcks, true)
 
-	if got := second.sendsTo("workAgent"); got != 1 {
-		t.Fatalf("node in flight at the death dispatched %d times at the restore, want 1", got)
+	if got := second.sendsTo("workAgent"); got != 0 {
+		t.Fatalf("node still running on its agent at the death dispatched %d times at the restore, want 0", got)
 	}
+	assertSubTaskReattached(t, second, executionFor(second.w, taskID), runningWork, "workAgent")
 	if got := wakeTimerFiresAt(t, executionFor(second.w, taskID), "cool"); !got.Equal(wantFiresAt) {
 		t.Errorf("restored timer fires at %s, want its original %s", got, wantFiresAt)
 	}
@@ -265,6 +286,7 @@ func wakeTimerFiresAt(t *testing.T, exec *WorkflowExecution, nodeID string) time
 }
 
 func TestCheckpointResume_ExitHandlersRunOnce(t *testing.T) {
+	t.Parallel()
 	cfg := func() *WorkflowConfig {
 		return &WorkflowConfig{
 			Name:      "with-exit",
@@ -291,6 +313,7 @@ func TestCheckpointResume_ExitHandlersRunOnce(t *testing.T) {
 	if first.sendsTo(secondHandler) != 1 {
 		t.Fatalf("second exit handler not in flight before the kill")
 	}
+	runningHandler := first.lastSubTaskTo(t, secondHandler)
 	first.kill()
 
 	second := startCheckpointAWE(t, cfg(), dbURL, checkpointFlag())
@@ -298,10 +321,11 @@ func TestCheckpointResume_ExitHandlersRunOnce(t *testing.T) {
 	if got := second.sendsTo("mainAgent") + second.sendsTo(firstHandler); got != 0 {
 		t.Fatalf("finished node or exit handler dispatched %d times after the restore, want 0", got)
 	}
-	if got := second.sendsTo(secondHandler); got != 1 {
-		t.Fatalf("exit handler in flight dispatched %d times after the restore, want 1", got)
+	if got := second.sendsTo(secondHandler); got != 0 {
+		t.Fatalf("exit handler still running on its agent dispatched %d times after the restore, want 0", got)
 	}
-	second.answer(t, secondHandler, "handled")
+	assertSubTaskReattached(t, second, executionFor(second.w, taskID), runningHandler, secondHandler)
+	second.answerSubTask(t, runningHandler, "handled")
 	final := finalTaskOn(t, second.brk.snapshot(), checkpointReplyTo)
 	if final == nil || final.Status.State != a2a.TaskStateCompleted {
 		t.Fatalf("final response = %+v, want completed", final)
@@ -309,6 +333,7 @@ func TestCheckpointResume_ExitHandlersRunOnce(t *testing.T) {
 }
 
 func TestCheckpointResume_DeadlineIsNotExtended(t *testing.T) {
+	t.Parallel()
 	cfg := func() *WorkflowConfig {
 		return &WorkflowConfig{
 			Name:            "deadline",
@@ -346,6 +371,7 @@ func TestCheckpointResume_DeadlineIsNotExtended(t *testing.T) {
 }
 
 func TestCheckpointResume_FlagOffWritesNothingAndStartsOver(t *testing.T) {
+	t.Parallel()
 	dbURL := sharedStoreURL(t)
 	hilOnly := flagsOn("workflow_hil_pause_resume")
 	first := startCheckpointAWE(t, fourStepWorkflow(), dbURL, hilOnly)
@@ -374,6 +400,7 @@ func TestCheckpointResume_FlagOffWritesNothingAndStartsOver(t *testing.T) {
 }
 
 func TestCheckpointResume_RunThatAlreadyAnsweredIsDropped(t *testing.T) {
+	t.Parallel()
 	dbURL := sharedStoreURL(t)
 	awe := startCheckpointAWE(t, fourStepWorkflow(), dbURL, checkpointFlag())
 	const taskID = "019e0000-0000-7000-8000-00000c0e0701"
@@ -417,6 +444,7 @@ func predatePause(t *testing.T, w *WorkflowInstance, taskID string) {
 }
 
 func TestCheckpointResume_PauseOpenedAfterTheLastWriteIsAskedAgain(t *testing.T) {
+	t.Parallel()
 	first, _ := newHILWorkflow(t, gatedCallNode(), otherAgentNode())
 	first.checkpointRepo = wfstore.NewRunRepo(first.pausedDB)
 	firstCtx, killFirst := context.WithCancel(t.Context())
@@ -492,6 +520,7 @@ func TestCheckpointResume_WaitNodeInFlightWhenTheAWEDiedOpensItsSignalOnceAndASi
 			var firstAcks, secondAcks ackCounter
 			first.deliver(t, tc.taskID, &firstAcks, false)
 			predatePause(t, first.w, tc.taskID)
+			runningWork := first.lastSubTaskTo(t, "workAgent")
 			first.kill()
 
 			second := startCheckpointAWEWith(t, cfg(), dbURL, svc())
@@ -509,7 +538,10 @@ func TestCheckpointResume_WaitNodeInFlightWhenTheAWEDiedOpensItsSignalOnceAndASi
 				t.Fatalf("pauses after the restore mismatch (-want +got):\n%s", diff)
 			}
 
-			second.answer(t, "workAgent", "worked")
+			if got := second.sendsTo("workAgent"); got != 0 {
+				t.Errorf("agent step still running at the death dispatched %d times at the restore, want 0", got)
+			}
+			second.answerSubTask(t, runningWork, "worked")
 			second.w.answer(t.Context(), requestID, "", "received", nil)
 
 			waitFor(t, "the restored run to answer its caller", func() bool { return finalTaskOn(t, second.brk.snapshot(), checkpointReplyTo) != nil })
@@ -521,6 +553,7 @@ func TestCheckpointResume_WaitNodeInFlightWhenTheAWEDiedOpensItsSignalOnceAndASi
 }
 
 func TestCheckpointResume_RunWithAStepPausedOnAPerson(t *testing.T) {
+	t.Parallel()
 	first, _ := newHILWorkflow(t, gatedCallNode(), otherAgentNode())
 	first.checkpointRepo = wfstore.NewRunRepo(first.pausedDB)
 	firstCtx, killFirst := context.WithCancel(t.Context())
@@ -548,15 +581,17 @@ func TestCheckpointResume_RunWithAStepPausedOnAPerson(t *testing.T) {
 	if exec == nil || exec.State.ExecutionID != pause.ExecutionID {
 		t.Fatalf("restored run is not the paused execution")
 	}
-	otherSecond := subTaskOf(t, exec, "other")
-	if otherSecond == otherFirst {
-		t.Fatal("the step in flight at the kill was not dispatched again")
+	if otherSecond := subTaskOf(t, exec, "other"); otherSecond != otherFirst {
+		t.Fatalf("restored run dispatched the agent step again as %s, want it waiting for the running %s", otherSecond, otherFirst)
+	}
+	if routed, node := second.findExecutionForSubTask(otherFirst); routed != exec || node != "other" {
+		t.Fatalf("reply of the agent step still running routes to %p node %q, want the restored run's node other", routed, node)
 	}
 	second.wg.Wait()
 	if rec.executed() {
 		t.Fatal("the restore ran the tool still waiting for approval")
 	}
-	deliverSubTaskResult(t, second, otherSecond, a2a.TaskStateCompleted)
+	deliverSubTaskResult(t, second, otherFirst, a2a.TaskStateCompleted)
 	if secondAcks.acks() != 1 {
 		t.Fatalf("restored run parked on the person's answer acknowledged %d times, want 1", secondAcks.acks())
 	}
@@ -572,6 +607,7 @@ func TestCheckpointResume_RunWithAStepPausedOnAPerson(t *testing.T) {
 }
 
 func TestCheckpointResume_StopLeavesARestoredRunParkedOnAPerson(t *testing.T) {
+	t.Parallel()
 	first, _ := newHILWorkflow(t, gatedCallNode(), otherAgentNode())
 	first.checkpointRepo = wfstore.NewRunRepo(first.pausedDB)
 	firstCtx, killFirst := context.WithCancel(t.Context())
@@ -595,7 +631,7 @@ func TestCheckpointResume_StopLeavesARestoredRunParkedOnAPerson(t *testing.T) {
 	}
 	deliverSubTaskResult(t, second, subTaskOf(t, exec, "other"), a2a.TaskStateCompleted)
 
-	second.failInFlightExecutions()
+	second.failInFlightExecutions(false)
 
 	if finalized(exec) {
 		t.Error("Stop failed a restored run still waiting on a person; its approval can no longer resume it")
@@ -606,6 +642,7 @@ func TestCheckpointResume_StopLeavesARestoredRunParkedOnAPerson(t *testing.T) {
 }
 
 func TestCheckpointResume_ParkedIterationsStayParked(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		nodes []*NodeConfig
@@ -654,6 +691,7 @@ func TestCheckpointResume_ParkedIterationsStayParked(t *testing.T) {
 }
 
 func TestCheckpointResume_PausedRunResumedElsewhereDropsTheRedelivery(t *testing.T) {
+	t.Parallel()
 	first, _ := newHILWorkflow(t, gatedCallNode(), otherAgentNode())
 	first.checkpointRepo = wfstore.NewRunRepo(first.pausedDB)
 	firstCtx, killFirst := context.WithCancel(t.Context())
@@ -720,6 +758,7 @@ func restartedHILWorkflow(t *testing.T, first *WorkflowInstance) (*WorkflowInsta
 }
 
 func TestCheckpointResume_AnsweredRunRedeliveryRetiresItsOpenPause(t *testing.T) {
+	t.Parallel()
 	const taskID = "task-checkpoint-answered-pause"
 	first, pause := answeredWhilePaused(t, taskID)
 	second, rec := restartedHILWorkflow(t, first)
@@ -765,6 +804,7 @@ func unreachablePausedRepo(t *testing.T) *wfstore.PausedRepo {
 }
 
 func TestCheckpointResume_AnsweredRunIsDroppedWhenItsPauseCannotBeRetired(t *testing.T) {
+	t.Parallel()
 	const taskID = "task-checkpoint-answered-unretired"
 	first, pause := answeredWhilePaused(t, taskID)
 	second, rec := restartedHILWorkflow(t, first)
@@ -793,6 +833,7 @@ func TestCheckpointResume_AnsweredRunIsDroppedWhenItsPauseCannotBeRetired(t *tes
 }
 
 func TestCheckpointResume_AnsweredRunRefusesToResumeItsPause(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name        string
 		claimStatus string
@@ -824,6 +865,7 @@ func TestCheckpointResume_AnsweredRunRefusesToResumeItsPause(t *testing.T) {
 }
 
 func TestRestoreMetadataTypes_MapCountersSurviveASnapshot(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "fanout", Type: "map", ItemsExpression: []any{"a", "b"}, TemplateNode: "item"},
 		{ID: "item", Type: "agent", AgentName: "itemWorker"},
@@ -858,5 +900,170 @@ func TestRestoreMetadataTypes_MapCountersSurviveASnapshot(t *testing.T) {
 	}
 	if strings.Contains(string(raw), "fanout_items") {
 		t.Fatal("fixture unexpectedly carries items")
+	}
+}
+
+func TestCheckpointResume_ExitHandlerCompletingWhileTheAWEStopsIsLeftForAnotherAWE(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		onExit   *ExitHandler
+		handlers []string
+	}{
+		{"last handler", &ExitHandler{Always: "always"}, []string{"alwaysHandler"}},
+		{"handler before another", &ExitHandler{OnSuccess: "onSuccess", Always: "always"}, []string{"successHandler", "alwaysHandler"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			nodes := []*NodeConfig{{ID: "main", Type: "agent", AgentName: "mainAgent"}}
+			if tc.onExit.OnSuccess != "" {
+				nodes = append(nodes, &NodeConfig{ID: "onSuccess", Type: "agent", AgentName: "successHandler"})
+			}
+			nodes = append(nodes, &NodeConfig{ID: "always", Type: "agent", AgentName: "alwaysHandler"})
+			cfg := func() *WorkflowConfig {
+				return &WorkflowConfig{
+					Name:      "exit-on-stop",
+					Namespace: "test-ns",
+					OnExit:    tc.onExit,
+					Nodes:     nodes,
+				}
+			}
+			dbURL := sharedStoreURL(t)
+			first := startCheckpointAWE(t, cfg(), dbURL, checkpointFlag())
+			const taskID = "019e0000-0000-7000-8000-00000c0e0901"
+			var firstAcks, secondAcks ackCounter
+			first.deliver(t, taskID, &firstAcks, false)
+			first.answer(t, "mainAgent", "main-done")
+			firstHandler := tc.handlers[0]
+			if len(tc.handlers) == 2 && first.sendsTo(firstHandler) == 0 {
+				tc.handlers[0], tc.handlers[1] = tc.handlers[1], tc.handlers[0]
+				firstHandler = tc.handlers[0]
+			}
+			if first.sendsTo(firstHandler) != 1 {
+				t.Fatalf("exit handler %s not in flight before the stop", firstHandler)
+			}
+			before, err := first.w.runOfTask(t.Context(), taskID)
+			if err != nil || before == nil {
+				t.Fatalf("read stored run: %v, %v", before, err)
+			}
+
+			first.w.processStopping.Store(true)
+			executionFor(first.w, taskID).Context.Cancel()
+			runningHandler := first.answer(t, firstHandler, "handled")
+
+			after, err := first.w.runOfTask(t.Context(), taskID)
+			if err != nil || after == nil {
+				t.Fatalf("read stored run: %v, %v", after, err)
+			}
+			if after.StateSnapshot != before.StateSnapshot || runAnswered(after) {
+				t.Error("the stopping AWE wrote the run it was leaving")
+			}
+			if final := finalTaskOn(t, first.brk.snapshot(), checkpointReplyTo); final != nil {
+				t.Errorf("the stopping AWE answered %s", final.Status.State)
+			}
+			if firstAcks.acks() != 0 {
+				t.Errorf("the stopping AWE acknowledged the request %d times, want 0", firstAcks.acks())
+			}
+			first.kill()
+
+			second := startCheckpointAWE(t, cfg(), dbURL, checkpointFlag())
+			second.deliver(t, taskID, &secondAcks, true)
+			if got := second.sendsTo(firstHandler); got != 0 {
+				t.Fatalf("exit handler %s still running on its agent dispatched %d times after the restore, want 0", firstHandler, got)
+			}
+			assertSubTaskReattached(t, second, executionFor(second.w, taskID), runningHandler, firstHandler)
+			second.answerSubTask(t, runningHandler, "handled")
+			for _, handler := range tc.handlers[1:] {
+				if got := second.sendsTo(handler); got != 1 {
+					t.Fatalf("exit handler %s dispatched %d times after the restore, want 1", handler, got)
+				}
+				second.answer(t, handler, "handled")
+			}
+			final := finalTaskOn(t, second.brk.snapshot(), checkpointReplyTo)
+			if final == nil || final.Status.State != a2a.TaskStateCompleted {
+				t.Fatalf("final response = %+v, want completed", final)
+			}
+		})
+	}
+}
+
+func TestCheckpointResume_AWEStoppingDuringAStepDispatchLeavesTheRunForAnotherAWE(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		retry *RetryStrategy
+	}{
+		{"step without retries", nil},
+		{"step with retries", &RetryStrategy{Limit: 2, Backoff: &BackoffStrategy{Duration: 2 * time.Second, Factor: 1}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testAWEStoppingDuringAStepDispatch(t, tc.retry)
+		})
+	}
+}
+
+func testAWEStoppingDuringAStepDispatch(t *testing.T, retry *RetryStrategy) {
+	cfg := func() *WorkflowConfig {
+		return &WorkflowConfig{
+			Name:      "stop-mid-dispatch",
+			Namespace: "test-ns",
+			Nodes: []*NodeConfig{
+				{ID: "first", Type: "agent", AgentName: "firstAgent"},
+				{ID: "second", Type: "agent", AgentName: "secondAgent", DependsOn: []string{"first"}, Retry: retry},
+			},
+		}
+	}
+	const taskID = "019e0000-0000-7000-8000-00000c0e0a01"
+	dbURL := sharedStoreURL(t)
+	brk := &capturingBroker{}
+	var armed atomic.Bool
+	var first *checkpointAWE
+	brk.publishHook = func(topic string) error {
+		if !armed.Load() || topic != a2a.AgentRequestTopic("test-ns", "secondAgent") {
+			return nil
+		}
+		first.w.processStopping.Store(true)
+		executionFor(first.w, taskID).Context.Cancel()
+		return context.Canceled
+	}
+	first = startCheckpointAWEWith(t, cfg(), dbURL, &stubServices{brk: brk, features: checkpointFlag()})
+	var firstAcks, secondAcks ackCounter
+	first.deliver(t, taskID, &firstAcks, false)
+	before, err := first.w.runOfTask(t.Context(), taskID)
+	if err != nil || before == nil {
+		t.Fatalf("read stored run: %v, %v", before, err)
+	}
+
+	armed.Store(true)
+	runningFirst := first.answer(t, "firstAgent", "first-done")
+
+	after, err := first.w.runOfTask(t.Context(), taskID)
+	if err != nil || after == nil {
+		t.Fatalf("read stored run: %v, %v", after, err)
+	}
+	if after.StateSnapshot != before.StateSnapshot || runAnswered(after) {
+		t.Error("the stopping AWE wrote the run it was leaving")
+	}
+	if final := finalTaskOn(t, brk.snapshot(), checkpointReplyTo); final != nil {
+		t.Errorf("the stopping AWE answered %s", final.Status.State)
+	}
+	if firstAcks.acks() != 0 {
+		t.Errorf("the stopping AWE acknowledged the request %d times, want 0", firstAcks.acks())
+	}
+	first.kill()
+
+	second := startCheckpointAWE(t, cfg(), dbURL, checkpointFlag())
+	second.deliver(t, taskID, &secondAcks, true)
+	if got := second.sendsTo("firstAgent"); got != 0 {
+		t.Fatalf("first step still running on its agent dispatched %d times after the restore, want 0", got)
+	}
+	assertSubTaskReattached(t, second, executionFor(second.w, taskID), runningFirst, "firstAgent")
+	second.answerSubTask(t, runningFirst, "first-done")
+	if got := second.sendsTo("secondAgent"); got != 1 {
+		t.Fatalf("second step dispatched %d times after the restore, want 1", got)
+	}
+	second.answer(t, "secondAgent", "second-done")
+	final := finalTaskOn(t, second.brk.snapshot(), checkpointReplyTo)
+	if final == nil || final.Status.State != a2a.TaskStateCompleted {
+		t.Fatalf("final response = %+v, want completed", final)
 	}
 }

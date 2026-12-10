@@ -816,21 +816,10 @@ func commaInt(n int) string {
 
 func commaInt64(n int64) string {
 	s := strconv.FormatInt(n, 10)
-	neg := strings.HasPrefix(s, "-")
-	if neg {
-		s = s[1:]
+	if digits, neg := strings.CutPrefix(s, "-"); neg {
+		return "-" + groupThousands(digits)
 	}
-	out := make([]byte, 0, len(s)+len(s)/3)
-	for i, r := range []byte(s) {
-		if i > 0 && (len(s)-i)%3 == 0 {
-			out = append(out, ',')
-		}
-		out = append(out, r)
-	}
-	if neg {
-		return "-" + string(out)
-	}
-	return string(out)
+	return groupThousands(s)
 }
 
 func pct(f float64) string {

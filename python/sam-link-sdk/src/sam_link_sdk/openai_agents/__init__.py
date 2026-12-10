@@ -48,6 +48,7 @@ require(
         "agents.tool:resolve_function_tool_failure_error_function",
         "agents.tool:set_function_tool_failure_error_function",
         "agents.tool:default_tool_timeout_error_message",
+        "agents.tool:default_tool_error_function",
         "agents.tool_context:ToolContext.tool_call_id",
         "agents.tool_context:ToolContext.tool_arguments",
         "agents.items:ModelResponse.usage",

@@ -27,6 +27,7 @@ func wakeWith(keys map[string]any) map[string]any {
 }
 
 func TestConfigRefusesAKeyOfTheWrongTypeOrAnUnknownKeyNamingTheAgentAndTheKey(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		agent map[string]any
 		key   string
@@ -64,6 +65,7 @@ func TestConfigRefusesAKeyOfTheWrongTypeOrAnUnknownKeyNamingTheAgentAndTheKey(t 
 }
 
 func TestConfigReportsEveryProblemOfAnAgentTogether(t *testing.T) {
+	t.Parallel()
 	_, err := ParseConfig(configWith(map[string]any{"enabled": "off", "peers": "policy-desk", "enabld": true}))
 	if err == nil {
 		t.Fatal("accepted")
@@ -76,6 +78,7 @@ func TestConfigReportsEveryProblemOfAnAgentTogether(t *testing.T) {
 }
 
 func TestConfigKeepsReadingWhatItAlwaysRead(t *testing.T) {
+	t.Parallel()
 	cfg, err := ParseConfig(configWith(map[string]any{
 		"enabled": false, "owner": " ops ", "team": "claims", "share_user_profile": true,
 		"peers": []any{peerName},
@@ -92,6 +95,7 @@ func TestConfigKeepsReadingWhatItAlwaysRead(t *testing.T) {
 }
 
 func TestConfigRefusesTwoAgentsThatShareATokenDigestNamingBoth(t *testing.T) {
+	t.Parallel()
 	for name, second := range map[string]string{"same case": digest(token), "other case": strings.ToUpper(digest(token))} {
 		_, err := ParseConfig(map[string]any{"agents": []any{
 			map[string]any{"name": agentName, "token_sha256": digest(token)},
@@ -110,6 +114,7 @@ func TestConfigRefusesTwoAgentsThatShareATokenDigestNamingBoth(t *testing.T) {
 }
 
 func TestConfigReservesTheNamesThePlatformMintsForItsOwnComponents(t *testing.T) {
+	t.Parallel()
 	const id = "0190f3c2-7a52-7c11-9d3e-5b6f1a2c3d4e"
 	underscored := strings.ReplaceAll(id, "-", "_")
 	for _, name := range []string{"agent_" + id, "agent_" + underscored, "workflow_" + id, "workflow_" + underscored} {
@@ -126,6 +131,7 @@ func TestConfigReservesTheNamesThePlatformMintsForItsOwnComponents(t *testing.T)
 }
 
 func TestConfigRefusesANameTooLongForItsCardToBeListed(t *testing.T) {
+	t.Parallel()
 	longest := strings.Repeat("a", 117)
 	if _, err := ParseConfig(configWith(map[string]any{"name": longest})); err != nil {
 		t.Fatalf("a name of 117 characters: %v", err)
@@ -137,6 +143,7 @@ func TestConfigRefusesANameTooLongForItsCardToBeListed(t *testing.T) {
 }
 
 func TestConfigReportsABadTokenDigestWithTheAgentsUnknownKeys(t *testing.T) {
+	t.Parallel()
 	_, err := ParseConfig(configWith(map[string]any{"token_sha256": "not-a-digest", "enabld": true}))
 	if err == nil || !strings.Contains(err.Error(), "token_sha256") || !strings.Contains(err.Error(), `"enabld"`) {
 		t.Fatalf("got %v, want the digest and the unknown key both named", err)

@@ -7,7 +7,7 @@ import { mcpOAuthApi } from "@/api/mcp-oauth/versioned";
 
 import { type Connector, ConnectorType } from "@/types";
 
-import { normalizeToolSelection } from "../hooks/useConnectorWizard";
+import { isMCPConnectorWizard, normalizeToolSelection } from "../hooks/useConnectorWizard";
 
 import { buildAuthConfigFromValues, parseKeyValuePairs } from "./authConfigBuilder";
 
@@ -21,6 +21,9 @@ export interface ValidationResult {
 export async function validateConnector(connector: Connector, isValidationStep: boolean | undefined): Promise<ValidationResult> {
     switch (connector.type) {
         case ConnectorType.Mcp:
+            if (!isMCPConnectorWizard(connector)) {
+                return { success: true };
+            }
             return await validateMCPConnector(connector, isValidationStep);
 
         case ConnectorType.Api:

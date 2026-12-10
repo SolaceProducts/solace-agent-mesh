@@ -36,6 +36,7 @@ type ToolsetResponse struct {
 	Files           []ToolsetFileResp `json:"files" cfgapply:"read-only"`
 	Tools           []ToolsetToolResp `json:"tools" cfgapply:"read-only"`
 	Agents          []ToolsetAgentRef `json:"agents" cfgapply:"read-only"`
+	LiveAgentCount  int               `json:"liveAgentCount" cfgapply:"read-only"`
 	ConfigSummary   *ConfigSummary    `json:"configSummary,omitempty" cfgapply:"read-only"`
 	Capabilities    map[string]any    `json:"capabilities" cfgapply:"read-only"`
 	Default         bool              `json:"default" cfgapply:"read-only"`

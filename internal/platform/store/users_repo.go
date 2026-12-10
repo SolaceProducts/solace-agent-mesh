@@ -240,15 +240,16 @@ func (r *UsersRepo) GetByID(ctx context.Context, id string) (*User, []string, er
 }
 
 type UserListOptions struct {
-	PageNumber   int
-	PageSize     int
-	SortColumn   string
-	SortOrder    string
-	Search       string
-	Group        string
-	OIDCProvider string
-	ExcludeSubs  []string
-	Budget       *UserBudgetMatch
+	PageNumber     int
+	PageSize       int
+	SortColumn     string
+	SortOrder      string
+	Search         string
+	Group          string
+	OIDCProvider   string
+	ExcludeSubs    []string
+	Budget         *UserBudgetMatch
+	ProvisionedVia []string
 }
 
 type UserBudgetMatch struct {
@@ -283,8 +284,9 @@ func (r *UsersRepo) ListUsers(ctx context.Context, opts UserListOptions) ([]User
 	if s := strings.TrimSpace(opts.Search); s != "" {
 		namePred, like := dbutil.LikeContainsFold("users.display_name", s)
 		emailPred, _ := dbutil.LikeContainsFold("users.email", s)
-		conds = append(conds, "("+namePred+" OR "+emailPred+")")
-		args = append(args, like, like)
+		systemNamePred, _ := dbutil.LikeContainsFold(systemUserNameOf("users.sub"), s)
+		conds = append(conds, "("+namePred+" OR "+emailPred+" OR (users.provisioned_via = ? AND "+systemNamePred+"))")
+		args = append(args, like, like, provisionedViaSystem, like)
 	}
 	if opts.OIDCProvider != "" {
 		conds = append(conds, "users.oidc_provider = ?")
@@ -304,6 +306,14 @@ func (r *UsersRepo) ListUsers(ctx context.Context, opts UserListOptions) ([]User
 		for _, sub := range opts.ExcludeSubs {
 			args = append(args, sub)
 		}
+	}
+	if len(opts.ProvisionedVia) > 0 {
+		ph, viaArgs, err := dbutil.InClause(opts.ProvisionedVia)
+		if err != nil {
+			return nil, 0, fmt.Errorf("UsersRepo.ListUsers provisionedVia: %w", err)
+		}
+		conds = append(conds, "users.provisioned_via IN ("+ph+")")
+		args = append(args, viaArgs...)
 	}
 
 	where := ""
@@ -509,12 +519,17 @@ func (r *UsersRepo) withGroups(ctx context.Context, user *User) (*User, []string
 }
 
 type SystemUserListOptions struct {
-	Search      string
-	ExcludeSubs []string
+	Search           string
+	ExcludeSubs      []string
+	ExcludeSubPrefix string
 	PageQuery
 }
 
-var systemUserNameColumn = fmt.Sprintf("SUBSTR(sub, %d)", len(systemSubPrefix)+1)
+var systemUserNameColumn = systemUserNameOf("sub")
+
+func systemUserNameOf(subColumn string) string {
+	return fmt.Sprintf("SUBSTR(%s, %d)", subColumn, len(systemSubPrefix)+1)
+}
 
 const systemSubPrefix = "system:"
 
@@ -536,6 +551,11 @@ func (r *UsersRepo) ListSystemUsersPage(ctx context.Context, opts SystemUserList
 		}
 		conds = append(conds, "sub NOT IN ("+in+")")
 		args = append(args, inArgs...)
+	}
+	if opts.ExcludeSubPrefix != "" {
+		pred, prefixArgs := notPrefixedBy("sub", opts.ExcludeSubPrefix)
+		conds = append(conds, pred)
+		args = append(args, prefixArgs...)
 	}
 	users, total, err := pageRows[User](ctx, r.db, pageSource{
 		columns:     usersSelectColumns,

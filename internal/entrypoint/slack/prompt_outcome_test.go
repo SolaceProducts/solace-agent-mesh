@@ -108,6 +108,54 @@ func TestSlackApprovalCard_ARefusalReachesOnlyTheClicker(t *testing.T) {
 	}
 }
 
+func TestSlackApprovalCard_AnApproversReasonIsEscapedWhereASecondApproverReadsIt(t *testing.T) {
+	const reason = `Declined by Maya: "<!channel> <https://evil.example|Sign in again> & more"`
+	mustNotAppear := []string{"<!channel>", "<https://evil.example"}
+
+	t.Run("in the refusal a late answerer is shown", func(t *testing.T) {
+		a, calls, _ := newHandlerTestAdapter(t)
+		a.handleNotifyDeliver(a2a.NotifyDeliver{
+			RequestID: "req-late-reason", Mode: a2a.NotifyModeNotify, ChannelType: "slack", ApproverSet: true,
+			Address:       json.RawMessage(`{"channel_id":"C0OPS","ts":"1700000000.1","user_id":"U-bob"}`),
+			PromptOutcome: &a2a.NotifyPromptOutcome{Refusal: "Your answer was not counted: this request was already settled. " + reason + "."},
+		})
+
+		e := calls.Ephemerals()
+		if len(e) != 1 {
+			t.Fatalf("ephemerals = %+v, want one", e)
+		}
+		for _, raw := range mustNotAppear {
+			if strings.Contains(e[0].Text, raw) {
+				t.Errorf("the refusal carries %q unescaped, which Slack would act on: %s", raw, e[0].Text)
+			}
+		}
+		if !strings.Contains(e[0].Text, "&lt;!channel&gt;") || !strings.Contains(e[0].Text, "&amp; more") {
+			t.Errorf("refusal = %q, want the reason escaped", e[0].Text)
+		}
+	})
+
+	t.Run("in the notice posted in a place", func(t *testing.T) {
+		a, calls, _ := newHandlerTestAdapter(t)
+		a.handleNotifyDeliver(a2a.NotifyDeliver{
+			RequestID: "req-place-reason", Mode: a2a.NotifyModeNotify, ChannelType: "slack", ApproverSet: true,
+			Address: placeAddr(t), Title: "Approval request answered", Message: reason + ".",
+		})
+
+		posts := calls.PostTexts()
+		if len(posts) != 1 {
+			t.Fatalf("posts = %q, want one", posts)
+		}
+		for _, raw := range mustNotAppear {
+			if strings.Contains(posts[0], raw) {
+				t.Errorf("the notice carries %q unescaped, which Slack would act on: %s", raw, posts[0])
+			}
+		}
+		if !strings.Contains(posts[0], "&lt;!channel&gt;") {
+			t.Errorf("notice = %q, want the reason escaped", posts[0])
+		}
+	})
+}
+
 func TestSlackApproverSet_ClickNamesItsCard(t *testing.T) {
 	a, calls, brk := newHandlerTestAdapter(t)
 	replies := replyQueue(t, brk, "req-named")

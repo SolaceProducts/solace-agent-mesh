@@ -24,7 +24,7 @@ Accept inbound HTTP requests and dispatch each one to an agent or workflow
 | `targetAgentName` | `agent_select` | yes, when `targetType`=`agent` |  |  | Agent that handles inbound requests. |
 | `targetWorkflowName` | `workflow_select` | yes, when `targetType`=`workflow` |  |  | Workflow that handles inbound requests. |
 | `inputExpression` | `textarea` | yes |  | min len 1 | sacexpr expression that builds the agent's input from the request. e.g. "template:Order {{user_data.path:id}}: {{json://input.payload:}}". |
-| `runAs` | `system_user_select` |  |  |  | [advanced] Service account this entrypoint's requests run as. Leave empty for the built-in default service account, which can invoke any agent or workflow; name a scoped service account to narrow what this entrypoint can reach. |
+| `runAs` | `system_user_select` |  |  |  | Agent Mesh service account this entrypoint runs as. Used for every inbound request. |
 | `maxBodyBytes` | `number` |  | `1048576` | range 1024–52428800 | Reject requests with a body larger than this. Defaults to 1 MiB. |
 | `systemPurpose` | `textarea` |  |  | max len 4000 | [advanced] Describes to agents what this entrypoint is for. Stamped onto every task this entrypoint submits and available to agent prompts as system_purpose. |
 | `responseFormat` | `textarea` |  |  | max len 4000 | [advanced] Tells agents how to shape their replies for this entrypoint (length, tone, markdown support). Stamped onto every task this entrypoint submits and available to agent prompts as response_format. |

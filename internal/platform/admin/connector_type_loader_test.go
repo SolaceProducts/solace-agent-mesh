@@ -97,8 +97,17 @@ func TestLoadConnectorSchemas(t *testing.T) {
 	}
 
 	mcp := typeMap["mcp"]
-	if len(mcp.Subtypes) != 1 {
-		t.Fatalf("mcp: expected 1 subtype, got %d", len(mcp.Subtypes))
+	if len(mcp.Subtypes) != 2 || mcp.Subtypes[0].Subtype != "remote" || mcp.Subtypes[1].Subtype != "aws_context" {
+		t.Fatalf("mcp: expected subtypes [remote aws_context] in that order, got %d", len(mcp.Subtypes))
+	}
+	awsContext := mcp.Subtypes[1]
+	for _, name := range []string{"region", "agent_context_id", "auth_type", "aws_access_key_id", "aws_secret_access_key", "role_arn"} {
+		if _, ok := awsContext.FieldSchema[name]; !ok {
+			t.Errorf("mcp aws_context: missing field %s", name)
+		}
+	}
+	if !awsContext.Experimental {
+		t.Error("mcp aws_context: expected the experimental badge")
 	}
 	remote := mcp.Subtypes[0]
 	hasConditionalDisplay := false

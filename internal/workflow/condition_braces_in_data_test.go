@@ -11,6 +11,7 @@ import (
 )
 
 func TestEvaluateCondition_BracesInDataCannotHideAStaleReference(t *testing.T) {
+	t.Parallel()
 	const cond = `'{{a.output.frag}}' == 'zzz' or '{{a.output.m1}}' != 'x' or '{{a.output.m2}}' != 'y'`
 
 	outputs := func(frag string) map[string]map[string]any {
@@ -35,6 +36,7 @@ func TestEvaluateCondition_BracesInDataCannotHideAStaleReference(t *testing.T) {
 }
 
 func TestEvaluateCondition_WellFormedTemplateInDataIsNotAReference(t *testing.T) {
+	t.Parallel()
 	outputs := map[string]map[string]any{
 		"a": {"output": map[string]any{
 			"tpl":    "Hello {{name}}",

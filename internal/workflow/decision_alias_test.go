@@ -51,6 +51,7 @@ func withRegistry(t *testing.T, reg **bindings.BindingsRegistry, alias string, r
 }
 
 func TestDecisionNodeResolvesItsModelFromTheRegistry(t *testing.T) {
+	t.Parallel()
 	jev := &fakeJev{respond: departmentAnswer("billing", 0.9)}
 	run := newDecisionRun(t, aliasedDecisionWorkflow, jev, true,
 		withRegistry(t, nil, "jev", func(url string) map[string]any { return registeredDecisionModel(url, "registry-key") }))
@@ -68,6 +69,7 @@ func TestDecisionNodeResolvesItsModelFromTheRegistry(t *testing.T) {
 }
 
 func TestDecisionTimeoutOutlivesTheSharedClientTimeout(t *testing.T) {
+	t.Parallel()
 	doc := strings.Replace(aliasedDecisionWorkflow, "model_alias: jev\n", "model_alias: jev\n  timeout_seconds: 5\n", 1)
 	jev := &fakeJev{delay: 300 * time.Millisecond, respond: departmentAnswer("billing", 0.9)}
 	run := newDecisionRun(t, doc, jev, true,
@@ -79,6 +81,7 @@ func TestDecisionTimeoutOutlivesTheSharedClientTimeout(t *testing.T) {
 }
 
 func TestDecisionNodePicksUpARotatedKeyWithoutRedeploy(t *testing.T) {
+	t.Parallel()
 	jev := &fakeJev{respond: departmentAnswer("billing", 0.9)}
 	var reg *bindings.BindingsRegistry
 	jevURL := ""
@@ -109,6 +112,7 @@ func decisionRequestFor(run *decisionRun) decision.Request {
 }
 
 func TestDecisionNodeRejectsAliasProblems(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		raw     func(url string) map[string]any
 		alias   string
@@ -154,6 +158,7 @@ func TestDecisionNodeRejectsAliasProblems(t *testing.T) {
 }
 
 func TestAliasResolutionFailuresAreConfigErrors(t *testing.T) {
+	t.Parallel()
 	jev := &fakeJev{respond: departmentAnswer("billing", 0.9)}
 	run := newDecisionRun(t, aliasedDecisionWorkflow, jev, true,
 		withRegistry(t, nil, "someone-else", func(url string) map[string]any { return registeredDecisionModel(url, "k") }))
@@ -173,6 +178,7 @@ func withFailingRegistryFetch(fetchErr error) func(string, *stubServices) {
 }
 
 func TestDecisionNodeRegistryFetchFailures(t *testing.T) {
+	t.Parallel()
 	for name, fetchErr := range map[string]*control.ClientError{
 		"an authentication failure": {Code: control.ErrAuthDenied, Message: "Authentication failed"},
 		"a failed store read":       {Code: control.ErrOperationFailed, Message: "store unavailable"},
@@ -191,6 +197,7 @@ func TestDecisionNodeRegistryFetchFailures(t *testing.T) {
 }
 
 func TestDecisionModelAliasExcludesInlineEndpoint(t *testing.T) {
+	t.Parallel()
 	_, err := ParseDecisionProvider(map[string]any{"model_alias": "jev", "api_key": "k"})
 	if err == nil || !strings.Contains(err.Error(), "remove api_base, api_key and model") {
 		t.Fatalf("err = %v, want the alias/inline conflict", err)
@@ -198,6 +205,7 @@ func TestDecisionModelAliasExcludesInlineEndpoint(t *testing.T) {
 }
 
 func TestInitDecisionsWithAliasNeedsTheRegistry(t *testing.T) {
+	t.Parallel()
 	cfg, err := parseYAMLWorkflow(t, aliasedDecisionWorkflow)
 	if err != nil {
 		t.Fatalf("parse: %v", err)

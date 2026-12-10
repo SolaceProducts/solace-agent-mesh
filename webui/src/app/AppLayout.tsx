@@ -11,9 +11,11 @@ import { useModelConfigStatus } from "@/api/models/hooks";
 import { useAuthContext, useChatContext, useConfigContext, useUIModeContext, useUserContext } from "@/providers/contexts";
 
 import { useDesktopFileDialogErrors } from "@/hooks/useDesktopFileDialogErrors";
+import { useIsAgentMemoryEnabled } from "@/hooks/useIsAgentMemoryEnabled";
 import { useIsArtifactsPageEnabled } from "@/hooks/useIsArtifactsPageEnabled";
 import { useIsNotificationsEnabled } from "@/hooks/useIsNotificationsEnabled";
 import { useIsSchedulerEnabled } from "@/hooks/useIsSchedulerEnabled";
+import { useIsVolumesPageEnabled } from "@/hooks/useIsVolumesPageEnabled";
 import { useLocalStorage } from "@/hooks/useLocalStorage";
 import { useIsMobile } from "@/hooks/useMobile";
 import { useMoveSession } from "@/hooks/useMoveSession";
@@ -32,13 +34,14 @@ import { Button } from "@/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/ui/sheet";
 
 import { FreeCreditsNavItem, FreeModelSignInExpiredDialog, useModelSetupRequest, WelcomeSetupPage } from "@/features/activation";
-import { BuilderTabContent } from "@/features/builder/BuilderTabContent";
+import { BuilderTabContent } from "@/features/builder";
 import { ChatSessionDeleteDialog, MoveSessionDialog } from "@/features/chat";
+import { useTrackShownChat } from "@/features/chat/recentChats";
 import { SelectionContextMenu, useTextSelection } from "@/features/chat/selection";
 import { CollapsibleNavigationSidebar, UIModeGuard } from "@/features/navigation";
 import { NotificationsBell, type NotificationsOutletContext } from "@/features/notifications";
 import { SettingsDialog, type SettingsSection } from "@/features/settings";
-import { ShareChatDialog } from "@/features/share/ShareChatDialog";
+import { ShareChatDialog } from "@/features/share";
 
 import { useBudgetsEnabled, useBuilderEnabled, useFeedbackManagementEnabled, useIsActivationGateEnabled, useIsUserManagementEnabled, useNavigationItems, usePageTitle, useRadixPointerEventsFix, useUsageDashboardEnabled } from "@/hooks";
 import { BuilderProvider, ChatProvider } from "@/providers";
@@ -46,10 +49,11 @@ import { BuilderProvider, ChatProvider } from "@/providers";
 import { activeNavItemId } from "./activeNavItem";
 import { AlreadySignedInHandoff, SignedInHandoff } from "./SignedInHandoff";
 import { pendingSignInSource, rememberSignInSource, settleSignInSource } from "./signInSource";
+import { useWithheldNavItems } from "./withheld";
 
 function AppLayoutContent() {
     const location = useLocation();
-    const { hasModelConfigWrite, sessionToDelete, closeSessionDeleteModal, confirmSessionDelete } = useChatContext();
+    const { hasModelConfigWrite, sessionToDelete, closeSessionDeleteModal, confirmSessionDelete, addNotification } = useChatContext();
     const { persistenceEnabled } = useConfigContext();
     const { isAuthenticated, login, logout, useAuthorization } = useAuthContext();
     const { userHasCapability, CAPABILITIES } = useUserContext();
@@ -67,6 +71,7 @@ function AppLayoutContent() {
     const { data: modelConfigStatus } = useModelConfigStatus();
     const freeDesktop = useIsActivationGateEnabled();
     const { requested: modelSetupRequested, clear: clearModelSetupRequest, appShown } = useModelSetupRequest();
+    useTrackShownChat();
 
     useEffect(() => appShown(), [appShown]);
 
@@ -99,6 +104,8 @@ function AppLayoutContent() {
     const builderEnabled = useBuilderEnabled();
     const artifactsPageEnabled = useIsArtifactsPageEnabled();
     const notificationsPageEnabled = useIsNotificationsEnabled();
+    const memoriesPageEnabled = useIsAgentMemoryEnabled();
+    const volumesPageEnabled = useIsVolumesPageEnabled();
     const schedulerEnabled = useIsSchedulerEnabled();
     const userCanReadAgents = userHasCapability(CAPABILITIES.readAgents);
     const userCanReadConnectors = userHasCapability(CAPABILITIES.readConnectors);
@@ -122,10 +129,13 @@ function AppLayoutContent() {
         [freeDesktop, notificationsPageEnabled, openNotificationSettings]
     );
 
+    const navItemContributions = useWithheldNavItems();
     const { items: newNavItems } = useNavigationItems({
         persistenceEnabled: persistenceEnabled ?? false,
         builderEnabled,
         artifactsPageEnabled,
+        memoriesPageEnabled,
+        volumesPageEnabled,
         schedulerEnabled,
         isAuthenticated,
         logoutEnabled: useAuthorization,
@@ -143,6 +153,7 @@ function AppLayoutContent() {
         canSeeBudgets,
         canSeeFeedback,
         canSeeUsage,
+        navItemContributions,
     });
 
     useRadixPointerEventsFix();
@@ -163,7 +174,7 @@ function AppLayoutContent() {
         setIsMobileNavOpen(false);
     }, [location.pathname]);
 
-    const activeItem = useMemo(() => activeNavItemId(location.hash ? location.hash.replace("#", "") : location.pathname || "/"), [location.pathname, location.hash]);
+    const activeItem = useMemo(() => activeNavItemId(location.hash ? location.hash.replace("#", "") : location.pathname || "/", navItemContributions), [location.pathname, location.hash, navItemContributions]);
 
     if (useAuthorization && !isAuthenticated) {
         return (
@@ -204,8 +215,8 @@ function AppLayoutContent() {
             {freeDesktop && <FreeModelSignInExpiredDialog />}
             {freeDesktop ? modelSetupRequested && <WelcomeSetupPage onDone={clearModelSetupRequest} /> : <ModelSetupDialog open={isModelSetupDialogOpen} onOpenChange={handleModelSetupDialogChange} hasWritePermissions={hasModelConfigWrite} />}
             <MoveSessionDialog isOpen={isMoveDialogOpen} onClose={closeMoveDialog} onConfirm={handleMoveConfirm} session={sessionToMove} currentProjectId={sessionToMove?.project?.id} />
-            <ChatSessionDeleteDialog open={!!sessionToDelete} onCancel={closeSessionDeleteModal} onConfirm={confirmSessionDelete} sessionName={sessionToDelete?.name || ""} />
-            {sessionToShare && <ShareChatDialog sessionId={sessionToShare.id} sessionTitle={sessionToShare.name || "Untitled Chat"} open={isShareDialogOpen} onOpenChange={setShareDialogOpen} />}
+            <ChatSessionDeleteDialog open={!!sessionToDelete} onCancel={closeSessionDeleteModal} onConfirm={confirmSessionDelete} sessionId={sessionToDelete?.id} sessionName={sessionToDelete?.name || ""} />
+            {sessionToShare && <ShareChatDialog sessionId={sessionToShare.id} sessionTitle={sessionToShare.name || "Untitled Chat"} open={isShareDialogOpen} onOpenChange={setShareDialogOpen} onNotify={addNotification} />}
         </div>
     );
 }

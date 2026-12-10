@@ -49,6 +49,7 @@ func extension(card a2a.AgentCard, uri string) *a2a.AgentExtension {
 }
 
 func TestDescribePublishesTheCardANativeAgentWouldPlusWhatTheLinkStamps(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, map[string]any{"owner": "claims-ops@example.com", "wake": map[string]any{"url": "http://127.0.0.1:1/wake"}}, nil)
 	cards := r.listen(a2a.DiscoveryAgentCardsTopic(testNS))
 	c := r.connect()
@@ -73,7 +74,7 @@ func TestDescribePublishesTheCardANativeAgentWouldPlusWhatTheLinkStamps(t *testi
 		}
 	}
 	if card.Name != agentName || card.URL != want.URL || card.Version != "1.2.0" || !reflect.DeepEqual(card.Skills, want.Skills) ||
-		m.UserProperties["instance_id"] != agentName+instanceSuffix || !a2a.IsOnDemandCard(card) {
+		m.UserProperties["instance_id"] != agentName+a2a.LinkAgentInstanceSuffix || !a2a.IsOnDemandCard(card) {
 		t.Fatalf("card %s", m.Payload)
 	}
 	provenance := extension(card, a2a.ExtensionURIProvenance)
@@ -88,6 +89,7 @@ func TestDescribePublishesTheCardANativeAgentWouldPlusWhatTheLinkStamps(t *testi
 }
 
 func TestTheCardIsRepublishedWhileConnectedAndRetireTakesItDown(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	r.adapter.cardRepublish = 50 * time.Millisecond
 	cards := r.listen(a2a.DiscoveryAgentCardsTopic(testNS))
@@ -113,6 +115,7 @@ func TestTheCardIsRepublishedWhileConnectedAndRetireTakesItDown(t *testing.T) {
 }
 
 func TestADroppedAgentsCardIsLeftToExpire(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	r.adapter.cardRepublish = 50 * time.Millisecond
 	cards := r.listen(a2a.DiscoveryAgentCardsTopic(testNS))
@@ -133,6 +136,7 @@ func TestADroppedAgentsCardIsLeftToExpire(t *testing.T) {
 }
 
 func TestADescribeThatIsMalformedOrTooLargeIsRefused(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	cards := r.listen(a2a.DiscoveryAgentCardsTopic(testNS))
 	c := r.connect()
@@ -190,6 +194,7 @@ func cardsUntilQuiet(cards <-chan *broker.Message, d time.Duration) []*broker.Me
 }
 
 func TestARetireFromOneConnectionLeavesTheAgentListedForTheOthers(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	r.adapter.cardRepublish = 50 * time.Millisecond
 	cards := r.listen(a2a.DiscoveryAgentCardsTopic(testNS))
@@ -298,6 +303,7 @@ func TestAnOnDemandAgentIsListedAgainOnReleaseWithoutAConnection(t *testing.T) {
 }
 
 func TestAnAgentThatReconnectsWithoutDescribingIsListedAgain(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	r.adapter.cardRepublish = 50 * time.Millisecond
 	cards := r.listen(a2a.DiscoveryAgentCardsTopic(testNS))
@@ -322,6 +328,7 @@ func TestAnAgentThatReconnectsWithoutDescribingIsListedAgain(t *testing.T) {
 }
 
 func TestConsumeIsRefusedUntilTheAgentHasDescribedItself(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	c := r.connect()
 	c.send(map[string]any{"type": typeConsume})
@@ -343,6 +350,7 @@ func TestConsumeIsRefusedUntilTheAgentHasDescribedItself(t *testing.T) {
 }
 
 func TestAConnectionWhoseDescribeWasRefusedGetsNoTasksUntilOneIsAccepted(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	earlier := r.connect()
 	earlier.send(map[string]any{"type": typeDescribe, "agent": map[string]any{}})
@@ -371,6 +379,7 @@ func TestAConnectionWhoseDescribeWasRefusedGetsNoTasksUntilOneIsAccepted(t *test
 }
 
 func TestADescribeRefusedOnAConsumingConnectionStopsItsTasks(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	c.send(map[string]any{"type": typeDescribe, "agent": "not an object"})
 	if f := c.refused(errCodeBadMessage, ""); f.Frame != typeDescribe {
@@ -383,6 +392,7 @@ func TestADescribeRefusedOnAConsumingConnectionStopsItsTasks(t *testing.T) {
 }
 
 func TestAStoppedAgentMayDescribeAndConsumeButGetsNoTask(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	r.stop()
 	answers := r.listen(responseTopic("T1"))
@@ -397,6 +407,7 @@ func TestAStoppedAgentMayDescribeAndConsumeButGetsNoTask(t *testing.T) {
 }
 
 func TestARetiredConnectionLeftAloneDoesNotKeepTheCardListed(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	r.adapter.cardRepublish = 50 * time.Millisecond
 	cards := r.listen(a2a.DiscoveryAgentCardsTopic(testNS))
@@ -415,6 +426,7 @@ func TestARetiredConnectionLeftAloneDoesNotKeepTheCardListed(t *testing.T) {
 }
 
 func TestDescribesRacingOnEveryConnectionNeverNameMoreScopesThanTheLimit(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	conns := make([]*client, defaultMaxConnectionsPerAgent)
 	for i := range conns {
@@ -487,6 +499,7 @@ func refusalsUntilQuiet(c *client) int {
 }
 
 func TestADescribeSentAgainAfterPublishFailedPublishesTheCard(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	cards := r.listen(a2a.DiscoveryAgentCardsTopic(testNS))
 	c := r.connect()
@@ -501,6 +514,7 @@ func TestADescribeSentAgainAfterPublishFailedPublishesTheCard(t *testing.T) {
 }
 
 func TestConnectionsThatOpenAndCloseInALoopDoNotRepublishTheCard(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	r.adapter.describeInterval = time.Hour
 	cards := r.listen(a2a.DiscoveryAgentCardsTopic(testNS))
@@ -526,6 +540,7 @@ func TestConnectionsThatOpenAndCloseInALoopDoNotRepublishTheCard(t *testing.T) {
 }
 
 func TestConnectionsBeyondTheAgentsRatePerMinuteAreRefused(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	r.adapter.cfg.MaxConnectsPerMinute = 3
 	for range 3 {
@@ -538,6 +553,7 @@ func TestConnectionsBeyondTheAgentsRatePerMinuteAreRefused(t *testing.T) {
 }
 
 func TestAnAcceptedDescribeAfterARefusedOneResumesTasksWithoutAnotherConsume(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	c.send(map[string]any{"type": typeDescribe, "agent": map[string]any{"health": []any{map[string]any{"id": "db", "severity": "critical"}}}})
 	if f := c.refused(errCodeBadMessage, ""); f.Frame != typeDescribe {
@@ -552,6 +568,7 @@ func TestAnAcceptedDescribeAfterARefusedOneResumesTasksWithoutAnotherConsume(t *
 }
 
 func TestADescribeRefusedWhileATaskIsUnacknowledgedLeavesItsAcknowledgementSettlingTheTask(t *testing.T) {
+	t.Parallel()
 	for name, newRig := range map[string]func(*testing.T) *rig{
 		"queue kept bound":     func(t *testing.T) *rig { return newRig(t, nil, nil) },
 		"queue let go of idle": newRigReleasing,
@@ -571,6 +588,7 @@ func TestADescribeRefusedWhileATaskIsUnacknowledgedLeavesItsAcknowledgementSettl
 }
 
 func TestADescribeOverTheValueLimitIsRefusedAsAnyRefusedDescribeIs(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	earlier := r.connect()
 	earlier.send(map[string]any{"type": typeDescribe, "agent": map[string]any{}})
@@ -598,6 +616,7 @@ func TestADescribeOverTheValueLimitIsRefusedAsAnyRefusedDescribeIs(t *testing.T)
 }
 
 func TestADescribeIsRefusedWhenItsTextForNativeAgentsIsOverItsBounds(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	c := r.connect()
 	skill := func(name, description string) map[string]any {

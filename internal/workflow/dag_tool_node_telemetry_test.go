@@ -50,36 +50,43 @@ func toolSignals(t *testing.T, brk *capturingBroker) []toolSignal {
 		if m.Topic != telemetryStatusTopic {
 			continue
 		}
-		var envelope struct {
-			Result struct {
-				Metadata map[string]any `json:"metadata"`
-				Status   struct {
-					Message struct {
-						Metadata map[string]any `json:"metadata"`
-						Parts    []struct {
-							Data map[string]any `json:"data"`
-						} `json:"parts"`
-					} `json:"message"`
-				} `json:"status"`
-			} `json:"result"`
+		out = append(out, toolSignalsIn(t, m.Payload)...)
+	}
+	return out
+}
+
+func toolSignalsIn(t *testing.T, payload []byte) []toolSignal {
+	t.Helper()
+	var out []toolSignal
+	var envelope struct {
+		Result struct {
+			Metadata map[string]any `json:"metadata"`
+			Status   struct {
+				Message struct {
+					Metadata map[string]any `json:"metadata"`
+					Parts    []struct {
+						Data map[string]any `json:"data"`
+					} `json:"parts"`
+				} `json:"message"`
+			} `json:"status"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(payload, &envelope); err != nil {
+		t.Fatalf("unmarshal status payload: %v\n%s", err, payload)
+	}
+	for _, part := range envelope.Result.Status.Message.Parts {
+		kind, _ := part.Data["type"].(string)
+		if kind != string(a2a.SignalToolInvocationStart) && kind != string(a2a.SignalToolResult) {
+			continue
 		}
-		if err := json.Unmarshal(m.Payload, &envelope); err != nil {
-			t.Fatalf("unmarshal status payload: %v\n%s", err, m.Payload)
-		}
-		for _, part := range envelope.Result.Status.Message.Parts {
-			kind, _ := part.Data["type"].(string)
-			if kind != string(a2a.SignalToolInvocationStart) && kind != string(a2a.SignalToolResult) {
-				continue
-			}
-			callID, _ := part.Data["function_call_id"].(string)
-			out = append(out, toolSignal{
-				Type:        kind,
-				CallID:      callID,
-				Data:        part.Data,
-				MessageMeta: envelope.Result.Status.Message.Metadata,
-				EventMeta:   envelope.Result.Metadata,
-			})
-		}
+		callID, _ := part.Data["function_call_id"].(string)
+		out = append(out, toolSignal{
+			Type:        kind,
+			CallID:      callID,
+			Data:        part.Data,
+			MessageMeta: envelope.Result.Status.Message.Metadata,
+			EventMeta:   envelope.Result.Metadata,
+		})
 	}
 	return out
 }
@@ -129,6 +136,7 @@ func runToCompletion(t *testing.T, e *DAGExecutor) {
 }
 
 func TestToolNodeSuccessPublishesOnePairedStartAndResult(t *testing.T) {
+	t.Parallel()
 	node := &NodeConfig{ID: "lookup_node", Type: "tool", ToolName: "lookup",
 		Input: map[string]any{"query": "acme", "api_key": "sk-live-should-not-publish"}}
 	cfg, dag := singleToolNodeWorkflow(node)
@@ -162,6 +170,7 @@ func TestToolNodeSuccessPublishesOnePairedStartAndResult(t *testing.T) {
 }
 
 func TestToolReportedFailurePublishesOnePairedFailure(t *testing.T) {
+	t.Parallel()
 	node := &NodeConfig{ID: "limited_node", Type: "tool", ToolName: "limited", Input: map[string]any{"q": "1"}}
 	cfg, dag := singleToolNodeWorkflow(node)
 	e, brk := newCapturingExecutor(t, cfg, dag, NewExecutionState("wf", "exec-1"))
@@ -184,6 +193,7 @@ func TestToolReportedFailurePublishesOnePairedFailure(t *testing.T) {
 }
 
 func TestDispatchFailurePublishesOnePairWithTheClosedCode(t *testing.T) {
+	t.Parallel()
 	registered := toolSetWith(t, scriptedTool{schemaTool: &schemaTool{name: "other"}})
 	erroring := toolSetWith(t, scriptedTool{schemaTool: &schemaTool{name: "broken"}, err: errors.New("connection reset")})
 	deadline := toolSetWith(t, scriptedTool{schemaTool: &schemaTool{name: "broken"}, err: fmt.Errorf("call: %w", context.DeadlineExceeded)})
@@ -218,6 +228,7 @@ func TestDispatchFailurePublishesOnePairWithTheClosedCode(t *testing.T) {
 }
 
 func TestIterationDispatchFailurePublishesOnePair(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "each", Type: "map", TemplateNode: "body", ItemsExpression: []any{"x"}},
 		{ID: "body", Type: "tool", ToolName: "never_registered", Input: map[string]any{"q": "1"}, DependsOn: []string{"each"}},
@@ -236,6 +247,7 @@ func TestIterationDispatchFailurePublishesOnePair(t *testing.T) {
 }
 
 func TestPanickingToolStillClosesItsPair(t *testing.T) {
+	t.Parallel()
 	node := &NodeConfig{ID: "boom_node", Type: "tool", ToolName: "boom"}
 	cfg, dag := singleToolNodeWorkflow(node)
 	e, brk := newCapturingExecutor(t, cfg, dag, NewExecutionState("wf", "exec-1"))
@@ -259,6 +271,7 @@ func assertDispatchFailurePayload(t *testing.T, result toolSignal, code string) 
 }
 
 func TestNoStatusTopicPublishesNoToolSignals(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		tools func(*testing.T) *tool.Set
@@ -287,6 +300,7 @@ func TestNoStatusTopicPublishesNoToolSignals(t *testing.T) {
 }
 
 func TestTwoToolNodesKeepDistinctNodeAndCallIDs(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "first", Type: "tool", ToolName: "lookup", Input: map[string]any{"q": "1"}},
 		{ID: "second", Type: "tool", ToolName: "lookup", Input: map[string]any{"q": "2"}},
@@ -330,6 +344,7 @@ func (b statusFailingBroker) PublishGuaranteed(ctx context.Context, topic string
 }
 
 func TestTelemetryPublishFailureDoesNotFailTheNode(t *testing.T) {
+	t.Parallel()
 	node := &NodeConfig{ID: "lookup_node", Type: "tool", ToolName: "lookup", Input: map[string]any{"q": "1"}}
 	cfg, dag := singleToolNodeWorkflow(node)
 	state := NewExecutionState("wf", "exec-1")
@@ -424,6 +439,7 @@ func assertHILRefusal(t *testing.T, result toolSignal, code string) {
 }
 
 func TestHILApprovalThenApprovePublishesOnePair(t *testing.T) {
+	t.Parallel()
 	e, brk := newHILTelemetryExecutor(t, gatedTelemetryNode(), scriptedTool{
 		schemaTool: &schemaTool{name: "gated"},
 		result:     tool.OK("done", tool.WithData(map[string]any{"rows": 2})),
@@ -454,6 +470,7 @@ func TestHILApprovalThenApprovePublishesOnePair(t *testing.T) {
 }
 
 func TestHILDeferredThenAnsweredPublishesOnePair(t *testing.T) {
+	t.Parallel()
 	e, brk := newHILTelemetryExecutor(t, askTelemetryNode(), deferringTool(""))
 
 	requestID := pausedRequestID(t, e)
@@ -480,6 +497,7 @@ func TestHILDeferredThenAnsweredPublishesOnePair(t *testing.T) {
 }
 
 func TestHILDeniedOrExpiredPublishesOneFailedPair(t *testing.T) {
+	t.Parallel()
 	gated := scriptedTool{schemaTool: &schemaTool{name: "gated"}, result: tool.OK("ran")}
 	answer := func(nodeStatus string, data map[string]any) func(*testing.T, *DAGExecutor, string) {
 		return func(t *testing.T, e *DAGExecutor, requestID string) {
@@ -524,6 +542,7 @@ func TestHILDeniedOrExpiredPublishesOneFailedPair(t *testing.T) {
 }
 
 func TestHILDeferredPauseFailureClosesItsStart(t *testing.T) {
+	t.Parallel()
 	e, brk := newHILTelemetryExecutor(t, askTelemetryNode(), deferringTool(""))
 	e.execCtx.UserProps.UserID = ""
 

@@ -12,12 +12,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/config"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/health"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/tool"
 )
 
 const cardRepublishInterval = config.DefaultCardPublishIntervalSecs * time.Second
@@ -74,6 +76,10 @@ func (s *agentState) handleDescribe(ctx context.Context, c *conn, f inFrame) {
 	}
 	d.DisplayName = cmp.Or(s.cfg.DisplayName, s.cfg.Name)
 	toolScopes := distinctToolScopes(d.Tools)
+	if outside := s.cfg.toolScopesNotAllowed(toolScopes); len(outside) > 0 {
+		s.refuseToolScopes(c, outside)
+		return
+	}
 	s.mu.Lock()
 	named := namedToolScopes(s.toolScopesNamed, toolScopes)
 	if len(named) > maxToolScopes {
@@ -81,7 +87,7 @@ func (s *agentState) handleDescribe(ctx context.Context, c *conn, f inFrame) {
 		s.refuseDescribe(c, errCodeLimit, "the agent's tools have named more than 64 distinct scopes")
 		return
 	}
-	s.toolScopesNamed = named
+	s.toolScopesNamed, s.toolScopesRefused = named, nil
 	var since map[string]time.Time
 	if s.described != nil {
 		since = s.described.healthSince
@@ -122,6 +128,79 @@ func (s *agentState) handleDescribe(ctx context.Context, c *conn, f inFrame) {
 	if err := s.publishDescribed(ctx); err != nil {
 		c.refuseFrame(typeDescribe, errCodePublishFailed, "the card could not be published")
 	}
+}
+
+const (
+	msgToolScopesNotAllowed    = "the agent's tools name scopes that Agent Mesh does not allow this agent to name: "
+	refusedToolScopesShown     = 3
+	refusedToolScopeShownBytes = 128
+	refusedToolScopesOutside   = "agent link refused a description whose tools name scopes outside the agent's allowed tool scopes"
+	auditToolScopesRefused     = "agent description refused: its tools name scopes outside the agent's allowed tool scopes"
+	scopeRefusalLogWindow      = time.Minute
+	scopeRefusalsLoggedInOne   = 5
+	scopeRefusalsNotRecorded   = "agent link refused descriptions for tool scopes outside the allowed ones that it did not log or audit one by one"
+	auditScopeRefusalsRepeated = "agent descriptions refused for tool scopes outside the allowed ones, repeated: refusals past the recording limit are not recorded one by one"
+)
+
+func (s *agentState) refuseToolScopes(c *conn, outside []string) {
+	shown := make([]string, 0, refusedToolScopesShown)
+	for _, scope := range outside[:min(len(outside), refusedToolScopesShown)] {
+		text, _ := tool.CapText(scope, refusedToolScopeShownBytes)
+		shown = append(shown, text)
+	}
+	s.mu.Lock()
+	records, notRecorded := s.recordsToolScopeRefusalLocked(outside, s.a.now())
+	s.mu.Unlock()
+	s.reportScopeRefusalsNotRecorded(s.ctx, notRecorded)
+	if records {
+		s.a.logger.Warn(refusedToolScopesOutside, "agentName", s.cfg.Name, "scopes", len(outside), "firstScopes", shown)
+		s.a.auditConnect(s.ctx, s.cfg.Name, false, auditToolScopesRefused)
+	}
+	s.refuseDescribe(c, errCodeForbidden, msgToolScopesNotAllowed+strings.Join(shown, ", "))
+}
+
+func (s *agentState) reportScopeRefusalsNotRecorded(ctx context.Context, refusals int) {
+	if refusals == 0 {
+		return
+	}
+	s.a.logger.Warn(scopeRefusalsNotRecorded, "agentName", s.cfg.Name, "refusals", refusals,
+		"windowSeconds", int(scopeRefusalLogWindow/time.Second), "recordedPerWindow", scopeRefusalsLoggedInOne)
+	s.a.auditConnect(ctx, s.cfg.Name, false, fmt.Sprintf("%s: %d refusals", auditScopeRefusalsRepeated, refusals))
+}
+
+func (s *agentState) reportScopeRefusalsLeftUnrecorded() {
+	s.mu.Lock()
+	left := s.scopeRefusalsNotLogged
+	s.scopeRefusalsNotLogged = 0
+	s.mu.Unlock()
+	s.reportScopeRefusalsNotRecorded(s.a.contextOutlivingStop(), left)
+}
+
+func (s *agentState) scopeRefusalsOfAnEndedWindowLocked(now time.Time) int {
+	if s.scopeRefusalsNotLogged == 0 || now.Sub(s.scopeRefusalWindow) < scopeRefusalLogWindow {
+		return 0
+	}
+	notRecorded := s.scopeRefusalsNotLogged
+	s.scopeRefusalsNotLogged = 0
+	return notRecorded
+}
+
+func (s *agentState) recordsToolScopeRefusalLocked(outside []string, now time.Time) (bool, int) {
+	if slices.Equal(s.toolScopesRefused, outside) {
+		return false, 0
+	}
+	if now.Sub(s.scopeRefusalWindow) >= scopeRefusalLogWindow {
+		s.scopeRefusalWindow, s.scopeRefusalsLogged = now, 0
+	}
+	if s.scopeRefusalsLogged >= scopeRefusalsLoggedInOne {
+		s.scopeRefusalsNotLogged++
+		return false, 0
+	}
+	s.toolScopesRefused = outside
+	s.scopeRefusalsLogged++
+	notLogged := s.scopeRefusalsNotLogged
+	s.scopeRefusalsNotLogged = 0
+	return true, notLogged
 }
 
 func (s *agentState) refuseDescribe(c *conn, code, message string) {
@@ -270,7 +349,7 @@ func provenanceExtension(d *declaredFacts) a2a.AgentExtension {
 }
 
 func (s *agentState) listedLocked() bool {
-	return s.described != nil && !s.withdrawn && !s.stopped && (s.stayingLocked() || s.cfg.Wake != nil)
+	return s.described != nil && !s.withdrawn && !s.stopped && len(s.yieldedTo) == 0 && (s.stayingLocked() || s.cfg.Wake != nil)
 }
 
 func (s *agentState) stayingLocked() bool {

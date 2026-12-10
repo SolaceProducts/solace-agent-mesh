@@ -19,7 +19,7 @@ points at a type that is not listed, say which capability is off and what would
 enable it; do not substitute an invented tool. `sam-connector-schema` holds the
 field schema of each type:
 - **SQL** (`sql`): Query databases — PostgreSQL, MySQL, MariaDB, MSSQL, Oracle
-- **MCP** (`mcp`): Connect to remote MCP tool servers (GitHub, Stripe, custom servers)
+- **MCP** (`mcp`): Connect to remote MCP tool servers (GitHub, Stripe, custom servers); subtype `aws_context` connects to an AWS Context agent context (Experimental)
 - **API** (`api`): Call REST APIs via OpenAPI specifications
 - **Knowledge Base** (`knowledge_base`): RAG retrieval from Amazon Bedrock Knowledge Bases
 - **Slack** (`slack`): Post/read messages in a Slack workspace via a Slack bot token (subtype `bot`)
@@ -48,6 +48,7 @@ Connectors are **shared resources** — one connector can be linked to multiple 
 - Specific MCP servers (GitHub, Stripe, custom MCP servers)
 - "Connect to an MCP server"
 - SSE or streamable-http connections
+- AWS Context, a context graph or agent context on AWS → subtype `aws_context`
 
 **Knowledge Base** — User mentions:
 - RAG, knowledge bases, document search

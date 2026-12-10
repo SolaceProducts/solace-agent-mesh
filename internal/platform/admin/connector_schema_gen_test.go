@@ -55,8 +55,8 @@ func TestGenerateConnectorJSONSchema(t *testing.T) {
 	if !ok {
 		t.Fatal("missing or invalid 'oneOf'")
 	}
-	if len(oneOf) != 19 {
-		t.Errorf("expected 19 oneOf branches, got %d", len(oneOf))
+	if len(oneOf) != 20 {
+		t.Errorf("expected 20 oneOf branches, got %d", len(oneOf))
 	}
 
 	props, _ := parsed["properties"].(map[string]any)

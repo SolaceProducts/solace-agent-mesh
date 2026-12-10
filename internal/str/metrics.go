@@ -31,6 +31,26 @@ const (
 
 	metricMemoryPressure = "str.memory_guard.pressure"
 
+	metricDiskFree = "str.disk.free_bytes"
+
+	metricDiskUsed = "str.disk.used_bytes"
+
+	metricDiskReserved = "str.disk.reserved_bytes"
+
+	metricDiskFreeInodes = "str.disk.free_inodes"
+
+	metricDiskUsedInodes = "str.disk.used_inodes"
+
+	metricDiskKills = "str.disk_guard.kills"
+
+	metricDiskRefused = "str.disk_guard.refused"
+
+	metricDiskAdmitWait = "str.disk_guard.wait"
+
+	metricDiskLow = "str.disk_guard.low"
+
+	metricDiskSize = "str.disk.size_bytes"
+
 	metricCPUThrottledRatio = "str.cgroup.cpu_throttled_ratio"
 
 	metricIsolatedJobDuration = "str.isolated.job.duration"
@@ -44,6 +64,12 @@ const (
 	metricReconcileDuration = "str.reconcile.duration"
 
 	metricReconcileDrift = "str.reconcile.drift"
+
+	metricVolumeSaves = "str.volume.saves"
+
+	metricVolumeRestores = "str.volume.restores"
+
+	metricVolumeStoreAvailable = "str.volume_store.available"
 )
 
 type strMetrics struct {
@@ -92,6 +118,66 @@ func (s *strMetrics) recordMemoryPressure(on bool) {
 		v = 1
 	}
 	s.m.Gauge(metricMemoryPressure, v)
+}
+
+func (s *strMetrics) recordDisk(free int64, freeKnown bool, used, reserved int64) {
+	if s == nil {
+		return
+	}
+	if freeKnown {
+		s.m.Gauge(metricDiskFree, float64(free))
+	}
+	s.m.Gauge(metricDiskUsed, float64(used))
+	s.m.Gauge(metricDiskReserved, float64(reserved))
+}
+
+func (s *strMetrics) recordDiskInodes(free int64, freeKnown bool, used int64) {
+	if s == nil {
+		return
+	}
+	if freeKnown {
+		s.m.Gauge(metricDiskFreeInodes, float64(free))
+	}
+	s.m.Gauge(metricDiskUsedInodes, float64(used))
+}
+
+func (s *strMetrics) recordDiskKill(tool string) {
+	if s == nil {
+		return
+	}
+	s.m.Counter(metricDiskKills, 1, "tool", tool)
+}
+
+func (s *strMetrics) recordDiskRefused(tool string) {
+	if s == nil {
+		return
+	}
+	s.m.Counter(metricDiskRefused, 1, "tool", tool)
+}
+
+func (s *strMetrics) recordDiskAdmitWait(d time.Duration) {
+	if s == nil {
+		return
+	}
+	s.m.Histogram(metricDiskAdmitWait, d)
+}
+
+func (s *strMetrics) recordDiskLow(low bool) {
+	if s == nil {
+		return
+	}
+	v := 0.0
+	if low {
+		v = 1
+	}
+	s.m.Gauge(metricDiskLow, v)
+}
+
+func (s *strMetrics) recordDiskSize(size int64, known bool) {
+	if s == nil || !known {
+		return
+	}
+	s.m.Gauge(metricDiskSize, float64(size))
 }
 
 func (s *strMetrics) recordComputeBudget(limit int, throttledRatio float64) {
@@ -150,6 +236,31 @@ func (s *strMetrics) recordReconcileRun(d time.Duration, reason, result string) 
 	}
 	s.m.Counter(metricReconcileRuns, 1, "reason", reason, "result", result)
 	s.m.Histogram(metricReconcileDuration, d, "reason", reason, "result", result)
+}
+
+func (s *strMetrics) recordVolumeSave(outcome, reason string) {
+	if s == nil {
+		return
+	}
+	s.m.Counter(metricVolumeSaves, 1, "outcome", outcome, "reason", reason)
+}
+
+func (s *strMetrics) recordVolumeRestore(outcome, reason string) {
+	if s == nil {
+		return
+	}
+	s.m.Counter(metricVolumeRestores, 1, "outcome", outcome, "reason", reason)
+}
+
+func (s *strMetrics) recordVolumeStoreAvailable(available bool) {
+	if s == nil {
+		return
+	}
+	v := 0.0
+	if available {
+		v = 1
+	}
+	s.m.Gauge(metricVolumeStoreAvailable, v)
 }
 
 func (s *strMetrics) recordReconcileDrift(reason string) {

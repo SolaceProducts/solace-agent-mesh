@@ -75,6 +75,7 @@ func (h *configHandler) handleConfig(w http.ResponseWriter, r *http.Request) {
 		"frontendDisclaimerText":         branding.DisclaimerText,
 		"persistenceEnabled":             persistenceEnabled,
 		"schedulerEnabled":               schedulerEnabled,
+		"volumesAvailable":               volumesAvailable(h.core),
 		"activationGateEnabled":          h.core.Activation() != nil,
 		"peopleSearchAvailable":          h.peopleSearchAvailable(r.Context()),
 		"azureWorkloadIdentityEnabled":   llm.AzureWorkloadIdentityAvailable(),

@@ -137,7 +137,7 @@ func resolveAttachedSkillConfigs(ctx context.Context, agentID string, skillIDs [
 
 	out := make(map[string]SkillConfigInfo, len(readySkills))
 	for _, sk := range readySkills {
-		schemas := parseSkillBundledToolSchemas(sk.Name, sk.BundledTools)
+		schemas := parseSkillBundledTools(sk.Name, sk.BundledTools)
 
 		skillVals := map[string]map[string]any{}
 		if cfg, ok := skillCfgByID[sk.ID]; ok && cfg.ConfigValues != nil && *cfg.ConfigValues != "" {
@@ -191,7 +191,7 @@ func buildPerSkillToolConfigWithSchemaDefaults(info SkillConfigInfo) map[string]
 	for toolName, fields := range info.SchemasByTool {
 		merged := map[string]any{}
 		for k, v := range info.ConfigValues[toolName] {
-			if v != nil {
+			if v != nil && !isBlankToolModelAlias(k, v) {
 				merged[k] = v
 			}
 		}

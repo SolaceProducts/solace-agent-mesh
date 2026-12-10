@@ -399,25 +399,26 @@ type TokenUsage struct {
 }
 
 type RunResultResponse struct {
-	ID                string             `json:"id"`
-	RunID             string             `json:"runId"`
-	ExampleID         string             `json:"exampleId"`
-	TrialIndex        int                `json:"trialIndex"`
-	InputPrompt       *string            `json:"inputPrompt"`
-	ExpectedResponse  *string            `json:"expectedResponse"`
-	TargetAgent       *string            `json:"targetAgent"`
-	AgentResponse     *string            `json:"agentResponse"`
-	ResolvedModelName *string            `json:"resolvedModelName"`
-	ExecutionDataKey  *string            `json:"executionDataKey"`
-	TaskEventsKey     *string            `json:"taskEventsKey"`
-	DurationSeconds   *float64           `json:"durationSeconds"`
-	ErrorMessage      *string            `json:"errorMessage"`
-	FailureKind       *string            `json:"failureKind"`
-	TargetType        string             `json:"targetType"`
-	TokenUsage        *TokenUsage        `json:"tokenUsage"`
-	TokenBreakdown    *TokenBreakdown    `json:"tokenBreakdown"`
-	Cost              *string            `json:"cost"`
-	Scores            []ScoreResponse    `json:"scores"`
+	ID                string          `json:"id"`
+	RunID             string          `json:"runId"`
+	ExampleID         string          `json:"exampleId"`
+	TrialIndex        int             `json:"trialIndex"`
+	InputPrompt       *string         `json:"inputPrompt"`
+	ExpectedResponse  *string         `json:"expectedResponse"`
+	TargetAgent       *string         `json:"targetAgent"`
+	AgentResponse     *string         `json:"agentResponse"`
+	ResolvedModelName *string         `json:"resolvedModelName"`
+	ExecutionDataKey  *string         `json:"executionDataKey"`
+	TaskEventsKey     *string         `json:"taskEventsKey"`
+	DurationSeconds   *float64        `json:"durationSeconds"`
+	ErrorMessage      *string         `json:"errorMessage"`
+	FailureKind       *string         `json:"failureKind"`
+	TargetType        string          `json:"targetType"`
+	TokenUsage        *TokenUsage     `json:"tokenUsage"`
+	TokenBreakdown    *TokenBreakdown `json:"tokenBreakdown"`
+	Cost              *string         `json:"cost"`
+	Scores            []ScoreResponse `json:"scores"`
+	traceID           string
 	Artifacts         []ArtifactResponse `json:"artifacts"`
 	InputArtifact     *ArtifactResponse  `json:"inputArtifact"`
 	ExpectedArtifact  *ArtifactResponse  `json:"expectedArtifact"`

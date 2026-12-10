@@ -12,6 +12,7 @@ import (
 	"log/slog"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/dbutil"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/features"
 	samlog "github.com/SolaceProducts/solace-agent-mesh/internal/logging"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/observability"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/observability/exporters"
@@ -149,12 +150,12 @@ func buildExporterReaders(appCfg map[string]any, logger *slog.Logger) []observab
 		exp, err := exporters.CreateOTLPMetricExporter(context.Background(), ec, logger)
 		if err != nil {
 			logger.Error("failed to create OTLP metric exporter — skipping",
-				"index", idx, "endpoint", ec.Endpoint, "error", err)
+				"index", idx, "endpoint", samlog.RedactURL(ec.Endpoint), "error", err)
 			continue
 		}
 		opts = append(opts, observability.WithAdditionalReader(exporters.NewPeriodicReader(exp)))
 		logger.Info("registered OTLP metric exporter",
-			"index", idx, "endpoint", ec.Endpoint, "protocol", ec.Protocol)
+			"index", idx, "endpoint", samlog.RedactURL(ec.Endpoint), "protocol", ec.Protocol)
 	}
 	return opts
 }
@@ -216,6 +217,92 @@ func InstallOTLPLogs(ctx context.Context, apps []samapp.AppEntry, serviceName st
 		}
 	}
 	return merged, register, nil
+}
+
+func traceExporterConfigs(rootCfg map[string]any, apps []map[string]any, logger *slog.Logger) []exporters.ExporterConfig {
+	quiet := slog.New(slog.DiscardHandler)
+	rootLogger := quiet
+	rootEnabled := rootObservabilityEnabled(rootCfg)
+	if !rootEnabled {
+		rootLogger = exporters.ErrorsOnly(logger)
+	}
+	combined := tracesOnly(exporters.ParseExporters(rootCfg, rootLogger))
+	if !rootEnabled {
+		for _, ec := range combined {
+			exporters.WarnTLSMisconfiguration(ec, logger)
+		}
+	}
+	for _, app := range apps {
+		combined = append(combined, tracesOnly(exporters.ParseExporters(app, quiet))...)
+	}
+	return combined
+}
+
+func rootObservabilityEnabled(rootCfg map[string]any) bool {
+	mgmt, _ := rootCfg["management_server"].(map[string]any)
+	obs, _ := mgmt["observability"].(map[string]any)
+	enabled, _ := obs["enabled"].(bool)
+	return enabled
+}
+
+func tracesOnly(configs []exporters.ExporterConfig) []exporters.ExporterConfig {
+	var out []exporters.ExporterConfig
+	for _, ec := range configs {
+		if ec.Traces {
+			out = append(out, ec)
+		}
+	}
+	return out
+}
+
+func InstallOTLPTraces(ctx context.Context, rootCfg map[string]any, apps []samapp.AppEntry, serviceName string, logger *slog.Logger) (func(LogProviderRegistrar), error) {
+	reg := features.NewRegistry()
+	if err := features.LoadFlags(reg); err != nil {
+		return nil, fmt.Errorf("install OTLP trace exporter: load feature flags: %w", err)
+	}
+	return installOTLPTraces(ctx, reg, rootCfg, apps, serviceName, logger)
+}
+
+func InstallSTROTLPTraces(ctx context.Context, rootCfg map[string]any, appCfg map[string]any, serviceName string, logger *slog.Logger) (func(LogProviderRegistrar), error) {
+	return InstallOTLPTraces(ctx, rootCfg, []samapp.AppEntry{{Name: serviceName, AppConfig: appCfg}}, serviceName, logger)
+}
+
+func installOTLPTraces(ctx context.Context, reg *features.Registry, rootCfg map[string]any, apps []samapp.AppEntry, serviceName string, logger *slog.Logger) (func(LogProviderRegistrar), error) {
+	appConfigs := make([]map[string]any, len(apps))
+	for i, a := range apps {
+		appConfigs[i] = a.AppConfig
+	}
+	provider, err := flaggedTraceProvider(ctx, reg, rootCfg, appConfigs, serviceName, logger)
+	if err != nil {
+		return nil, err
+	}
+	register := func(r LogProviderRegistrar) {
+		if provider != nil {
+			r.Register("otlp_traces", provider)
+		}
+	}
+	return register, nil
+}
+
+func flaggedTraceProvider(ctx context.Context, reg *features.Registry, rootCfg map[string]any, appConfigs []map[string]any, serviceName string, logger *slog.Logger) (*exporters.TraceProvider, error) {
+	traceConfigs := traceExporterConfigs(rootCfg, appConfigs, logger)
+	if len(traceConfigs) == 0 {
+		return nil, nil
+	}
+	if !reg.IsEnabled(features.KeyOTelTracing) {
+		logger.Warn("an OTLP exporter sets traces: true but the otel_tracing feature flag is off; no spans are exported",
+			"enableWith", features.EnvVarName(features.KeyOTelTracing)+"=true")
+		return nil, nil
+	}
+	res, resErr := observability.BuildResource(serviceName)
+	if resErr != nil {
+		logger.Warn("build trace resource attributes failed; traces will be untagged", "error", resErr)
+	}
+	provider, err := exporters.NewTraceProvider(ctx, traceConfigs, res, logger)
+	if err != nil {
+		return nil, fmt.Errorf("install OTLP trace exporter: %w", err)
+	}
+	return provider, nil
 }
 
 func parseObservabilityConfig(raw map[string]any) observability.Config {

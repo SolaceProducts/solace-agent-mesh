@@ -45,7 +45,17 @@ func (a *Agent) wireUserInput(toolCtx *tool.Context, sp *StatusPublisher, state 
 }
 
 func (a *Agent) statusPublisherFor(state *TaskExecutionState) *StatusPublisher {
-	return NewStatusPublisher(a.svc.Broker(), StatusPublisherConfig{
+	cfg := a.statusPublisherConfigFor(state)
+	cfg.SeqGen = a.seqGen
+	return NewStatusPublisher(a.svc.Broker(), cfg, a.logger)
+}
+
+func (a *Agent) unsequencedStatusPublisherFor(state *TaskExecutionState) *StatusPublisher {
+	return NewStatusPublisher(a.svc.Broker(), a.statusPublisherConfigFor(state), a.logger)
+}
+
+func (a *Agent) statusPublisherConfigFor(state *TaskExecutionState) StatusPublisherConfig {
+	return StatusPublisherConfig{
 		StatusTopic: state.UserProps.A2AStatusTopic,
 		TaskID:      state.TaskID,
 		ContextID:   state.ContextID,
@@ -54,8 +64,7 @@ func (a *Agent) statusPublisherFor(state *TaskExecutionState) *StatusPublisher {
 		UserID:      state.UserProps.UserID,
 		UserConfig:  state.UserProps.A2AUserConfig,
 		TraceID:     state.UserProps.TraceID,
-		SeqGen:      a.seqGen,
-	}, a.logger)
+	}
 }
 
 func (a *Agent) publishAuthOutcome(ctx context.Context, sp *StatusPublisher, taskID string, outcome *authOutcome) {
@@ -104,7 +113,7 @@ func hilResultFor(logger *slog.Logger, pc *PendingToolCall, resp *a2a.UserInputR
 	case PendingCallHILAsk:
 		questions, _ := pc.OriginalArgs["questions"].([]any)
 		return hilsurface.AskUserQuestionResult(questions, resp, pc.Timeout)
-	case PendingCallToolApproval:
+	case PendingCallToolApproval, PendingCallApproverApproval, PendingCallVolumePick:
 		return toolApprovalAnswer(resp, pausedApprovalCallOf(pc))
 	}
 	return buildApprovalResultFromHILResponse(logger, resp, pc.Timeout)
@@ -131,21 +140,25 @@ func (a *Agent) relayUserInputResponse(ctx context.Context, resp *a2a.UserInputR
 	if pc == nil {
 		return hilUnmatched
 	}
-	if !sender.mayAnswer(state.UserProps.UserID) {
+	if !sender.mayAnswerCall(state.UserProps.UserID, pc.Kind.answeredOnlyByApprovers()) {
 		warnControlResponseRefused(logger, a2a.SignalUserInputResponse, sender)
 		return hilRefused
 	}
 
 	logger.Debug("recording a user's answer for a task paused on another replica")
 	result := hilResultFor(logger, pc, resp)
+	outcome := adoptFailed
 	recorded := recordWithRetries(storeCtx, func() error {
-		if a.adoptCheckpointedTask(storeCtx, pending, resp.RequestID, result, logger) {
-			return nil
+		if outcome = a.adoptCheckpointedTask(storeCtx, pending, resp.RequestID, result, logger, slog.LevelWarn); outcome == adoptFailed {
+			return errAnswerNotRecorded
 		}
-		return errAnswerNotRecorded
+		return nil
 	})
 	if recorded != nil {
 		return hilNotRecorded
+	}
+	if outcome == adoptRecorded {
+		a.announceQuestionClosedForATaskHeldElsewhere(state, pc, resp)
 	}
 	a.republishUserInputResponse(storeCtx, resp, logger)
 	if passOn != nil {
@@ -154,9 +167,9 @@ func (a *Agent) relayUserInputResponse(ctx context.Context, resp *a2a.UserInputR
 	return hilDelivered
 }
 
-func (a *Agent) bankAnswer(state *TaskExecutionState, pc *PendingToolCall, result *tool.Result) {
+func (a *Agent) bankAnswer(state *TaskExecutionState, pc *PendingToolCall, result *tool.Result) (recordedHere bool) {
 	if a.checkpoints == nil {
-		return
+		return true
 	}
 	state.mu.Lock()
 	state.durableWrites.Add(1)
@@ -177,11 +190,12 @@ func (a *Agent) bankAnswer(state *TaskExecutionState, pc *PendingToolCall, resul
 	if err != nil {
 		a.logger.Error("could not bank a user's answer; resuming the task with it in hand",
 			"taskID", state.TaskID, "requestID", pc.HILRequestID, "traceID", state.UserProps.TraceID, "error", err)
-		return
+		return true
 	}
 	if resolvedElsewhere {
 		a.useRecordedResult(ctx, state, pc)
 	}
+	return !resolvedElsewhere
 }
 
 func boundedByDurableWrite(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -221,7 +235,7 @@ func (a *Agent) useRecordedResult(ctx context.Context, state *TaskExecutionState
 }
 
 func (a *Agent) refuseApprovalWithNoRecordedAnswer(state *TaskExecutionState, pc *PendingToolCall) {
-	if pc.Kind != PendingCallToolApproval {
+	if !pc.Kind.holdsToolCall() {
 		return
 	}
 	state.mu.Lock()
@@ -250,6 +264,7 @@ func (a *Agent) recordAnswerForTaskHeldElsewhere(resp *a2a.UserInputResponseData
 }
 
 func (a *Agent) recordAnswerForTaskHeldElsewhereThen(resp *a2a.UserInputResponseData, sender hilSender, onSettled func(recorded bool)) bool {
+	var announce func()
 	return a.queueOrphanAdoption(orphanAdoption{
 		corrID:     resp.RequestID,
 		source:     "user answer",
@@ -257,35 +272,42 @@ func (a *Agent) recordAnswerForTaskHeldElsewhereThen(resp *a2a.UserInputResponse
 		userAnswer: true,
 		onSettled:  onSettled,
 		result: func(pending *session.PendingCall) (*tool.Result, error) {
-			return a.checkpointedAnswerResult(pending, resp, sender)
+			result, state, pc, err := a.checkpointedAnswerResult(pending, resp, sender)
+			announce = func() { a.announceQuestionClosedForATaskHeldElsewhere(state, pc, resp) }
+			return result, err
+		},
+		onRecorded: func() {
+			if announce != nil {
+				announce()
+			}
 		},
 	})
 }
 
-func (a *Agent) checkpointedAnswerResult(pending *session.PendingCall, resp *a2a.UserInputResponseData, sender hilSender) (*tool.Result, error) {
+func (a *Agent) checkpointedAnswerResult(pending *session.PendingCall, resp *a2a.UserInputResponseData, sender hilSender) (*tool.Result, *TaskExecutionState, *PendingToolCall, error) {
 	ctx, cancel := detach(context.Background())
 	defer cancel()
 	cp, err := a.checkpoints.store.GetCheckpoint(ctx, pending.TaskID)
 	if err != nil {
-		return nil, fmt.Errorf("read the checkpoint: %w", err)
+		return nil, nil, nil, fmt.Errorf("read the checkpoint: %w", err)
 	}
 	if cp == nil {
-		return nil, nil
+		return nil, nil, nil, nil
 	}
 	state, err := unmarshalTaskState(cp.State)
 	if err != nil {
-		return nil, fmt.Errorf("%w: decode the checkpoint: %w", errOrphanNotForThisReplica, err)
+		return nil, nil, nil, fmt.Errorf("%w: decode the checkpoint: %w", errOrphanNotForThisReplica, err)
 	}
 	pc := pausedCallForRequest(state, resp.RequestID)
 	if pc == nil {
-		return nil, fmt.Errorf("%w: the checkpoint has no paused call for request %s", errOrphanNotForThisReplica, resp.RequestID)
+		return nil, nil, nil, fmt.Errorf("%w: the checkpoint has no paused call for request %s", errOrphanNotForThisReplica, resp.RequestID)
 	}
 	logger := a.logger.With("traceID", pending.TraceID, "taskID", pending.TaskID, "requestID", resp.RequestID)
-	if !sender.mayAnswer(state.UserProps.UserID) {
+	if !sender.mayAnswerCall(state.UserProps.UserID, pc.Kind.answeredOnlyByApprovers()) {
 		warnControlResponseRefused(logger, a2a.SignalUserInputResponse, sender)
-		return nil, nil
+		return nil, nil, nil, nil
 	}
-	return hilResultFor(logger, pc, resp), nil
+	return hilResultFor(logger, pc, resp), state, pc, nil
 }
 
 func (a *Agent) collectRecordedAnswers(ctx context.Context) {

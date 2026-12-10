@@ -93,6 +93,14 @@ func TestParsePlatformConfig_SSL(t *testing.T) {
 	}
 }
 
+func TestParsePlatformConfig_RejectsReservedArtifactPrefixNamespace(t *testing.T) {
+	t.Parallel()
+	_, err := ParsePlatformConfig(map[string]any{"namespace": "_sam/ws"})
+	if err == nil || !strings.Contains(err.Error(), "is reserved") {
+		t.Errorf("ParsePlatformConfig(namespace _sam/ws) error = %v, want the reserved-prefix refusal", err)
+	}
+}
+
 func TestParsePlatformConfig_MissingNamespace(t *testing.T) {
 	_, err := ParsePlatformConfig(map[string]any{})
 	if err == nil {

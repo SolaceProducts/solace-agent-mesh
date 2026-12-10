@@ -17,17 +17,18 @@ import (
 const runGroupType = "runGroup"
 
 type RunGroup struct {
-	ID              string  `json:"id" example:"0190f5f3-7d8e-7f9a-8b0c-1c2d3e4f5a6b"`
-	Type            string  `json:"type" example:"runGroup"`
-	ExperimentID    string  `json:"experimentId" example:"0190f5ee-1d2e-7f3a-9b4c-5d6e7f8a9b0c"`
-	RunName         *string `json:"runName" example:"Support answers, March"`
-	Status          string  `json:"status" example:"completed"`
-	ProgressCurrent int     `json:"progressCurrent" example:"6"`
-	ProgressTotal   int     `json:"progressTotal" example:"20"`
-	CreatedTime     Instant `json:"createdTime"`
-	CompletedTime   Instant `json:"completedTime"`
-	Runs            []Run   `json:"runs"`
-	ConfigOutdated  bool    `json:"configOutdated" example:"false"`
+	ID              string   `json:"id" example:"0190f5f3-7d8e-7f9a-8b0c-1c2d3e4f5a6b"`
+	Type            string   `json:"type" example:"runGroup"`
+	ExperimentID    string   `json:"experimentId" example:"0190f5ee-1d2e-7f3a-9b4c-5d6e7f8a9b0c"`
+	RunName         *string  `json:"runName" example:"Support answers, March"`
+	Status          string   `json:"status" example:"completed"`
+	ProgressCurrent int      `json:"progressCurrent" example:"6"`
+	ProgressTotal   int      `json:"progressTotal" example:"20"`
+	CreatedTime     Instant  `json:"createdTime"`
+	CompletedTime   Instant  `json:"completedTime"`
+	Runs            []Run    `json:"runs"`
+	ConfigOutdated  bool     `json:"configOutdated" example:"false"`
+	Cost            *RunCost `json:"cost"`
 }
 
 type RunGroupSummary struct {
@@ -43,6 +44,7 @@ type RunGroupSummary struct {
 	CompletedTime   Instant  `json:"completedTime"`
 	DurationSeconds *float64 `json:"durationSeconds" example:"42.5"`
 	RunCount        int      `json:"runCount" example:"2"`
+	Cost            *RunCost `json:"cost"`
 }
 
 type RunGroupAgent struct {
@@ -129,9 +131,20 @@ func (h *evaluationHandler) listRunGroups(ctx context.Context, req listRunGroups
 	if err != nil {
 		return List[RunGroupSummary]{}, err
 	}
+	ids := make([]string, len(resp.Data))
+	for i := range resp.Data {
+		ids[i] = resp.Data[i].RunGroupID
+	}
+	var costs map[string]eval.RunCost
+	if readsSpend(ctx) {
+		costs, _ = h.runs.RunGroupCosts(ctx, ids)
+	}
 	items := make([]RunGroupSummary, len(resp.Data))
 	for i := range resp.Data {
 		items[i] = toRunGroupSummary(&resp.Data[i])
+		if c, ok := costs[items[i].ID]; ok {
+			items[i].Cost = toRunCost(&c)
+		}
 	}
 	return List[RunGroupSummary]{Items: items, Total: resp.Meta.Pagination.Count}, nil
 }
@@ -155,6 +168,9 @@ func (h *evaluationHandler) getRunGroup(ctx context.Context, req IDRequest) (Run
 	detail, err := h.runs.GetRunGroupDetail(ctx, req.ID)
 	if err != nil {
 		return RunGroup{}, err
+	}
+	if !readsSpend(ctx) {
+		detail.Cost, detail.RunCosts = nil, nil
 	}
 	return toRunGroup(detail), nil
 }
@@ -226,7 +242,8 @@ func toRunGroup(detail *eval.RunGroupDetail) RunGroup {
 		ProgressTotal:   detail.ProgressTotal,
 		CreatedTime:     Instant(detail.StartedTime),
 		CompletedTime:   InstantOf(detail.CompletedTime),
-		Runs:            toRuns(detail.Runs),
+		Runs:            toRuns(detail.Runs, detail.RunCosts),
 		ConfigOutdated:  detail.ConfigOutdated,
+		Cost:            toRunCost(detail.Cost),
 	}
 }

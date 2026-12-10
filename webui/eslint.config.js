@@ -16,6 +16,17 @@ import localRules from "./eslint-rules/no-comments.js";
 
 const SAVED_MODEL_ICON_MESSAGE = "Draw a saved model's icon with ModelConfigIcon from @/features/activation. The free model is stored with an OpenAI-compatible provider and must still show as Anthropic.";
 
+const WITHHELD_IMPORT_MESSAGE = "src/withheld/ is never published, so the published web UI would not build. Contribute through the registry in @/app/withheld instead of importing it.";
+
+const MODEL_ICON_IMPORTS = [
+    { name: "@/common", importNames: ["ModelProviderIcon"], message: SAVED_MODEL_ICON_MESSAGE },
+    { name: "@/common/ModelProviderIcon", message: SAVED_MODEL_ICON_MESSAGE },
+];
+
+const WITHHELD_IMPORTS = [{ group: ["@/withheld", "@/withheld/**", "**/withheld/**"], message: WITHHELD_IMPORT_MESSAGE }];
+
+const MODEL_ICON_EXEMPT = ["src/common/**", "src/features/activation/ModelConfigIcon.tsx", "src/features/models/ProviderSelect.tsx"];
+
 export default tseslint.config(
     globalIgnores(["static", "dist", "coverage-*"]),
     js.configs.recommended,
@@ -77,17 +88,15 @@ export default tseslint.config(
     },
     {
         files: ["src/**/*.{ts,tsx}"],
-        ignores: ["src/common/**", "src/features/activation/ModelConfigIcon.tsx", "src/features/models/ProviderSelect.tsx"],
-        rules: {
-            "no-restricted-imports": [
-                "error",
-                {
-                    paths: [
-                        { name: "@/common", importNames: ["ModelProviderIcon"], message: SAVED_MODEL_ICON_MESSAGE },
-                        { name: "@/common/ModelProviderIcon", message: SAVED_MODEL_ICON_MESSAGE },
-                    ],
-                },
-            ],
-        },
+        ignores: [...MODEL_ICON_EXEMPT, "src/withheld/**"],
+        rules: { "no-restricted-imports": ["error", { paths: MODEL_ICON_IMPORTS, patterns: WITHHELD_IMPORTS }] },
+    },
+    {
+        files: MODEL_ICON_EXEMPT.map(glob => (glob.endsWith("/**") ? `${glob}/*.{ts,tsx}` : glob)),
+        rules: { "no-restricted-imports": ["error", { patterns: WITHHELD_IMPORTS }] },
+    },
+    {
+        files: ["src/withheld/**/*.{ts,tsx}"],
+        rules: { "no-restricted-imports": ["error", { paths: MODEL_ICON_IMPORTS }] },
     }
 );

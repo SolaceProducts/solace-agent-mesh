@@ -8,6 +8,8 @@ package migrate
 import (
 	"fmt"
 	"strings"
+
+	"github.com/SolaceProducts/solace-agent-mesh/internal/samapp"
 )
 
 var providerHints = []struct {
@@ -71,6 +73,13 @@ func MigrateModel(legacy any, name string) (CleanSpec, []string, error) {
 		for k, v := range lg {
 			switch k {
 			case "model", "api_base", "api_key", "max_input_tokens":
+				continue
+			}
+			if samapp.IsFileKey(k) {
+				warnings = append(warnings, fmt.Sprintf(
+					"model %q: dropped %s, because Agent Mesh does not accept a key ending in _file in a model's settings; set authConfig.%s to a ${VAR} reference instead",
+					name, k, strings.TrimSuffix(k, samapp.FileKeySuffix),
+				))
 				continue
 			}
 			params[k] = v

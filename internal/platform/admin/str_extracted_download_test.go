@@ -46,7 +46,10 @@ func TestToolsetService_Download_AfterSTRExtractsTheZIP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	zipBytes := buildValidZIP(t, map[string][]byte{"a.py": []byte("a = 1")})
+	zipBytes := buildValidZIP(t, map[string][]byte{
+		"manifest.yaml": []byte("version: 1\ntools:\n  a_tool:\n    runtime: binary\n    description: a tool\n"),
+		"a_tool":        []byte("#!/bin/sh\nexit 0\n"),
+	})
 	if err = svc.Upload(ctx, pkg.ID, "pkg.zip", zipBytes, "tester"); err != nil {
 		t.Fatalf("Upload: %v", err)
 	}
@@ -181,6 +184,12 @@ func TestSkillService_DeleteWithCleanup_RemovesTheExtractedZIP(t *testing.T) {
 
 	if err := f.svc.DeleteWithCleanup(t.Context(), id); err != nil {
 		t.Fatalf("DeleteWithCleanup: %v", err)
+	}
+	zips := &runtimeZipDeleter{skillStore: f.svc.resourceStore, skills: f.repo, namespace: extractedTestNamespace, logger: slog.New(slog.DiscardHandler)}
+	if err := zips.PublishOutboxEvent(t.Context(), store.OutboxEvent{
+		EventType: "skill.deleted", Payload: `{"name":"` + extractedTestSkill + `"}`,
+	}); err != nil {
+		t.Fatalf("zip delete step for skill.deleted: %v", err)
 	}
 	key := skillRuntimeKey(extractedTestNamespace, extractedTestSkill)
 	for _, k := range []string{key, key + extractedTestSuffix} {

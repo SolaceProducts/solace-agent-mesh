@@ -10,13 +10,11 @@ import (
 	"encoding/json"
 	"log/slog"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
-	"github.com/SolaceProducts/solace-agent-mesh/internal/agent/session"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/features"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/llm"
@@ -160,143 +158,6 @@ func TestApproverGate_RunWithNoInteractiveChannelAsksItsApprovers(t *testing.T) 
 			t.Fatalf("result = %+v (ran %d), want the tool run after bob approved", results[0], ran.Load())
 		}
 	})
-}
-
-func TestApproverGate_ACheckpointedTaskStillAsksItsApproversInsteadOfPausingForItsOwner(t *testing.T) {
-	brk := connectedBroker(t)
-	reg := approverRegistry(true, true)
-	reg.Register(features.Definition{Key: features.KeyDurableTaskResume, Default: true})
-	startNotifyService(t, brk, reg)
-	agent := New(AgentConfig{Name: "ops-agent", Namespace: "test-ns"})
-	svc := newMockServices(newMockLLM(), session.NewMemoryStore())
-	svc.brk, svc.featureRegistry = brk, reg
-	agent.svc = svc
-	if err := agent.Init(t.Context(), nil, svc); err != nil {
-		t.Fatalf("agent Init: %v", err)
-	}
-	if agent.checkpoints == nil {
-		t.Fatal("expected durable resume to be enabled")
-	}
-	if err := agent.Start(t.Context()); err != nil {
-		t.Fatalf("agent Start: %v", err)
-	}
-	t.Cleanup(func() { _ = agent.Stop(context.Background()) })
-	var ran atomic.Int32
-	if err := agent.Tools().Register(&testBuiltinTool{
-		name: "reroute_shipment", description: "stub gated tool",
-		execFn: func(context.Context, map[string]any, *tool.Context) (*tool.Result, error) {
-			ran.Add(1)
-			return tool.OK("rerouted"), nil
-		},
-	}); err != nil {
-		t.Fatalf("register reroute_shipment: %v", err)
-	}
-	agent.SetHILToolConfigs(map[string]HILToolConfig{"reroute_shipment": gateWithApprovers()})
-	calls := []llm.ToolCall{{ID: "call-1", Name: "reroute_shipment", Arguments: `{"shipment":"S-1"}`}}
-	pausable := &tool.Context{AgentName: "ops-agent", UserID: approverTaskOwner, SessionID: "session-1", PauseResume: true}
-	done := make(chan []*tool.Result, 1)
-	go func() {
-		done <- agent.dispatchToolCallsWithStatus(t.Context(), calls, pausable, &StatusPublisher{}, "")
-	}()
-	requestID, pending := pendingApprovalID(t, agent)
-	if !pending.approverSet {
-		t.Fatal("the gate registered an ordinary prompt for the task owner")
-	}
-	results := answerAsApprover(t, brk, requestID, approverBob, done)
-	if ran.Load() != 1 || results[0] == nil || results[0].Status == tool.StatusPending || results[0].Status == tool.StatusError {
-		t.Fatalf("result = %+v (ran %d), want the tool run after bob approved, not left pending", results[0], ran.Load())
-	}
-}
-
-type lockedClock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func (c *lockedClock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-func (c *lockedClock) Advance(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = c.now.Add(d)
-}
-
-func TestApproverGate_AnAnswerGivenToAnOrdinaryGateInTheSameBatchSurvivesALongApproverWait(t *testing.T) {
-	brk := connectedBroker(t)
-	reg := approverRegistry(true, true)
-	reg.Register(features.Definition{Key: features.KeyDurableTaskResume, Default: true})
-	startNotifyService(t, brk, reg)
-	agent := New(AgentConfig{Name: "ops-agent", Namespace: "test-ns"})
-	svc := newMockServices(newMockLLM(), session.NewMemoryStore())
-	svc.brk, svc.featureRegistry = brk, reg
-	agent.svc = svc
-	if err := agent.Init(t.Context(), nil, svc); err != nil {
-		t.Fatalf("agent Init: %v", err)
-	}
-	if err := agent.Start(t.Context()); err != nil {
-		t.Fatalf("agent Start: %v", err)
-	}
-	t.Cleanup(func() { _ = agent.Stop(context.Background()) })
-	clock := &lockedClock{now: time.Now()}
-	agent.early.now = clock.Now
-	for _, name := range []string{"notify_customer", "reroute_shipment"} {
-		if err := agent.Tools().Register(&testBuiltinTool{
-			name: name, description: "stub gated tool",
-			execFn: func(context.Context, map[string]any, *tool.Context) (*tool.Result, error) {
-				return tool.OK("done"), nil
-			},
-		}); err != nil {
-			t.Fatalf("register %s: %v", name, err)
-		}
-	}
-	approverGate := gateWithApprovers()
-	approverGate.Timeout = 24 * time.Hour
-	agent.SetHILToolConfigs(map[string]HILToolConfig{
-		"notify_customer":  {RequireApproval: true, Timeout: 5 * time.Minute},
-		"reroute_shipment": approverGate,
-	})
-	calls := []llm.ToolCall{
-		{ID: "call-a", Name: "notify_customer", Arguments: `{"customer":"C-1"}`},
-		{ID: "call-b", Name: "reroute_shipment", Arguments: `{"shipment":"S-1"}`},
-	}
-	pausable := &tool.Context{
-		AgentName: "ops-agent", UserID: approverTaskOwner, SessionID: "session-1", PauseResume: true,
-		GatewayCapabilities: map[string]bool{tool.CapInteractiveUserInput: true},
-	}
-	done := make(chan []*tool.Result, 1)
-	go func() {
-		done <- agent.dispatchToolCallsWithStatus(t.Context(), calls, pausable, &StatusPublisher{}, "")
-	}()
-	approverRequestID, _ := pendingApprovalID(t, agent)
-	var key earlySlotKey
-	if !waitUntil(func() bool {
-		agent.early.mu.Lock()
-		defer agent.early.mu.Unlock()
-		for k := range agent.early.slots {
-			key = k
-			return true
-		}
-		return false
-	}) {
-		t.Fatal("the ordinary gate never opened an early answer slot")
-	}
-	answered := a2a.UserInputResponseData{Type: "user_input_response", RequestID: key.requestID, Status: "answered", Data: map[string]any{"approved": true}}
-	if got := agent.stashEarlyAnswer(&answered, hilSenderUser(approverTaskOwner)); got != hilDelivered {
-		t.Fatalf("stashEarlyAnswer() = %v, want the owner's answer held", got)
-	}
-	clock.Advance(2 * time.Hour)
-	agent.expectEarlyAnswer("task-elsewhere", "req-elsewhere", approverTaskOwner, time.Hour)
-
-	answerAsApprover(t, brk, approverRequestID, approverBob, done)
-
-	taken := agent.early.takeRequests(key.taskID, []string{key.requestID})
-	if len(taken) != 1 || taken[0].slot.answer == nil {
-		t.Errorf("slots taken for the ordinary gate after the approver wait = %+v, want the answer its owner gave in time", taken)
-	}
 }
 
 func TestApproverGate_AnEvalRunNamingApproversPagesNobodyAndIsDenied(t *testing.T) {

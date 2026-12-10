@@ -46,6 +46,7 @@ export interface NotificationCategoryPreference {
     category: string;
     label: string;
     enabled: boolean;
+    alwaysInInbox?: boolean;
 }
 
 export interface NotificationMatrixCategory {

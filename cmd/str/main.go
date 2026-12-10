@@ -26,6 +26,8 @@ import (
 	_ "go.uber.org/automaxprocs"
 )
 
+const componentName = "sam-str"
+
 func main() {
 	logger := samlog.NewStderrLogger(slog.LevelDebug)
 	slog.SetDefault(logger)
@@ -43,10 +45,14 @@ func run() error {
 	showVersion := flag.Bool("version", false, "Print version and exit")
 	flag.Parse()
 
-	samversion.PrintVersionAndExit("sam-str", *showVersion)
+	samversion.PrintVersionAndExit(componentName, *showVersion)
 
 	if *configPath == "" {
 		return fmt.Errorf("--config flag is required")
+	}
+
+	if err := str.DisableProcessInspection(); err != nil {
+		return fmt.Errorf("disable process inspection: %w", err)
 	}
 
 	ctx := context.Background()
@@ -62,13 +68,18 @@ func run() error {
 		return fmt.Errorf("setup logging: %w", err)
 	}
 	defer cleanup()
-	logger = logger.With("component", "sam-str")
+	logger = logger.With("component", componentName)
 	slog.SetDefault(logger)
 
 	pprofShutdown := runtime.StartPprofServer(logger)
 	defer pprofShutdown(context.Background())
 
 	appCfgMap := str.ExtractAppConfigMap(fullCfg)
+
+	registerOTLPTraces, err := bootstrap.InstallSTROTLPTraces(ctx, config.AsMap(fullCfg), appCfgMap, componentName, logger)
+	if err != nil {
+		return err
+	}
 
 	if *toolsDir != "" {
 		str.InjectDiscoveredToolManifests(*toolsDir, appCfgMap, logger)
@@ -80,6 +91,7 @@ func run() error {
 		return fmt.Errorf("parse worker config: %w", err)
 	}
 	workerCfg.BuiltinToolsDir = *toolsDir
+	str.SetLogCustomToolOutput(workerCfg.LogCustomToolOutput)
 
 	logger.Info("STR worker config loaded",
 		"workerID", workerCfg.WorkerID,
@@ -98,6 +110,7 @@ func run() error {
 		return fmt.Errorf("create broker: %w", err)
 	}
 	*healthAddr = bootstrap.ResolveHealthAddrFlag(config.AsMap(fullCfg), *healthAddr)
+	workerCfg.Sandbox.Isolated.ServeAddr = *healthAddr
 	if connectErr := bootstrap.ConnectStandaloneBroker(ctx, brk, *healthAddr, logger); connectErr != nil {
 		return fmt.Errorf("connect broker: %w", connectErr)
 	}
@@ -131,6 +144,8 @@ func run() error {
 	)
 
 	rt := runtime.NewRuntime(brk, nil, opts...)
+
+	registerOTLPTraces(rt)
 
 	rt.Register("extensions", &extensionComponent{ec: ec})
 

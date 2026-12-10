@@ -3,7 +3,7 @@
 // Use of this software is governed by the Business Source License (BUSL-1.1)
 // included in the LICENSE file.
 
-import { type ComponentType, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type ComponentType, type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { Navigate } from "react-router-dom";
 
 import { findGatewayBadge, useCapabilities } from "@/api/capabilities";
@@ -23,14 +23,16 @@ import type { CreateGatewayRequest, Gateway, GatewaySchema } from "@/types/model
 
 import { EmptyState, ErrorDialog, Header, LoadingBlocker, MessageBanner, PageLayout } from "@/common";
 
-import { ConsumeOnlyEntrypointNotice } from "./ConsumeOnlyEntrypointNotice";
 import { supportsCustomEndpoint } from "./customEndpoint";
+import { type EntrypointWizardStep, isEntrypointWizardType, stepFillsPane, wizardEditorPaneClasses } from "./entrypointWizard";
+import { EntrypointWizardFooter } from "./EntrypointWizardFooter";
+import { EntrypointWizardFrame } from "./EntrypointWizardFrame";
 import { GatewayDeploymentDialog } from "./GatewayDeploymentDialog";
-import { GatewayEdit } from "./GatewayEdit";
+import { GatewayEdit, type GatewayEditApi } from "./GatewayEdit";
 import { GoogleChatEdit, isHttpsBase } from "./googleChat";
 import { GoogleChatSetupBanner } from "./GoogleChatSetupBanner";
-import { type DeployConfirmation, useDeployConfirmation } from "./hooks";
-import { isConsumeOnlyEventMeshEntrypoint } from "./isConsumeOnlyEventMeshEntrypoint";
+import { type DeployConfirmation, type EntrypointWizard, useDeployConfirmation, useEntrypointWizard } from "./hooks";
+import { useWizardNavigation } from "./hooks/useWizardNavigation";
 import { TeamsGatewaySetupBanner } from "./TeamsGatewaySetupBanner";
 import { WhatsAppGatewaySetupBanner } from "./WhatsAppGatewaySetupBanner";
 
@@ -77,7 +79,83 @@ function PendingDeployDialog({ stored, isNew, confirmation }: Readonly<{ stored:
     );
 }
 
+const ignoreStepSelection = () => undefined;
+
 const deployFailedDetail = (deployError?: string): string => (deployError ? `: ${deployError}` : ". Check the entrypoint's deployment status for details.");
+
+interface GatewayEditorPaneProps {
+    gateway: Gateway;
+    schemaInfo: GatewaySchema;
+    isNew: boolean;
+    type: string | null;
+    wizard: EntrypointWizard | null;
+    onSelectStep: (target: EntrypointWizardStep) => void;
+    onSubmit: (gateway: Gateway) => Promise<void>;
+    onDirtyStateChange: (isDirty: boolean) => void;
+    onConnectionTestChange: (isTesting: boolean) => void;
+    apiRef: RefObject<GatewayEditApi | null>;
+}
+
+const GatewayEditorPane = ({ gateway, schemaInfo, isNew, type, wizard, onSelectStep, onSubmit, onDirtyStateChange, onConnectionTestChange, apiRef }: Readonly<GatewayEditorPaneProps>) => {
+    const footer = createSetupBanner(isNew, type);
+    const editor = (
+        <PageContentWrapper className={wizardEditorPaneClasses(wizard?.step)} innerClassName={stepFillsPane(wizard?.step) ? "min-h-0 flex-1" : undefined}>
+            {schemaInfo.type === "google_chat" ? (
+                <GoogleChatEdit schemaInfo={schemaInfo} initialGatewayToEdit={gateway} isNew={isNew} onSubmit={onSubmit} onDirtyStateChange={onDirtyStateChange} footer={footer} />
+            ) : (
+                <GatewayEdit
+                    schemaInfo={schemaInfo}
+                    initialGatewayToEdit={gateway}
+                    isNew={isNew}
+                    onSubmit={onSubmit}
+                    onDirtyStateChange={onDirtyStateChange}
+                    onConnectionTestChange={onConnectionTestChange}
+                    footer={footer}
+                    wizard={wizard ? { step: wizard.step } : undefined}
+                    apiRef={apiRef}
+                />
+            )}
+        </PageContentWrapper>
+    );
+    if (!wizard) return editor;
+    return (
+        <EntrypointWizardFrame step={wizard.step} onSelectStep={onSelectStep}>
+            {editor}
+        </EntrypointWizardFrame>
+    );
+};
+
+interface GatewayEditFooterProps {
+    isNew: boolean;
+    wizard: EntrypointWizard | null;
+    canDeploy: boolean;
+    isSubmitDisabled: boolean;
+    isBusy: boolean;
+    onNext: () => void;
+    onCancel: () => void;
+    onChooseDeploy: (deploy: boolean) => void;
+}
+
+const GatewayEditFooter = ({ isNew, wizard, canDeploy, isSubmitDisabled, isBusy, onNext, onCancel, onChooseDeploy }: Readonly<GatewayEditFooterProps>) => {
+    if (wizard) {
+        return <EntrypointWizardFooter isNew={isNew} wizard={wizard} canDeploy={canDeploy} isSubmitDisabled={isSubmitDisabled} isBusy={isBusy} onNext={onNext} onCancel={onCancel} onChooseDeploy={onChooseDeploy} />;
+    }
+    return (
+        <PageFooter>
+            <Button data-testid="gatewayCancel" title="Discard Changes" variant="ghost" onClick={onCancel}>
+                Discard Changes
+            </Button>
+            <Button data-testid="saveGatewayButton" type="submit" form="gateway-form" variant="outline" onClick={() => onChooseDeploy(false)} disabled={isSubmitDisabled}>
+                {isNew ? "Create" : "Save"}
+            </Button>
+            {canDeploy && (
+                <Button data-testid={isNew ? "createAndDeployGatewayButton" : "saveAndDeployGatewayButton"} type="submit" form="gateway-form" onClick={() => onChooseDeploy(true)} disabled={isSubmitDisabled}>
+                    {isNew ? "Create and Deploy" : "Save and Deploy"}
+                </Button>
+            )}
+        </PageFooter>
+    );
+};
 
 export const GatewayEditPage = () => {
     const { navigate, addNotification, useLoaderData, gatewaySchemas } = useChatContext();
@@ -97,7 +175,10 @@ export const GatewayEditPage = () => {
     } | null>(null);
     const [isLoading, setIsLoading] = useState(false);
     const [isFormDirty, setIsFormDirty] = useState(false);
+    const [isTestingBeforeSave, setIsTestingBeforeSave] = useState(false);
     const shouldDeployAfterCreateRef = useRef(false);
+    const formApiRef = useRef<GatewayEditApi>(null);
+    const wizard = useEntrypointWizard(!isNew);
     const { allowNavigation, NavigationBlocker, setBlockingEnabled } = useNavigationBlocker();
 
     useEffect(() => {
@@ -219,19 +300,21 @@ export const GatewayEditPage = () => {
         });
     }, [isNew, navigate, allowNavigation, gatewayId]);
 
+    const { goToNextStep, selectStep } = useWizardNavigation(wizard, formApiRef);
+
     if (!userHasCapability(isNew ? CAPABILITIES.createGateways : CAPABILITIES.updateGateways)) {
         return <Navigate to="/entrypoints" replace />;
     }
 
-    if (!isNew && gatewayToEdit && isConsumeOnlyEventMeshEntrypoint(gatewayToEdit)) {
-        return <ConsumeOnlyEntrypointNotice gatewayName={gatewayToEdit.name} />;
-    }
-
     const canDeployGateways = userHasCapability(CAPABILITIES.deployGateways);
+    const activeWizard = isEntrypointWizardType(schemaInfo?.type) ? wizard : null;
+    const chooseDeploy = (deploy: boolean) => {
+        shouldDeployAfterCreateRef.current = deploy;
+    };
 
     const title = pageTitle(isNew, gatewayToEdit);
     const titleNode = <PageTitle title={title} badge={findGatewayBadge(capabilities, schemaInfo?.type ?? "")} />;
-    const isSubmitDisabled = isLoading || !gatewayToEdit || !schemaInfo || createBlocked(schemaInfo, isNew, googleChatEndpointBase);
+    const isSubmitDisabled = isLoading || isTestingBeforeSave || !gatewayToEdit || !schemaInfo || createBlocked(schemaInfo, isNew, googleChatEndpointBase);
 
     return (
         <PageLayout>
@@ -248,13 +331,18 @@ export const GatewayEditPage = () => {
             {gatewayToEdit && schemaInfo ? (
                 <>
                     {!isNew && gatewayToEdit.deploymentStatus === "deployed" && <MessageBanner variant="info" message="This entrypoint is currently deployed. After saving, you will need to deploy the updates manually." />}
-                    <PageContentWrapper>
-                        {isGoogleChat ? (
-                            <GoogleChatEdit schemaInfo={schemaInfo} initialGatewayToEdit={gatewayToEdit} isNew={isNew} onSubmit={handleSave} onDirtyStateChange={setIsFormDirty} footer={createSetupBanner(isNew, type)} />
-                        ) : (
-                            <GatewayEdit schemaInfo={schemaInfo} initialGatewayToEdit={gatewayToEdit} isNew={isNew} onSubmit={handleSave} onDirtyStateChange={setIsFormDirty} footer={createSetupBanner(isNew, type)} />
-                        )}
-                    </PageContentWrapper>
+                    <GatewayEditorPane
+                        gateway={gatewayToEdit}
+                        schemaInfo={schemaInfo}
+                        isNew={isNew}
+                        type={type}
+                        wizard={activeWizard}
+                        onSelectStep={isTestingBeforeSave ? ignoreStepSelection : selectStep}
+                        onSubmit={handleSave}
+                        onDirtyStateChange={setIsFormDirty}
+                        onConnectionTestChange={setIsTestingBeforeSave}
+                        apiRef={formApiRef}
+                    />
                     {errorObject && <ErrorDialog title={errorObject.title} open={!!errorObject} error={errorObject.message} errorSource="api" onOpenChange={open => !open && setErrorObject(null)} />}
                     <PendingDeployDialog stored={gatewayToEdit} isNew={isNew} confirmation={deployConfirmation} />
                 </>
@@ -275,36 +363,7 @@ export const GatewayEditPage = () => {
             ) : null}
             <NavigationBlocker />
             <LoadingBlocker isLoading={isLoading} />
-            <PageFooter>
-                <Button data-testid="gatewayCancel" title="Discard Changes" variant="ghost" onClick={handleCancel}>
-                    Discard Changes
-                </Button>
-                <Button
-                    data-testid="saveGatewayButton"
-                    type="submit"
-                    form="gateway-form"
-                    variant="outline"
-                    onClick={() => {
-                        shouldDeployAfterCreateRef.current = false;
-                    }}
-                    disabled={isSubmitDisabled}
-                >
-                    {isNew ? "Create" : "Save"}
-                </Button>
-                {canDeployGateways && (
-                    <Button
-                        data-testid={isNew ? "createAndDeployGatewayButton" : "saveAndDeployGatewayButton"}
-                        type="submit"
-                        form="gateway-form"
-                        onClick={() => {
-                            shouldDeployAfterCreateRef.current = true;
-                        }}
-                        disabled={isSubmitDisabled}
-                    >
-                        {isNew ? "Create and Deploy" : "Save and Deploy"}
-                    </Button>
-                )}
-            </PageFooter>
+            <GatewayEditFooter isNew={isNew} wizard={activeWizard} canDeploy={canDeployGateways} isSubmitDisabled={isSubmitDisabled} isBusy={isTestingBeforeSave} onNext={goToNextStep} onCancel={handleCancel} onChooseDeploy={chooseDeploy} />
         </PageLayout>
     );
 };

@@ -11,6 +11,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 const agentConfigurationsMaxBytes = 64 * 1024
@@ -75,5 +77,33 @@ func TestAgents_OversizedConfigurationsAreRefusedBeforeTheAgentIsLookedUp(t *tes
 	expectDetail(t, rec, http.StatusUnprocessableEntity, "additionalConfigurations")
 	if !strings.Contains(rec.Body.String(), "limit is 65536") {
 		t.Errorf("body = %s, want the size limit named", rec.Body.String())
+	}
+}
+
+func TestAgents_VolumeSlotsThatBreakTheSlotRulesAreRefusedNamingEachFieldAndNothingIsSaved(t *testing.T) {
+	api, _ := newAWEAPI(t)
+	slots := []map[string]any{
+		{"name": "a", "provision": "foo"},
+		{"name": "b", "provision": "auto_create", "ttl": "abc"},
+		{"name": "c", "provision": "static"},
+		{"name": "a", "provision": "prompt_user"},
+	}
+
+	rec := api.call(http.MethodPost, "/agents", agentConfigurationsBody("bad-volume-agent", map[string]any{"volumes": slots}))
+
+	expectStatus(t, rec, http.StatusUnprocessableEntity)
+	want := []string{
+		`volumes[0].provision: unknown provision "foo"; use static, auto_create or prompt_user`,
+		`volumes[1].ttl: "abc" is not a duration such as 24h or 30m`,
+		"volumes[2].volume_id: required when provision is static",
+		`volumes[3].name: duplicate slot name "a"`,
+	}
+	if diff := cmp.Diff(want, decodeError(t, rec).ValidationDetails["additionalConfigurations"]); diff != "" {
+		t.Errorf("validationDetails.additionalConfigurations (-want +got):\n%s", diff)
+	}
+	for _, agent := range decodeList[Agent](t, api.call(http.MethodGet, "/agents?pageSize=100", nil)).Data {
+		if agent.Name == "bad-volume-agent" {
+			t.Errorf("a refused agent was saved: %+v", agent)
+		}
 	}
 }

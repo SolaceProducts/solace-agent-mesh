@@ -19,6 +19,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/features"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/runtime"
+	"github.com/google/go-cmp/cmp"
 )
 
 func TestNotifyConfigBlock(t *testing.T) {
@@ -86,6 +87,32 @@ func TestNotifyAppConfigFor(t *testing.T) {
 	}
 	if got := notifyAppConfigFor("ns", map[string]any{"notify": map[string]any{"retention_days": 7, "database_url": notifyDB}}, nil); got["retention_days"] != 7 {
 		t.Errorf("retention_days = %v, want 7 lifted from the block", got["retention_days"])
+	}
+}
+
+func TestNotifyAppConfigFor_CORSComesFromTheGatewayFirst(t *testing.T) {
+	t.Setenv("SAM_DATA_DIR", t.TempDir())
+	gw := map[string]any{"cors_allowed_origins": []any{"https://gw.example.com"}}
+	pf := map[string]any{"cors_allowed_origins": []any{"https://pf.example.com"}, "cors_allowed_origin_regex": "^https://pf"}
+	for name, tc := range map[string]struct {
+		platform, gateway map[string]any
+		wantOrigins       any
+		wantRegex         any
+	}{
+		"gateway only":             {map[string]any{}, gw, []any{"https://gw.example.com"}, nil},
+		"platform only":            {pf, map[string]any{}, []any{"https://pf.example.com"}, "^https://pf"},
+		"both, gateway wins whole": {pf, gw, []any{"https://gw.example.com"}, nil},
+		"neither":                  {map[string]any{}, map[string]any{}, nil, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := notifyAppConfigFor("ns", tc.platform, tc.gateway)
+			if diff := cmp.Diff(tc.wantOrigins, got["cors_allowed_origins"]); diff != "" {
+				t.Errorf("cors_allowed_origins mismatch (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(tc.wantRegex, got["cors_allowed_origin_regex"]); diff != "" {
+				t.Errorf("cors_allowed_origin_regex mismatch (-want +got):\n%s", diff)
+			}
+		})
 	}
 }
 

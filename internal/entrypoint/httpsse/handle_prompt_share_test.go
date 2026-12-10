@@ -47,6 +47,8 @@ func (r *recordingShareAudit) LogTemplateDeleted(_ context.Context, e coreauth.T
 
 func (r *recordingShareAudit) LogActivationChange(_ context.Context, _ coreauth.ActivationChangeEvent) {
 }
+
+func (*recordingShareAudit) LogVolumeChange(_ context.Context, _ coreauth.VolumeChangeEvent)     {}
 func (r *recordingShareAudit) LogConsentChange(_ context.Context, _ coreauth.ConsentChangeEvent) {}
 
 type errPromptSharing struct{}

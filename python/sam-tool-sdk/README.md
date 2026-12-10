@@ -179,6 +179,45 @@ async def summarize_file(doc: Artifact) -> ToolResult:
     )
 ```
 
+### Calling a model
+
+`ctx.call_llm(system_prompt, user_prompt, temperature=0.7)` makes a model call
+through the Secure Tool Runtime, so the tool needs no API key of its own:
+
+```python
+from sam_tool_sdk import IPCError, SandboxToolContextFacade, ToolResult
+
+
+async def headline(text: str, ctx: SandboxToolContextFacade = None) -> ToolResult:
+    """Write a one-line headline for a passage of text.
+
+    Args:
+        text: the passage to summarize
+    """
+    try:
+        line = ctx.call_llm("Write one short headline.", text, temperature=0.3)
+    except IPCError as e:
+        return ToolResult.error(f"model call failed: {e}")
+    return ToolResult.ok(message=line)
+```
+
+The call does not use the calling agent's model. The runtime picks the model
+for each call, in this order:
+
+1. `_model_alias` in the tool's `tool_config`, set for this tool by whoever
+   configures the toolset, skill or agent.
+2. The runtime's `tool_model_alias` setting (environment variable
+   `STR_TOOL_MODEL_ALIAS`).
+3. `general`, the platform's default model.
+
+Each value is the alias of a chat model configuration on the platform. Every
+remote tool accepts `_model_alias` without declaring it in `config_schema`, so
+do not declare a field of your own with that name. When the platform cannot
+resolve the alias, `call_llm` raises `IPCError` rather than using a different
+model. An alias set in `_model_alias` always fails this way, even `general`.
+The one exception: when the tool sets no `_model_alias` and `tool_model_alias`
+is unset or `general`, the runtime falls back to its own `model` settings.
+
 ### Per-tool sandbox options
 
 Decorate a `tool_cli` function (or override the matching `DynamicTool`

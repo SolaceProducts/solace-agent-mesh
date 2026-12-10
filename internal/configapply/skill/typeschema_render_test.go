@@ -13,6 +13,52 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/configapply/typeschema"
 )
 
+func TestWriteTypeFieldExample_CommentsOutAnOptionalSecret(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		required bool
+		want     string
+	}{
+		{"optional secret", false, "    # optional: external_id: ${CTX_EXTERNAL_ID}  # secret — provide via env var\n"},
+		{"required secret", true, "    external_id: ${CTX_EXTERNAL_ID}  # secret — provide via env var\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var buf bytes.Buffer
+			writeTypeFieldExample(&buf, "    ", typeschema.TypeFieldSchema{Name: "external_id", Type: "password", Secret: true, Required: tc.required}, "ctx", "CTX")
+			if got := buf.String(); got != tc.want {
+				t.Errorf("example line = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStringExampleValue_TakesTheSampleFromTheHintWhenThereIsNoPlaceholder(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		field typeschema.TypeFieldSchema
+		want  string
+	}{
+		{"example in hint", typeschema.TypeFieldSchema{Hint: "Doesn't apply here. Example: arn:aws:iam::123456789012:role/Reader", MinLen: 20}, "arn:aws:iam::123456789012:role/Reader"},
+		{"hint is only the example", typeschema.TypeFieldSchema{Hint: "Example: ac-0123", MinLen: 4}, "ac-0123"},
+		{"default in hint", typeschema.TypeFieldSchema{Hint: "Applies only with a role. Default: solace-agent-mesh-mcp", MinLen: 2}, "solace-agent-mesh-mcp"},
+		{"placeholder wins over hint", typeschema.TypeFieldSchema{Placeholder: "from-placeholder", Hint: "Example: from-hint"}, "from-placeholder"},
+		{"schema default wins over hint", typeschema.TypeFieldSchema{Default: "us-east-1", Hint: "Example: eu-west-1"}, "us-east-1"},
+		{"hint without a sample falls back to min length", typeschema.TypeFieldSchema{Hint: "The AWS Region.", MinLen: 3}, "xxx"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := stringExampleValue(tc.field); got != tc.want {
+				t.Errorf("stringExampleValue = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestApplicableFieldExamples_SelectFollowsSchemaDefault(t *testing.T) {
 	fields := []typeschema.TypeFieldSchema{
 		{

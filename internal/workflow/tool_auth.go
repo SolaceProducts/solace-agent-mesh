@@ -26,13 +26,13 @@ type toolAuthHandlers struct {
 	handlers map[string]tool.AuthResponseHandler
 }
 
-func (h *toolAuthHandlers) register(handler tool.AuthResponseHandler) {
+func (h *toolAuthHandlers) swap(previous, next tool.AuthResponseHandler) tool.SharedKeyChoice {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.handlers == nil {
 		h.handlers = make(map[string]tool.AuthResponseHandler)
 	}
-	h.handlers[handler.CredentialKey()] = handler
+	return tool.SwapSharedKeyHandler(h.handlers, previous, next)
 }
 
 func (h *toolAuthHandlers) deregister(credentialKey string) {

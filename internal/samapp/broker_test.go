@@ -15,6 +15,7 @@ import (
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/config"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/observability/tracing"
 )
 
 func TestIsDevMode(t *testing.T) {
@@ -308,4 +309,21 @@ func TestResolveBrokerConfig(t *testing.T) {
 			t.Errorf("expected no warning, got %q", buf.String())
 		}
 	})
+}
+
+func TestSolaceBrokerConfigPrefersTheBrokersTraceContextOnlyWhenTracingAsksForIt(t *testing.T) {
+	t.Cleanup(func() { tracing.SetBrokerTraceContext(false) })
+	cfg := solaceBrokerConfig(map[string]any{"broker_url": "tcp://broker.test:55555"}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if cfg.PreferTransportTraceContext == nil {
+		t.Fatal("PreferTransportTraceContext is nil, want it wired to the tracing setting")
+	}
+	for _, prefer := range []bool{true, false} {
+		tracing.SetBrokerTraceContext(prefer)
+		if got := cfg.PreferTransportTraceContext(); got != prefer {
+			t.Errorf("with broker_trace_context %v, PreferTransportTraceContext() = %v", prefer, got)
+		}
+	}
+	if cfg.CreationTraceContextFallback {
+		t.Error("CreationTraceContextFallback is set on the SAM broker, want it only on the event mesh data plane")
+	}
 }

@@ -13,6 +13,7 @@ import (
 )
 
 func TestAWakeRefusedWithUnauthorizedFetchesANewTokenForTheNextWake(t *testing.T) {
+	t.Parallel()
 	for _, refusal := range []int{http.StatusUnauthorized, http.StatusForbidden} {
 		t.Run(http.StatusText(refusal), func(t *testing.T) {
 			var fetched, wakes atomic.Int32

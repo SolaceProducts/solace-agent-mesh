@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
@@ -22,6 +23,7 @@ import (
 type respondRequest struct {
 	Status string         `json:"status"`
 	Data   map[string]any `json:"data,omitempty"`
+	Reason string         `json:"reason,omitempty"`
 }
 
 func (n *NotifyCore) handleInboxRespond(w http.ResponseWriter, r *http.Request) {
@@ -67,6 +69,7 @@ func (n *NotifyCore) handleInboxRespond(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var props map[string]string
+	var reason string
 	if n.pending != nil {
 		pr, perr := n.pending.Get(r.Context(), requestID)
 		switch {
@@ -78,10 +81,15 @@ func (n *NotifyCore) handleInboxRespond(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		if pr.Approvers != nil {
+			if a2a.AnswerReasonTooLong(body.Reason) {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("reason must be at most %d characters", a2a.HILAnswerReasonMaxRunes), n.logger)
+				return
+			}
 			var ok bool
 			if props, ok = n.authorizeInboxAnswer(w, r, userID, pr); !ok {
 				return
 			}
+			reason = a2a.CleanAnswerReason(body.Reason)
 		}
 	}
 
@@ -94,6 +102,7 @@ func (n *NotifyCore) handleInboxRespond(w http.ResponseWriter, r *http.Request) 
 		RequestID: requestID,
 		Status:    body.Status,
 		Data:      data,
+		Reason:    reason,
 	}
 	payload, err := json.Marshal(resp)
 	if err != nil {

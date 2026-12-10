@@ -14,6 +14,7 @@ import type { Person } from "@/types";
 interface UsePeopleSearchTypeaheadOptions {
     excludeEmails: string[];
     debounceMs?: number;
+    enabled?: boolean;
 }
 
 interface UsePeopleSearchTypeaheadResult {
@@ -26,12 +27,12 @@ interface UsePeopleSearchTypeaheadResult {
     pendingFetch: boolean;
 }
 
-export function usePeopleSearchTypeahead({ excludeEmails, debounceMs = 200 }: UsePeopleSearchTypeaheadOptions): UsePeopleSearchTypeaheadResult {
+export function usePeopleSearchTypeahead({ excludeEmails, debounceMs = 200, enabled = true }: UsePeopleSearchTypeaheadOptions): UsePeopleSearchTypeaheadResult {
     const [searchQuery, setSearchQuery] = useState("");
     const [activeIndex, setActiveIndex] = useState(0);
 
     const debouncedQuery = useDebounce(searchQuery, debounceMs);
-    const { data: searchResults, isLoading } = usePeopleSearch(debouncedQuery, { enabled: debouncedQuery.length > 0 });
+    const { data: searchResults, isLoading } = usePeopleSearch(debouncedQuery, { enabled: enabled && debouncedQuery.length > 0 });
 
     const excludedSet = useMemo(() => new Set(excludeEmails), [excludeEmails]);
     const filteredPeople = useMemo(() => (searchResults?.data ?? []).filter(p => !excludedSet.has(p.workEmail)), [searchResults?.data, excludedSet]);
@@ -40,7 +41,7 @@ export function usePeopleSearchTypeahead({ excludeEmails, debounceMs = 200 }: Us
         setActiveIndex(0);
     }, [filteredPeople.length]);
 
-    const pendingFetch = (searchQuery.trim().length > 0 && debouncedQuery !== searchQuery) || isLoading;
+    const pendingFetch = enabled && ((searchQuery.trim().length > 0 && debouncedQuery !== searchQuery) || isLoading);
 
     return { searchQuery, setSearchQuery, activeIndex, setActiveIndex, filteredPeople, isLoading, pendingFetch };
 }

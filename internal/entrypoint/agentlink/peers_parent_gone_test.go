@@ -62,6 +62,7 @@ func cancelTaskT1(t *testing.T, r *rig, c *client) {
 }
 
 func TestAPeerCallWhoseTaskEndsWhileItsDelegationIsChecked(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		leave    func(*testing.T, *rig, *client)

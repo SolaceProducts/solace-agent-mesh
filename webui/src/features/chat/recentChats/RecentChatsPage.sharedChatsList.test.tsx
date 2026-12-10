@@ -3,11 +3,13 @@
 // Use of this software is governed by the Business Source License (BUSL-1.1)
 // included in the LICENSE file.
 
-import { render, screen } from "@testing-library/react";
+import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, test, vi } from "vitest";
 
 import type { SharedWithMeItem } from "@/types/share";
+
+import { renderWithProviders } from "@/testing/helpers/renderWithProviders";
 
 import { SharedChatsList } from "./RecentChatsPage";
 
@@ -18,7 +20,6 @@ const item = (over: Partial<SharedWithMeItem>): SharedWithMeItem => ({
     accessLevel: "resource_viewer",
     sharedAt: new Date(0).toISOString(),
     shareUrl: "https://example.com/share-1",
-    sessionId: null,
     ...over,
 });
 
@@ -26,13 +27,10 @@ const renderList = (props: Partial<React.ComponentProps<typeof SharedChatsList>>
     const defaults = {
         sharedChats: [] as SharedWithMeItem[],
         isLoading: false,
-        chatRoute: "/chat",
-        onSwitchSession: vi.fn(),
         onMarkViewed: vi.fn(),
-        navigate: vi.fn(),
     };
     const merged = { ...defaults, ...props };
-    render(<SharedChatsList {...merged} />);
+    renderWithProviders(<SharedChatsList {...merged} />);
     return merged;
 };
 
@@ -47,28 +45,11 @@ describe("SharedChatsList", () => {
         expect(screen.getByText("No shared chats")).toBeInTheDocument();
     });
 
-    test("viewer item navigates to the shared-chat view (no session switch)", async () => {
-        const user = userEvent.setup();
-        const { navigate, onSwitchSession } = renderList({ sharedChats: [item({ id: "abc", accessLevel: "resource_viewer" })] });
+    test("every item is a link to its shared-chat view", () => {
+        renderList({ sharedChats: [item({ id: "abc" }), item({ id: "edit", title: "Editable" })] });
 
-        await user.click(screen.getByText("Shared Chat"));
-
-        expect(navigate).toHaveBeenCalledWith("/shared-chat/abc");
-        expect(onSwitchSession).not.toHaveBeenCalled();
-    });
-
-    test("editor item switches the session, then navigates to the chat route", async () => {
-        const user = userEvent.setup();
-        const { navigate, onSwitchSession } = renderList({
-            sharedChats: [item({ accessLevel: "resource_editor", sessionId: "sess-9" })],
-            chatRoute: "/agent-mode/chat",
-            onSwitchSession: vi.fn().mockResolvedValue(undefined),
-        });
-
-        await user.click(screen.getByText("Shared Chat"));
-
-        expect(onSwitchSession).toHaveBeenCalledWith("sess-9");
-        expect(navigate).toHaveBeenCalledWith("/agent-mode/chat");
+        expect(screen.getByRole("link", { name: /shared chat/i })).toHaveAttribute("href", "/shared-chat/abc");
+        expect(screen.getByRole("link", { name: /editable/i })).toHaveAttribute("href", "/shared-chat/edit");
     });
 
     test("shows the unseen indicator for a share the recipient has never opened", () => {
@@ -99,15 +80,19 @@ describe("SharedChatsList", () => {
         expect(onMarkViewed).toHaveBeenCalledWith("abc");
     });
 
-    test("marks the share viewed on the editor path too, where the destination cannot", async () => {
-        const user = userEvent.setup();
-        const { onMarkViewed } = renderList({
-            sharedChats: [item({ id: "edit-1", accessLevel: "resource_editor", sessionId: "sess-9" })],
-            onSwitchSession: vi.fn().mockResolvedValue(undefined),
+    test("selects only the share whose view is open", () => {
+        renderWithProviders(<SharedChatsList sharedChats={[item({ id: "abc" }), item({ id: "other", title: "Other Share" })]} isLoading={false} onMarkViewed={vi.fn()} />, {
+            initialPath: "/shared-chat/abc",
+            chatContextValues: { sessionId: "own-chat" },
         });
 
-        await user.click(screen.getByText("Shared Chat"));
+        expect(screen.getByRole("link", { name: /shared chat/i })).toHaveAttribute("aria-current", "page");
+        expect(screen.getByRole("link", { name: /other share/i })).not.toHaveAttribute("aria-current");
+    });
 
-        expect(onMarkViewed).toHaveBeenCalledWith("edit-1");
+    test("selects no share while an own chat is open", () => {
+        renderWithProviders(<SharedChatsList sharedChats={[item({ id: "abc" })]} isLoading={false} onMarkViewed={vi.fn()} />, { initialPath: "/chat/own-chat", chatContextValues: { sessionId: "own-chat" } });
+
+        expect(screen.getByRole("link", { name: /shared chat/i })).not.toHaveAttribute("aria-current");
     });
 });

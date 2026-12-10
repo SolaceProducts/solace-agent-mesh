@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -33,7 +34,8 @@ const (
 
 func newSlackInstances(t *testing.T, n int, cfg SlackConfig) ([]*SlackGatewayAdapter, *slackapi.InMemorySlackAPI) {
 	t.Helper()
-	db := store.TestDB(t)
+	t.Parallel()
+	dbURL := store.TestDBURL(t)
 	brk := broker.NewDevBroker()
 	if err := brk.Connect(t.Context()); err != nil {
 		t.Fatal(err)
@@ -55,6 +57,11 @@ func newSlackInstances(t *testing.T, n int, cfg SlackConfig) ([]*SlackGatewayAda
 		if err := core.Init(t.Context(), nil); err != nil {
 			t.Fatal(err)
 		}
+		db, err := store.Open(dbURL, slog.Default())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
 		core.UseDatabaseForTest(db)
 		if err := core.Start(t.Context()); err != nil {
 			t.Fatal(err)

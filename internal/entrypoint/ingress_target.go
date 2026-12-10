@@ -59,13 +59,13 @@ func (g *GatewayCore) ResolveIngressTarget(ctx context.Context, req IngressTarge
 			reason := g.explicitTargetReason(ctx, req.Caller, token)
 			g.logIngressRefusal(ctx, req.Caller, "explicit_target", reason)
 			return IngressTarget{
-				Refusal:       unknownTargetText(token, g.accessHint(req.SignInLinkable)),
+				Refusal:       g.explicitTargetRefusal(token, reason, req.SignInLinkable),
 				RefusalReason: rejectReasonFor(reason),
 			}
 		}
 	}
 
-	res := reg.ResolveByDefaultName(req.DefaultAgentName)
+	res := g.resolveDefaultTarget(ctx, req.Caller, reg, req.DefaultAgentName)
 	if res.Misconfigured {
 		return IngressTarget{Misconfigured: true}
 	}
@@ -78,7 +78,7 @@ func (g *GatewayCore) ResolveIngressTarget(ctx context.Context, req IngressTarge
 		g.logIngressRefusal(ctx, req.Caller, "default_target", reason)
 		return IngressTarget{
 			Refusal:       g.defaultTargetRefusal(reason, req.SignInLinkable),
-			RefusalReason: taxonomy.RejectForbidden,
+			RefusalReason: rejectReasonFor(reason),
 		}
 	}
 	return IngressTarget{Name: res.Name}
@@ -106,10 +106,30 @@ func refusalLogLevel(reason string) slog.Level {
 }
 
 func rejectReasonFor(reason string) string {
-	if reason == reasonUnknownAgent {
+	switch reason {
+	case reasonUnknownAgent:
 		return taxonomy.RejectAgentNotFound
+	case denyReasonAccessUnconfirmed:
+		return taxonomy.RejectAccessUnconfirmed
 	}
 	return taxonomy.RejectForbidden
+}
+
+func (g *GatewayCore) resolveDefaultTarget(ctx context.Context, caller *auth.Subject, reg *AgentRegistry, defaultName string) AgentResolution {
+	if defaultName != "" {
+		return reg.ResolveByDefaultName(defaultName)
+	}
+	g.PrepareAgentAccessChecks(ctx, caller, reg.Names())
+	return reg.resolveByDefaultNameSkipping("", func(name string) bool {
+		return !g.MayUseAgentBeyondInvokeScope(ctx, caller, name)
+	})
+}
+
+func (g *GatewayCore) explicitTargetRefusal(token, reason string, signInLinkable bool) string {
+	if reason == denyReasonAccessUnconfirmed {
+		return AccessUnconfirmedText
+	}
+	return unknownTargetText(token, g.accessHint(signInLinkable))
 }
 
 func (g *GatewayCore) explicitTargetReason(ctx context.Context, caller *auth.Subject, token string) string {
@@ -124,13 +144,17 @@ func (g *GatewayCore) explicitTargetReason(ctx context.Context, caller *auth.Sub
 }
 
 func (g *GatewayCore) defaultTargetRefusal(reason string, signInLinkable bool) string {
-	if reason == denyReasonNoIdentity {
+	switch reason {
+	case denyReasonNoIdentity:
 		return unidentifiedText(g.webUIBaseURL())
+	case denyReasonAccessUnconfirmed:
+		return AccessUnconfirmedText
 	}
 	return defaultTargetDeniedText(g.accessHint(signInLinkable))
 }
 
 func (g *GatewayCore) usableCards(ctx context.Context, caller *auth.Subject, cards []a2a.AgentCard) []a2a.AgentCard {
+	g.PrepareAgentAccessChecks(ctx, caller, CardNames(cards))
 	usable := make([]a2a.AgentCard, 0, len(cards))
 	for _, card := range cards {
 		if a2a.IsEphemeralCard(card) {

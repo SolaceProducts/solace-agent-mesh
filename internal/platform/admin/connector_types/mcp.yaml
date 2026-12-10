@@ -318,3 +318,139 @@ subtypes:
           - label: "None (PKCE only)"
             value: "none"
             description: "No client secret - uses PKCE for security"
+  - subtype: aws_context
+    name: "AWS Context"
+    description: "Connect agents to an agent context in AWS Context."
+    usage_guidance: |
+      Use the AWS Context connector when the user wants agents to answer from
+      shared business knowledge in AWS Context: a context graph that AWS builds
+      over Amazon Aurora, DynamoDB, Athena, Redshift and S3 Tables. The user
+      needs an existing agent context (its ID starts with ac-), the AWS Region
+      it lives in, and AWS credentials with IAM permission for the AWS Context
+      actions the agent calls, such as context:SearchAgentContext and
+      context:AgenticRetrieve.
+
+      The connector fills in the server URL and AWS Signature Version 4 signing,
+      and sends the agent context ID on every tool call, so the agent never has
+      to know it. The platform does not list the tools when the connector is
+      saved; each agent lists them when it starts. With an empty allow list,
+      agents get only the read tools: context___SearchAgentContext,
+      context___TraverseAgentContext, context___AgenticRetrieve and
+      context___GetAgentContext. To allow tools that change the agent context,
+      such as context___CreateChangeSet or context___PutTrace, list every tool
+      the agents need.
+
+      Set auth_type to aws_sign_in when each user should reach AWS Context with
+      their own AWS permissions: each user signs in with AWS the first time an
+      agent calls a tool, and agents can use only the read tools. Otherwise
+      default to the workload identity when Agent Mesh runs on AWS. Always use
+      <<__SAM_REQUIRED__>> for aws_access_key_id, aws_secret_access_key and
+      external_id, since these are AWS credentials that should never appear in
+      artifacts.
+    warning: "Unless you choose Sign in with AWS (each user) under AWS credentials, every agent bound to this connector reads the agent context with the same AWS identity. Control access with IAM and AWS Context's own permissions."
+    field_schema:
+      - name: region
+        type: select
+        label: "AWS Region"
+        required: true
+        order: 1
+        default: "us-east-1"
+        options:
+          - label: "US East (N. Virginia)"
+            value: "us-east-1"
+          - label: "US West (Oregon)"
+            value: "us-west-2"
+          - label: "Europe (Ireland)"
+            value: "eu-west-1"
+      - name: agent_context_id
+        type: string
+        label: "Agent context ID"
+        required: true
+        order: 2
+        hint: "Example: ac-0123456789abcdef0123456789abcdef"
+        validation:
+          min_length: 4
+          max_length: 128
+          pattern: "^ac-[A-Za-z0-9]+$"
+          error_msg: "Invalid agent context ID. Enter an ID that starts with ac- followed by alphanumeric characters."
+      - name: auth_type
+        type: select
+        label: "AWS credentials"
+        required: true
+        order: 100
+        placeholder: "Select AWS credentials"
+        options:
+          - label: "Workload identity"
+            value: "workload_identity"
+            description: "Uses the agent's AWS identity from IAM Roles for Service Accounts, EKS Pod Identity, or the EC2 instance profile. Agent Mesh must run on AWS."
+          - label: "AWS access key"
+            value: "access_key"
+            description: "Uses a long-term access key ID and secret access key."
+          - label: "Sign in with AWS (each user)"
+            value: "aws_sign_in"
+            description: "Each user signs in with their own AWS account the first time an agent calls AWS Context. Agents act with that user's AWS permissions and can use only the read tools."
+      - name: aws_access_key_id
+        type: password
+        label: "AWS access key ID"
+        required: true
+        secret: true
+        order: 101
+        visible_when:
+          auth_type: "access_key"
+        validation:
+          min_length: 16
+          max_length: 128
+      - name: aws_secret_access_key
+        type: password
+        label: "AWS secret access key"
+        required: true
+        secret: true
+        order: 102
+        visible_when:
+          auth_type: "access_key"
+        validation:
+          min_length: 30
+          max_length: 255
+      - name: role_arn
+        type: string
+        label: "Role ARN"
+        required: false
+        order: 103
+        hint: "Doesn't apply when users sign in with AWS. Example: arn:aws:iam::123456789012:role/AgentMeshContextReader"
+        validation:
+          min_length: 20
+          max_length: 2048
+          pattern: "^arn:aws[a-zA-Z\\-]*:iam::\\d+:role/.+$"
+          error_msg: "Invalid role ARN. Enter an ARN using the format: arn:aws:iam::ACCOUNT_ID:role/ROLE_NAME"
+      - name: external_id
+        type: password
+        label: "External ID"
+        required: false
+        secret: true
+        order: 104
+        hint: "Applies only when a role ARN is set."
+        validation:
+          min_length: 2
+          max_length: 1224
+      - name: session_name
+        type: string
+        label: "Session name"
+        required: false
+        order: 105
+        hint: "Applies only when a role ARN is set. Default: solace-agent-mesh-mcp"
+        validation:
+          min_length: 2
+          max_length: 64
+      - name: allow_list
+        type: text
+        label: "Allow list"
+        required: false
+        order: 402
+        hint: "Enter comma-separated tool names. Leave empty to allow the read tools only. Example: context___SearchAgentContext, context___AgenticRetrieve"
+      - name: hil
+        type: hil
+        label: "Human-In-The-Loop Tool Approvals"
+        required: false
+        order: 405
+        hint: "Optional per-tool approval gating. Map of tool names to HIL config under a top-level `tools:` key. Each entry supports require_approval (bool), approval_message, show_args (bool), and timeout (duration string e.g. \"30m\")."
+        hidden: true

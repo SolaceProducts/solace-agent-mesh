@@ -18,6 +18,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/SolaceProducts/solace-agent-mesh/internal/logging"
 )
 
 const discoverStderrCap = 4096
@@ -44,9 +46,9 @@ func probeSchema(runner *SandboxRunner, executable, toolDir, pythonPath string, 
 		})
 		if err != nil {
 			if ctx.Err() == context.DeadlineExceeded {
-				return nil, fmt.Errorf("running %s: timed out after %s%s", cmdline, schemaTimeout, formatStderrSuffix(stderr.Bytes()))
+				return nil, logging.CustomerOutput(fmt.Errorf("running %s: timed out after %s%s", cmdline, schemaTimeout, formatStderrSuffix(stderr.Bytes())))
 			}
-			return nil, fmt.Errorf("running %s: %w%s", cmdline, err, formatStderrSuffix(stderr.Bytes()))
+			return nil, logging.CustomerOutput(fmt.Errorf("running %s: %w%s", cmdline, err, formatStderrSuffix(stderr.Bytes())))
 		}
 		return parseSchemaOutput(stdout.Bytes(), executable)
 	})
@@ -282,7 +284,7 @@ func hostExecCompatError(executable string) error {
 	if !osMismatch && !archMismatch {
 		return nil
 	}
-	return explainExecFormatError(executable, fmt.Errorf("fork/exec %s: exec format error", executable))
+	return explainExecFormatError(executable, fmt.Errorf("fork/exec %s: exec format error", filepath.Base(executable)))
 }
 
 func detectBinaryTarget(path string) (goos, goarch string) {

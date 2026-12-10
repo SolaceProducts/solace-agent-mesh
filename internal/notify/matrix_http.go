@@ -67,6 +67,7 @@ func lockedCell(c Category, ch MatrixChannelDTO) bool {
 }
 
 type matrixState struct {
+	catalog             []Category
 	categories          []Category
 	channels            []MatrixChannelDTO
 	unconfirmedChannels []MatrixChannelDTO
@@ -94,6 +95,7 @@ func (n *NotifyCore) loadMatrixState(ctx context.Context, caller *auth.Subject, 
 		return matrixState{}, fmt.Errorf("channels: %w", err)
 	}
 	state := matrixState{
+		catalog:            registeredCategories(),
 		categories:         n.offeredCategories(caller),
 		channels:           make([]MatrixChannelDTO, 0, len(reachable)+1),
 		mutedCategories:    mutedCategories,
@@ -238,7 +240,7 @@ func validateMatrixCells(reqCells []UpdateMatrixCellRequest, state matrixState) 
 		case rc.Enabled == nil:
 			problems = append(problems, fmt.Sprintf("cells[%d]: enabled is required", i))
 		case !*rc.Enabled && lockedCell(cat, MatrixChannelDTO{ChannelType: rc.ChannelType}):
-			problems = append(problems, fmt.Sprintf("cells[%d]: %s always reach the in-app inbox", i, cat.Label))
+			problems = append(problems, fmt.Sprintf("cells[%d]: “%s” notifications always reach the in-app inbox", i, cat.Label))
 		default:
 			seen[cellKey] = true
 			cells = append(cells, store.Cell{Category: cat.Key, ChannelType: rc.ChannelType, Destination: rc.DestinationKey, Enabled: *rc.Enabled})
@@ -257,7 +259,7 @@ func (s matrixState) preserveOthers(requested []store.Cell) []store.Cell {
 		touchedChannels[store.PrefKey(c.ChannelType, c.Destination)] = true
 	}
 	var out []store.Cell
-	for _, cat := range Categories() {
+	for _, cat := range s.catalog {
 		for _, ch := range slices.Concat(s.channels, s.unconfirmedChannels) {
 			key := store.CellKey(cat.Key, ch.ChannelType, ch.DestinationKey)
 			if inRequest[key] || lockedCell(cat, ch) || s.enabled(cat, ch) {

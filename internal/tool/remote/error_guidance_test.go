@@ -22,6 +22,7 @@ func TestGuidanceForCode(t *testing.T) {
 		remotetool.ErrToolSignaled,
 		remotetool.ErrToolExecFailed,
 		remotetool.ErrToolMemoryExceeded,
+		remotetool.ErrToolDiskExceeded,
 	}
 	for _, code := range processFailures {
 		t.Run(string(code), func(t *testing.T) {
@@ -111,5 +112,37 @@ func TestTool_Execute_Timeout_PopulatesGuidance(t *testing.T) {
 	}
 	if !strings.Contains(result.FailedDetail.Guidance, "Do NOT retry") {
 		t.Errorf("guidance lacks a non-retry directive: %q", result.FailedDetail.Guidance)
+	}
+}
+
+func TestTool_Execute_ArtifactNotFound_TellsModelToSaveFileAndStaysRecoverable(t *testing.T) {
+	t.Parallel()
+	exe, brk := newTestExecutor(t)
+	startExecutor(t, exe)
+
+	simulateSTR(t, brk, "reader_tool", func(corrID, replyTo, _ string) {
+		simulateSTRError(brk, corrID, replyTo, remotetool.InvokeError{
+			Code:    remotetool.ErrArtifactNotFound,
+			Message: `artifact "report.csv" not found`,
+		})
+	})
+
+	remoteTool := NewTool(&ToolConfig{ToolName: "reader_tool", TimeoutSeconds: 5}, exe)
+	result, err := remoteTool.Execute(t.Context(), map[string]any{}, &tool.Context{
+		AgentName: "test-agent",
+		UserID:    "user-1",
+		SessionID: "sess-1",
+	})
+	if err != nil {
+		t.Fatalf("unexpected Go error: %v", err)
+	}
+	if result.Status != tool.StatusError {
+		t.Fatalf("status = %q, want %q so the model can still recover", result.Status, tool.StatusError)
+	}
+	if result.FailedDetail == nil {
+		t.Fatal("FailedDetail is nil")
+	}
+	if !strings.Contains(result.FailedDetail.Guidance, "save it in this reply") {
+		t.Errorf("guidance does not tell the model to save the file: %q", result.FailedDetail.Guidance)
 	}
 }

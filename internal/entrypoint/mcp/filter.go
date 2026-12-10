@@ -74,6 +74,7 @@ func (a *Adapter) toolListFilter(ctx context.Context, tools []mcplib.Tool) []mcp
 		allowedInvoke[entrypoint.BuilderAgentName] = struct{}{}
 	}
 
+	a.prepareAgentAccessChecks(ctx, identity, tools)
 	out := make([]mcplib.Tool, 0, len(tools))
 	var hidden []string
 	for _, tool := range tools {
@@ -84,7 +85,7 @@ func (a *Adapter) toolListFilter(ctx context.Context, tools []mcplib.Tool) []mcp
 			out = append(out, tool)
 			continue
 		}
-		if _, ok := allowedInvoke[mapping.agentName]; ok && a.hasRequiredScopes(identity, mapping.agentName) {
+		if _, ok := allowedInvoke[mapping.agentName]; ok && a.hasRequiredScopes(identity, mapping.agentName) && a.mayUseAgentBeyondInvokeScope(ctx, identity, mapping.agentName) {
 			out = append(out, tool)
 			continue
 		}
@@ -132,6 +133,25 @@ func (a *Adapter) reportFilteredToolCall(ctx context.Context, _ any, method mcpl
 		"reason", "missing_invoke_scope",
 	)
 	a.core.ReportSubmitRefusal(taxonomy.RejectForbidden)
+}
+
+func (a *Adapter) prepareAgentAccessChecks(ctx context.Context, identity *auth.Subject, tools []mcplib.Tool) {
+	if a.core == nil {
+		return
+	}
+	names := make([]string, 0, len(tools))
+	a.toolMu.RLock()
+	for _, tool := range tools {
+		if mapping, mapped := a.toolMap[tool.Name]; mapped {
+			names = append(names, mapping.agentName)
+		}
+	}
+	a.toolMu.RUnlock()
+	a.core.PrepareAgentAccessChecks(ctx, identity, names)
+}
+
+func (a *Adapter) mayUseAgentBeyondInvokeScope(ctx context.Context, identity *auth.Subject, agentName string) bool {
+	return a.core == nil || a.core.MayUseAgentBeyondInvokeScope(ctx, identity, agentName)
 }
 
 func (a *Adapter) hasRequiredScopes(identity *auth.Subject, agentName string) bool {

@@ -11,11 +11,11 @@ The config loader expands placeholders on raw YAML **before parsing**. Forms:
 | `${VAR:-default}` | value if set **and non-empty**; else default. |
 | `${VAR:+alt}` | `alt` if set and non-empty; else empty. |
 
-Nesting is depth-1 (`${A, ${B, x}}` resolves; deeper does not). Secrets are **never** literals in YAML: use a `${VAR}` reference, or — on model configs only — a `*_file` mount (see below; there is no universal `*_file` sibling). Runtime YAML does not resolve `vault://` references — those are a `sam config` and skill `tools:` feature (`sam-declarative-config`); to feed a runtime process from Vault, populate its environment or a mounted file (for example with a Vault Agent sidecar).
+Nesting is depth-1 (`${A, ${B, x}}` resolves; deeper does not). Secrets are **never** literals in YAML: use a `${VAR}` reference, or — in a runtime `model:` block only — a `*_file` mount (see below; there is no universal `*_file` sibling). Runtime YAML does not resolve `vault://` references — those are a `sam config` and skill `tools:` feature (`sam-declarative-config`); to feed a runtime process from Vault, populate its environment or a mounted file (for example with a Vault Agent sidecar).
 
 ## File-mounted secrets
 
-The `*_file` convention is a **model/LLM-config credential** feature — not a universal loader rule. On a model config, a credential field can be supplied from a mounted file: `api_key_file`, `oauth_client_secret_file`, Vertex `auth_credentials_file`. (Separately, the GCS artifact store takes a `credentials_file` — a path handed to the cloud SDK, not a model-config key.) Use these with Kubernetes Secret mounts. Elsewhere — broker password, OIDC `client_secret`, the session DB URL — there is no `_file` sibling; use `${VAR}` references instead.
+The `*_file` convention is a **runtime `model:` block credential** feature — not a universal loader rule. In an agent's runtime YAML `model:` block, a credential field can be supplied from a mounted file: `api_key_file`, `oauth_client_secret_file`, Vertex `auth_credentials_file`. (Separately, the GCS artifact store takes a `credentials_file` — a path handed to the cloud SDK, not a model-config key.) Use these with Kubernetes Secret mounts. A model on the Models page, from the API or from `sam config` is different: it takes no `*_file` key, and it needs its key set on the model. On the Models page or through the API, enter the value itself; in `sam config` YAML, use a `${VAR}` reference. Elsewhere — broker password, OIDC `client_secret`, the session DB URL — there is no `_file` sibling; use `${VAR}` references instead.
 
 ## `!include`
 

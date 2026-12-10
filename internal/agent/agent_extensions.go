@@ -10,9 +10,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent/extensions"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/agent/extensions/memorycontrol"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
 )
 
@@ -71,6 +73,14 @@ func (a *Agent) handleExtensionRequest(ctx context.Context, msg *broker.Message,
 			return
 		}
 		rawParams = buf
+	}
+
+	if uri == memorycontrol.URI {
+		if age, stale := staleMemoryRequest(props, time.Now()); stale {
+			a.logger.Warn("dropping a memory-control request older than the agent will run", "method", req.Method, "id", req.ID,
+				"age_seconds", age.Seconds(), "limit_seconds", memoryRequestMaxAge.Seconds(), "clientID", props.ClientID)
+			return
+		}
 	}
 
 	info := extensions.RequestInfo{UserID: props.UserID, ClientID: props.ClientID}

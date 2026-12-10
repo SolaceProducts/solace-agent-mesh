@@ -73,6 +73,7 @@ func TestNodeResponseWaitsForTheStatusForwardsBeforeIt(t *testing.T) {
 }
 
 func TestStatusForwardIsRegisteredBeforeRouteMessageReturns(t *testing.T) {
+	t.Parallel()
 	e, brk := newUsageFactsExecutor(t, agentNodes(1))
 	e.execCtx.UserProps.A2AStatusTopic = forwardOrderStatusTopic
 
@@ -99,6 +100,7 @@ func TestStatusForwardIsRegisteredBeforeRouteMessageReturns(t *testing.T) {
 }
 
 func TestNodeResponseIsNotHeldPastTheBoundByAStuckForward(t *testing.T) {
+	t.Parallel()
 	e, brk := newUsageFactsExecutor(t, agentNodes(1))
 	e.execCtx.UserProps.A2AStatusTopic = forwardOrderStatusTopic
 	w := e.instance
@@ -140,6 +142,7 @@ func TestNodeResponseIsNotHeldPastTheBoundByAStuckForward(t *testing.T) {
 }
 
 func TestPendingForwards(t *testing.T) {
+	t.Parallel()
 	short := func() (context.Context, context.CancelFunc) {
 		return context.WithTimeout(t.Context(), 20*time.Millisecond)
 	}

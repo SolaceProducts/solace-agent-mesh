@@ -8,9 +8,12 @@ package agent
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
+	"time"
 
+	"github.com/SolaceProducts/solace-agent-mesh/internal/features"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/llm"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/runtime"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/samapp"
@@ -31,17 +34,7 @@ func (a *Agent) agentTurnRequest(ctx context.Context, state *TaskExecutionState,
 }
 
 func (a *Agent) applyReasoningAndCache(ctx context.Context, req *llm.ChatRequest, state *TaskExecutionState) {
-	var bindingRaw map[string]any
-	if a.cfg.ModelAlias != "" {
-		if reg := a.svc.Bindings(); reg != nil {
-			if raw, err := reg.ResolveRawOrFetch(ctx, a.cfg.ModelAlias); err != nil {
-				a.logger.Debug("bound model_params unavailable for cache/reasoning enrichment; using defaults",
-					"alias", a.cfg.ModelAlias, "error", err)
-			} else {
-				bindingRaw = raw
-			}
-		}
-	}
+	bindingRaw := a.boundModelParams(ctx)
 
 	reasoning, answering := resolveReasoningTier(
 		reasoningTier{source: "taskOverride",
@@ -63,42 +56,114 @@ func (a *Agent) applyReasoningAndCache(ctx context.Context, req *llm.ChatRequest
 		"reasoningBudgetTokens", resolvedBudget,
 		"reasoningSource", answering.source)
 
+	cacheStrategy := a.effectiveCacheStrategy(bindingRaw, state.OverrideCacheStrategy)
+	if cacheStrategy != "" && cacheStrategy != "none" {
+		applyCacheControl(req, cacheStrategy)
+	}
+}
+
+func (a *Agent) boundModelParams(ctx context.Context) map[string]any {
+	if a.cfg.ModelAlias == "" {
+		return nil
+	}
+	reg := a.svc.Bindings()
+	if reg == nil {
+		return nil
+	}
+	raw, err := reg.ResolveRawOrFetch(ctx, a.cfg.ModelAlias)
+	if err != nil {
+		a.logger.Debug("bound model_params unavailable for cache/reasoning enrichment; using defaults",
+			"alias", a.cfg.ModelAlias, "error", err)
+		return nil
+	}
+	return raw
+}
+
+func (a *Agent) effectiveCacheStrategy(bindingRaw map[string]any, overrideStrategy string) string {
 	cacheStrategy := a.cfg.CacheStrategy
 	switch {
-	case state.OverrideCacheStrategy != "":
-		cacheStrategy = state.OverrideCacheStrategy
+	case overrideStrategy != "":
+		cacheStrategy = overrideStrategy
 	case cacheStrategy == "" && bindingRaw != nil:
 		cacheStrategy = samapp.ExtractCacheStrategy(bindingRaw)
 		if cacheStrategy == "" {
 			cacheStrategy = defaultBoundCacheStrategy
 		}
 	}
-	if cacheStrategy != "" && cacheStrategy != "none" {
-		applyCacheControl(req, cacheStrategy)
-	}
+	return cacheStrategy
 }
 
-func (a *Agent) taskStubBatchBytes(ctx context.Context, state *TaskExecutionState) int {
+func cacheTTLOf(strategy string) time.Duration {
+	switch strategy {
+	case "", "none":
+		return 0
+	case "1h":
+		return time.Hour
+	}
+	return 5 * time.Minute
+}
+
+func (a *Agent) currentTime() time.Time {
+	if a.clock != nil {
+		return a.clock()
+	}
+	return time.Now()
+}
+
+func (a *Agent) clearOnColdCacheEnabled() bool {
+	return a.svc != nil && a.svc.FeatureRegistry() != nil && a.svc.FeatureRegistry().IsEnabled(features.KeyToolResultClearOnColdCache)
+}
+
+func (a *Agent) taskStubPolicy(ctx context.Context, state *TaskExecutionState) stubPolicy {
 	if state == nil {
-		return a.stubBatchBytes(ctx, nil, "")
+		return a.stubPolicyFor(ctx, nil, "", "")
 	}
-	return a.stubBatchBytes(ctx, state.ModelOverride, state.ModelOverrideReportModel)
+	return a.stubPolicyFor(ctx, state.ModelOverride, state.ModelOverrideReportModel, state.OverrideCacheStrategy)
 }
 
-func (a *Agent) overrideStubBatchBytes(ctx context.Context, override *ResolvedModelOverride) int {
+func (a *Agent) overrideStubPolicy(ctx context.Context, override *ResolvedModelOverride) stubPolicy {
 	if override == nil {
-		return a.stubBatchBytes(ctx, nil, "")
+		return a.stubPolicyFor(ctx, nil, "", "")
 	}
-	return a.stubBatchBytes(ctx, override.Config, override.ReportModel)
+	return a.stubPolicyFor(ctx, override.Config, override.ReportModel, override.CacheStrategy)
 }
 
-func (a *Agent) stubBatchBytes(ctx context.Context, override *llm.BifrostConfig, overrideReportModel string) int {
-	if override != nil {
-		return llm.ToolResultStubBatchBytes(override.Provider, cmp.Or(overrideReportModel, override.Model))
-	}
-	model := a.reportModelCtx(ctx)
+func (a *Agent) stubPolicyFor(ctx context.Context, override *llm.BifrostConfig, overrideReportModel, overrideCacheStrategy string) stubPolicy {
+	model := a.stubModelName(ctx, override, overrideReportModel)
 	provider, _ := samapp.ParseModelProvider(model)
-	return llm.ToolResultStubBatchBytes(provider, model)
+	if override != nil {
+		provider = override.Provider
+	}
+	policy := stubPolicy{
+		batchBytes:     llm.ToolResultStubBatchBytes(provider, model),
+		tierTokens:     llm.PromptPriceTierTokens(model),
+		refsUnreadable: !a.canReadBackResults(),
+	}
+	if !a.clearOnColdCacheEnabled() {
+		return policy
+	}
+	policy.clearOnColdCache = true
+	policy.cacheTTL = cacheTTLOf(a.effectiveCacheStrategy(a.boundModelParams(ctx), overrideCacheStrategy))
+	policy.now = a.currentTime()
+	return policy
+}
+
+func (a *Agent) stubModelName(ctx context.Context, override *llm.BifrostConfig, overrideReportModel string) string {
+	if override != nil {
+		return cmp.Or(overrideReportModel, override.Model)
+	}
+	return a.reportModelCtx(ctx)
+}
+
+func (a *Agent) toolDefinitionBytes() int {
+	if a.tools == nil {
+		return 0
+	}
+	encoded, err := json.Marshal(a.tools.ToLLMDefinitions())
+	if err != nil {
+		return 0
+	}
+	return len(encoded)
 }
 
 const reasoningSourceUnset = "unset"

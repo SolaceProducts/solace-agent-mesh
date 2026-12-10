@@ -178,6 +178,19 @@ describe("installStaleChunkRecovery", () => {
         expect(reload).not.toHaveBeenCalled();
     });
 
+    test("reloads when the probe is answered with a redirect, which is how a pod says it does not have the chunk", async () => {
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(() => Promise.resolve({ status: 0, type: "opaqueredirect" } as Response))
+        );
+        install();
+
+        await dispatchRejection(chunkError());
+
+        expect(globalThis.fetch).toHaveBeenCalledWith(CHUNK_URL, expect.objectContaining({ method: "HEAD", redirect: "manual" }));
+        expect(reload).toHaveBeenCalledOnce();
+    });
+
     test("does not reload when the server is erroring", async () => {
         serverSays(503);
         install();

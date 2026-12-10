@@ -4,7 +4,7 @@
 // included in the LICENSE file.
 
 import React, { useEffect, useLayoutEffect, useState } from "react";
-import { Loader2, MessageSquare } from "lucide-react";
+import { Loader2, MessageCircle } from "lucide-react";
 
 import { formatDuration, formatEpochTimestampShort } from "@/utils/format";
 
@@ -66,7 +66,7 @@ export const LatestExecutionPanel: React.FC<LatestExecutionPanelProps> = ({ exec
                 </div>
                 {hasChatOutput(execution) && (
                     <Button className="w-full md:w-auto" onClick={() => onGoToChat(execution.id)} disabled={isInFlight && !execution.startedAt}>
-                        <MessageSquare className="mr-2 h-4 w-4" />
+                        <MessageCircle className="mr-2 h-4 w-4" />
                         View Chat Output
                     </Button>
                 )}

@@ -7,6 +7,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import type { EvalRunResult } from "@/types/eval";
 
 import { MessageBanner } from "@/common";
+import { useUsageDashboardEnabled } from "@/hooks";
 
 import type { TrialOutcomeText } from "../utils";
 
@@ -38,6 +39,7 @@ export function TrialOutcomeNote({ title, body, details, tone, testId, className
 }
 
 export function WorkflowTrialDetails({ result }: { readonly result: EvalRunResult }) {
+    const showCost = useUsageDashboardEnabled();
     const breakdown = result.tokenBreakdown;
     if (!breakdown) return null;
     const totalTokens = Object.values(breakdown.byModel).reduce((sum, c) => sum + c.totalTokens, 0);
@@ -48,9 +50,11 @@ export function WorkflowTrialDetails({ result }: { readonly result: EvalRunResul
                 <span>
                     Tokens: <span className="font-medium text-(--primary-text-wMain)">{numberFormat.format(totalTokens)}</span>
                 </span>
-                <span>
-                    Cost: <span className="font-medium text-(--primary-text-wMain)">{result.cost == null ? "unknown" : formatCost(result.cost)}</span>
-                </span>
+                {showCost && (
+                    <span>
+                        Cost: <span className="font-medium text-(--primary-text-wMain)">{result.cost == null ? "unknown" : formatCost(result.cost)}</span>
+                    </span>
+                )}
                 {breakdown.incomplete && <span data-testid="tokensLowerBound">Some model calls were not counted, so the real token total may be higher.</span>}
             </div>
             {(breakdown.byNode.length > 0 || hasUnattributed) && (

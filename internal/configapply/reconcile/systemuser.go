@@ -6,6 +6,7 @@
 package reconcile
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -139,6 +140,7 @@ type systemUserOp struct {
 
 type systemUserOpResult struct {
 	Op     systemUserOp
+	Verb   string
 	Reason string
 	Err    error
 }
@@ -161,6 +163,9 @@ func readSystemUserSpec(r resolve.ResolvedResource) (name, displayName string, r
 
 	if sub := rbac.SystemUserPrincipal(name); rbac.IsReservedSystemUserSub(sub) {
 		return "", "", nil, fmt.Errorf("%s %q (%s): %q is a built-in service account and cannot be authored — provisioning it adds roles on top of the built-in ones rather than replacing them, so declare a distinct name and point the entrypoint's run_as at it instead", serviceAccountKindOf(r), r.Name, r.SourceFile, sub)
+	}
+	if sub := rbac.SystemUserPrincipal(name); rbac.ClaimsLiveAgentNamespace(sub) {
+		return "", "", nil, fmt.Errorf("%s %q (%s): %q is in the system:live-agent- namespace, which is reserved for the identities the platform creates for Live Agents — declare a name outside it", serviceAccountKindOf(r), r.Name, r.SourceFile, sub)
 	}
 
 	raw, ok := r.Spec["roleNames"].([]any)
@@ -241,7 +246,7 @@ func planSystemUsers(desired []resolve.ResolvedResource, actual []wire.SystemUse
 func ConfigManagedSystemUsers(all []wire.SystemUserResponse) []wire.SystemUserResponse {
 	out := make([]wire.SystemUserResponse, 0, len(all))
 	for _, u := range all {
-		if u.Origin == entplatform.RBACOriginCustom && !rbac.IsReservedSystemUserSub(u.Sub) {
+		if u.Origin == entplatform.RBACOriginCustom && !rbac.IsReservedSystemUserSub(u.Sub) && !rbac.IsLiveAgentPrincipal(u.Sub) {
 			out = append(out, u)
 		}
 	}
@@ -291,10 +296,11 @@ func applySystemUsers(ctx context.Context, c *Client, plan *systemUserPlan, opts
 	}
 	outcome := &systemUserOutcome{Kind: plan.Kind}
 	if opts.SkipRBACWrites {
-		for _, ops := range [][]systemUserOp{plan.Creates, plan.Updates, plan.Deletes} {
-			for _, op := range ops {
-				outcome.Skipped = append(outcome.Skipped, systemUserOpResult{Op: op, Reason: skipReasonMiniIDP})
-			}
+		for _, op := range plan.Creates {
+			outcome.Skipped = append(outcome.Skipped, systemUserOpResult{Op: op, Verb: verbCreate, Reason: skipReasonMiniIDP})
+		}
+		for _, op := range plan.Updates {
+			outcome.Skipped = append(outcome.Skipped, systemUserOpResult{Op: op, Verb: verbUpdate, Reason: skipReasonMiniIDP})
 		}
 		return outcome
 	}
@@ -302,7 +308,7 @@ func applySystemUsers(ctx context.Context, c *Client, plan *systemUserPlan, opts
 		create := op.Create
 		create.RoleIDs = resolveRoleIDsAtApply(create.RoleIDs, roleNameToID)
 
-		res := systemUserOpResult{Op: op}
+		res := systemUserOpResult{Op: op, Verb: verbCreate}
 		if _, err := c.CreateSystemUser(ctx, create); err != nil {
 			res.Err = err
 			outcome.Failures = append(outcome.Failures, res)
@@ -311,7 +317,7 @@ func applySystemUsers(ctx context.Context, c *Client, plan *systemUserPlan, opts
 		outcome.Created = append(outcome.Created, res)
 	}
 	for _, op := range plan.Updates {
-		res := systemUserOpResult{Op: op}
+		res := systemUserOpResult{Op: op, Verb: verbUpdate}
 		if _, err := c.UpdateSystemUser(ctx, op.ID, wire.ReplaceSystemUserRequest{
 			DisplayName: op.Create.DisplayName,
 			RoleIDs:     resolveRoleIDsAtApply(op.Create.RoleIDs, roleNameToID),
@@ -322,20 +328,63 @@ func applySystemUsers(ctx context.Context, c *Client, plan *systemUserPlan, opts
 		}
 		outcome.Updated = append(outcome.Updated, res)
 	}
-	for _, op := range plan.Deletes {
-		if !opts.Prune {
-			outcome.Skipped = append(outcome.Skipped, systemUserOpResult{Op: op})
-			continue
-		}
-		res := systemUserOpResult{Op: op}
-		if err := c.DeleteSystemUser(ctx, op.ID); err != nil {
-			res.Err = err
-			outcome.Failures = append(outcome.Failures, res)
-			continue
-		}
-		outcome.Deleted = append(outcome.Deleted, res)
-	}
 	return outcome
+}
+
+var errSystemUserDeletesNotReached = errors.New("apply stopped before service account deletes ran")
+
+type pendingSystemUserDeletes struct {
+	plan *systemUserPlan
+	done bool
+}
+
+func (p *pendingSystemUserDeletes) run(ctx context.Context, c *Client, opts ApplyOptions, out *ApplyResult) {
+	if p.done || p.plan == nil {
+		return
+	}
+	p.done = true
+	outcome := p.outcomeIn(out)
+	for _, op := range p.plan.Deletes {
+		res := systemUserOpResult{Op: op, Verb: verbDelete}
+		switch {
+		case opts.SkipRBACWrites:
+			res.Reason = skipReasonMiniIDP
+			outcome.Skipped = append(outcome.Skipped, res)
+		case !opts.Prune:
+			outcome.Skipped = append(outcome.Skipped, res)
+		default:
+			if res.Err = c.DeleteSystemUser(ctx, op.ID); res.Err != nil {
+				outcome.Failures = append(outcome.Failures, res)
+			} else {
+				outcome.Deleted = append(outcome.Deleted, res)
+			}
+		}
+	}
+}
+
+func (p *pendingSystemUserDeletes) skip(opts ApplyOptions, out *ApplyResult) {
+	if p.done || p.plan == nil {
+		return
+	}
+	p.done = true
+	outcome := p.outcomeIn(out)
+	for _, op := range p.plan.Deletes {
+		res := systemUserOpResult{Op: op, Verb: verbDelete}
+		switch {
+		case opts.SkipRBACWrites:
+			res.Reason = skipReasonMiniIDP
+		case opts.Prune:
+			res.Reason, res.Err = skipReasonNotReached, errSystemUserDeletesNotReached
+		}
+		outcome.Skipped = append(outcome.Skipped, res)
+	}
+}
+
+func (p *pendingSystemUserDeletes) outcomeIn(out *ApplyResult) *systemUserOutcome {
+	if out.SystemUsers == nil {
+		out.SystemUsers = &systemUserOutcome{Kind: p.plan.Kind}
+	}
+	return out.SystemUsers
 }
 
 func resolveRoleIDsAtApply(roleIDs []string, roleNameToID map[string]string) []string {
@@ -400,6 +449,6 @@ func renderSystemUserApply(w io.Writer, o *systemUserOutcome, opts FormatOptions
 		_, _ = fmt.Fprintf(w, rowSimple, color(opts, ansiDim, "- "+padName(systemUserLabel(r.Op))), color(opts, ansiDim, rbacSkipLabel(r.Reason)))
 	}
 	for _, r := range o.Failures {
-		_, _ = fmt.Fprintf(w, rowWithError, color(opts, ansiRed, "! "+padName(systemUserLabel(r.Op))), color(opts, ansiRed, "write"+failedSuffix), r.Err)
+		_, _ = fmt.Fprintf(w, rowWithError, color(opts, ansiRed, "! "+padName(systemUserLabel(r.Op))), color(opts, ansiRed, cmp.Or(r.Verb, "write")+failedSuffix), r.Err)
 	}
 }

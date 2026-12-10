@@ -216,7 +216,7 @@ func (h *AuthzLookupHandler) Start(ctx context.Context) error {
 	queueName := a2a.QueueName(h.namespace, "platform", "authz_lookup")
 	queue, err := h.broker.CreateQueue(queueName, broker.QueueOptions{
 		Named:         true,
-		MaxRedelivery: 1,
+		MaxRedelivery: broker.DefaultMaxRedelivery,
 	})
 	if err != nil {
 		return fmt.Errorf("create authz lookup queue: %w", err)

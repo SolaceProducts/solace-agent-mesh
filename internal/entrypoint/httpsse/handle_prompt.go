@@ -6,6 +6,7 @@
 package httpsse
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -47,30 +48,180 @@ type UpdatePromptRequest struct {
 	Description *string `json:"description,omitempty"`
 }
 
-func (h *promptHandler) checkGroupPermission(r *http.Request, groupID, userID, required string) (int, string) {
-	role, err := resolvePromptGroupRole(r.Context(), h.core, h.groupRepo, h.shareRepo, groupID, userID)
+func (h *promptHandler) groupAccess(ctx context.Context, groupID, userID, required string) *sessionFailure {
+	role, err := resolvePromptGroupRole(ctx, h.core, h.groupRepo, h.shareRepo, groupID, userID)
 	if err != nil {
 		h.logger.Error("check permission error", "groupID", groupID, "userID", userID, "error", err)
-		return http.StatusInternalServerError, msgInternalErr
+		return failSession(http.StatusInternalServerError, msgInternalErr)
 	}
 	if role == "" {
-		return http.StatusNotFound, "prompt group not found"
+		return failSession(http.StatusNotFound, "prompt group not found")
 	}
 	switch required {
-	case "read":
-		return 0, ""
 	case "write":
 		if role == "viewer" {
-			return http.StatusForbidden, "not authorized to modify this prompt group"
+			return failSession(http.StatusForbidden, "not authorized to modify this prompt group")
 		}
-		return 0, ""
 	case "delete":
 		if role != "owner" {
-			return http.StatusForbidden, "not authorized to delete this prompt"
+			return failSession(http.StatusForbidden, "not authorized to delete this prompt")
 		}
-		return 0, ""
 	}
-	return 0, ""
+	return nil
+}
+
+func (h *promptHandler) promptForAccess(ctx context.Context, promptID, userID, required, action string) (*store.Prompt, *sessionFailure) {
+	prompt, err := h.promptRepo.GetByID(ctx, promptID)
+	if err != nil {
+		h.logger.Error("fetch prompt failed", "action", action, "promptID", promptID, "userID", userID, "error", err)
+		return nil, failSession(http.StatusInternalServerError, msgInternalErr)
+	}
+	if prompt == nil {
+		return nil, failSession(http.StatusNotFound, "prompt not found")
+	}
+	if fail := h.groupAccess(ctx, prompt.GroupID, userID, required); fail != nil {
+		return nil, fail
+	}
+	return prompt, nil
+}
+
+func (h *promptHandler) listVersions(ctx context.Context, groupID, userID string) ([]*store.Prompt, *sessionFailure) {
+	if fail := h.groupAccess(ctx, groupID, userID, "read"); fail != nil {
+		return nil, fail
+	}
+	prompts, err := h.promptRepo.ListByGroup(ctx, groupID)
+	if clientCanceled(err) {
+		return nil, failSession(statusClientClosed, msgRequestCanceled)
+	}
+	if err != nil {
+		h.logger.Error("list prompts error", "groupID", groupID, "userID", userID, "error", err)
+		return nil, failSession(http.StatusInternalServerError, msgInternalErr)
+	}
+	return prompts, nil
+}
+
+func (h *promptHandler) listVersionsPage(ctx context.Context, groupID, userID string, limit, offset int) ([]*store.Prompt, int, *sessionFailure) {
+	if fail := h.groupAccess(ctx, groupID, userID, "read"); fail != nil {
+		return nil, 0, fail
+	}
+	prompts, total, err := h.promptRepo.ListByGroupPage(ctx, groupID, limit, offset)
+	if clientCanceled(err) {
+		return nil, 0, failSession(statusClientClosed, msgRequestCanceled)
+	}
+	if err != nil {
+		h.logger.Error("list prompts error", "groupID", groupID, "userID", userID, "error", err)
+		return nil, 0, failSession(http.StatusInternalServerError, msgInternalErr)
+	}
+	return prompts, total, nil
+}
+
+func (h *promptHandler) createVersion(ctx context.Context, groupID, userID, text string) (*store.Prompt, *sessionFailure) {
+	if fail := h.groupAccess(ctx, groupID, userID, "write"); fail != nil {
+		return nil, fail
+	}
+	group, err := h.groupRepo.GetByID(ctx, groupID)
+	if err != nil || group == nil {
+		return nil, failSession(http.StatusNotFound, "prompt group not found")
+	}
+	maxVer, err := h.promptRepo.MaxVersion(ctx, groupID)
+	if err != nil {
+		h.logger.Error("read latest prompt version error", "groupID", groupID, "error", err)
+		return nil, failSession(http.StatusInternalServerError, msgInternalErr)
+	}
+	prompt := &store.Prompt{
+		PromptText:  text,
+		GroupID:     groupID,
+		UserID:      userID,
+		Version:     maxVer + 1,
+		Name:        &group.Name,
+		Description: group.Description,
+		Category:    group.Category,
+		Command:     group.Command,
+	}
+	if err := h.promptRepo.Create(ctx, prompt); err != nil {
+		h.logger.Error("create prompt version error", "groupID", groupID, "error", err)
+		return nil, failSession(http.StatusInternalServerError, msgInternalErr)
+	}
+	return prompt, nil
+}
+
+func (h *promptHandler) editVersion(ctx context.Context, promptID, userID, text string) (*store.Prompt, *sessionFailure) {
+	prompt, fail := h.promptForAccess(ctx, promptID, userID, "write", "update")
+	if fail != nil {
+		return nil, fail
+	}
+	prompt.PromptText = text
+	if err := h.promptRepo.Update(ctx, prompt); err != nil {
+		h.logger.Error("update prompt error", "error", err)
+		return nil, failSession(http.StatusInternalServerError, msgInternalErr)
+	}
+	group, err := h.groupRepo.GetByID(ctx, prompt.GroupID)
+	if err != nil {
+		h.logger.Warn("fetch group for updated_at refresh", "error", err, "groupID", prompt.GroupID)
+	}
+	if group != nil {
+		if err := h.groupRepo.Update(ctx, group); err != nil {
+			h.logger.Warn("refresh group updated_at", "error", err, "groupID", prompt.GroupID)
+		}
+	}
+	return prompt, nil
+}
+
+func (h *promptHandler) makeProduction(ctx context.Context, promptID, userID string) (*store.Prompt, *sessionFailure) {
+	prompt, fail := h.promptForAccess(ctx, promptID, userID, "write", "promote")
+	if fail != nil {
+		return nil, fail
+	}
+	if err := h.groupRepo.SetProductionPrompt(ctx, prompt.GroupID, promptID); err != nil {
+		h.logger.Error("set production prompt error", "error", err)
+		return nil, failSession(http.StatusInternalServerError, msgInternalErr)
+	}
+	return prompt, nil
+}
+
+func (h *promptHandler) deleteVersion(ctx context.Context, promptID, userID, actor string, actorKnown bool) *sessionFailure {
+	prompt, fail := h.promptForAccess(ctx, promptID, userID, "delete", "delete")
+	if fail != nil {
+		return fail
+	}
+	count, err := h.promptRepo.CountPrompts(ctx, prompt.GroupID)
+	if clientCanceled(err) {
+		return failSession(statusClientClosed, msgRequestCanceled)
+	}
+	if err != nil {
+		h.logger.Error("count prompts in group", "groupID", prompt.GroupID, "error", err)
+		return failSession(http.StatusInternalServerError, msgInternalErr)
+	}
+	if count <= 1 {
+		if fail := deleteGroupShares(ctx, h.core, h.logger, prompt.GroupID, userID, actor, actorKnown); fail != nil {
+			return fail
+		}
+		if err = h.groupRepo.Delete(ctx, prompt.GroupID); err != nil {
+			h.logger.Error("delete prompt group error", "groupID", prompt.GroupID, "error", err)
+			return failSession(http.StatusInternalServerError, msgInternalErr)
+		}
+		return nil
+	}
+	group, err := h.groupRepo.GetByID(ctx, prompt.GroupID)
+	if err != nil {
+		h.logger.Warn("fetch group for production prompt auto-promote", "error", err, "groupID", prompt.GroupID)
+	}
+	if group != nil && group.ProductionPromptID != nil && *group.ProductionPromptID == promptID {
+		latest, latestErr := h.promptRepo.GetLatestExcluding(ctx, prompt.GroupID, promptID)
+		if latestErr != nil {
+			h.logger.Warn("fetch latest prompt for auto-promote", "error", latestErr, "groupID", prompt.GroupID)
+		}
+		if latest != nil {
+			if err := h.groupRepo.SetProductionPrompt(ctx, prompt.GroupID, latest.ID); err != nil {
+				h.logger.Warn("auto-promote production prompt", "error", err, "groupID", prompt.GroupID, "promptID", latest.ID)
+			}
+		}
+	}
+	if err := h.promptRepo.Delete(ctx, promptID); err != nil {
+		h.logger.Error("delete prompt error", "error", err)
+		return failSession(http.StatusInternalServerError, msgInternalErr)
+	}
+	return nil
 }
 
 func (h *promptHandler) handlePromptPatch(w http.ResponseWriter, r *http.Request) {
@@ -112,15 +263,9 @@ func (h *promptHandler) handleListVersions(w http.ResponseWriter, r *http.Reques
 	}
 	userID := resolveUserID(r, h.core)
 
-	if code, msg := h.checkGroupPermission(r, groupID, userID, "read"); code != 0 {
-		writeError(w, code, msg)
-		return
-	}
-
-	prompts, err := h.promptRepo.ListByGroup(r.Context(), groupID)
-	if err != nil {
-		h.logger.Error("list prompts error", "groupID", groupID, "userID", userID, "error", err)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
+	prompts, fail := h.listVersions(r.Context(), groupID, userID)
+	if fail != nil {
+		fail.write(w)
 		return
 	}
 
@@ -145,8 +290,8 @@ func (h *promptHandler) handleCreateVersion(w http.ResponseWriter, r *http.Reque
 	}
 	userID := resolveUserID(r, h.core)
 
-	if code, msg := h.checkGroupPermission(r, groupID, userID, "write"); code != 0 {
-		writeError(w, code, msg)
+	if fail := h.groupAccess(r.Context(), groupID, userID, "write"); fail != nil {
+		fail.write(w)
 		return
 	}
 
@@ -161,28 +306,9 @@ func (h *promptHandler) handleCreateVersion(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	group, err := h.groupRepo.GetByID(r.Context(), groupID)
-	if err != nil || group == nil {
-		writeError(w, http.StatusNotFound, "prompt group not found")
-		return
-	}
-
-	maxVer, _ := h.promptRepo.MaxVersion(r.Context(), groupID)
-
-	prompt := &store.Prompt{
-		PromptText:  req.PromptText,
-		GroupID:     groupID,
-		UserID:      userID,
-		Version:     maxVer + 1,
-		Name:        &group.Name,
-		Description: group.Description,
-		Category:    group.Category,
-		Command:     group.Command,
-	}
-
-	if err := h.promptRepo.Create(r.Context(), prompt); err != nil {
-		h.logger.Error("create prompt version error", "groupID", groupID, "error", err)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
+	prompt, fail := h.createVersion(r.Context(), groupID, userID, req.PromptText)
+	if fail != nil {
+		fail.write(w)
 		return
 	}
 
@@ -202,24 +328,13 @@ func (h *promptHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	userID := resolveUserID(r, h.core)
 
-	prompt, err := h.promptRepo.GetByID(r.Context(), promptID)
-	if err != nil {
-		h.logger.Error("fetch prompt for update", "promptID", promptID, "userID", userID, "error", err)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
-		return
-	}
-	if prompt == nil {
-		writeError(w, http.StatusNotFound, "prompt not found")
-		return
-	}
-
-	if code, msg := h.checkGroupPermission(r, prompt.GroupID, userID, "write"); code != 0 {
-		writeError(w, code, msg)
+	if _, fail := h.promptForAccess(r.Context(), promptID, userID, "write", "update"); fail != nil {
+		fail.write(w)
 		return
 	}
 
 	var req UpdatePromptRequest
-	if err = decodeJSON(r, &req); err != nil {
+	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -229,21 +344,10 @@ func (h *promptHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	prompt.PromptText = req.PromptText
-	if err = h.promptRepo.Update(r.Context(), prompt); err != nil {
-		h.logger.Error("update prompt error", "error", err)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
+	prompt, fail := h.editVersion(r.Context(), promptID, userID, req.PromptText)
+	if fail != nil {
+		fail.write(w)
 		return
-	}
-
-	group, err := h.groupRepo.GetByID(r.Context(), prompt.GroupID)
-	if err != nil {
-		h.logger.Warn("fetch group for updated_at refresh", "error", err, "groupID", prompt.GroupID)
-	}
-	if group != nil {
-		if err := h.groupRepo.Update(r.Context(), group); err != nil {
-			h.logger.Warn("refresh group updated_at", "error", err, "groupID", prompt.GroupID)
-		}
 	}
 
 	writeJSON(w, http.StatusOK, promptToResponse(prompt))
@@ -262,25 +366,9 @@ func (h *promptHandler) handleMakeProduction(w http.ResponseWriter, r *http.Requ
 	}
 	userID := resolveUserID(r, h.core)
 
-	prompt, err := h.promptRepo.GetByID(r.Context(), promptID)
-	if err != nil {
-		h.logger.Error("fetch prompt for promote", "promptID", promptID, "userID", userID, "error", err)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
-		return
-	}
-	if prompt == nil {
-		writeError(w, http.StatusNotFound, "prompt not found")
-		return
-	}
-
-	if code, msg := h.checkGroupPermission(r, prompt.GroupID, userID, "write"); code != 0 {
-		writeError(w, code, msg)
-		return
-	}
-
-	if err := h.groupRepo.SetProductionPrompt(r.Context(), prompt.GroupID, promptID); err != nil {
-		h.logger.Error("set production prompt error", "error", err)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
+	prompt, fail := h.makeProduction(r.Context(), promptID, userID)
+	if fail != nil {
+		fail.write(w)
 		return
 	}
 
@@ -300,60 +388,9 @@ func (h *promptHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	userID := resolveUserID(r, h.core)
 
-	prompt, err := h.promptRepo.GetByID(r.Context(), promptID)
-	if err != nil {
-		h.logger.Error("fetch prompt for delete", "promptID", promptID, "userID", userID, "error", err)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
-		return
-	}
-	if prompt == nil {
-		writeError(w, http.StatusNotFound, "prompt not found")
-		return
-	}
-
-	if code, msg := h.checkGroupPermission(r, prompt.GroupID, userID, "delete"); code != 0 {
-		writeError(w, code, msg)
-		return
-	}
-
-	count, err := h.promptRepo.CountPrompts(r.Context(), prompt.GroupID)
-	if err != nil {
-		h.logger.Error("count prompts in group", "groupID", prompt.GroupID, "error", err)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
-		return
-	}
-	if count <= 1 {
-		if !deletePromptGroupShares(w, r, h.core, h.logger, prompt.GroupID, userID) {
-			return
-		}
-		if err = h.groupRepo.Delete(r.Context(), prompt.GroupID); err != nil {
-			h.logger.Error("delete prompt group error", "groupID", prompt.GroupID, "error", err)
-			writeError(w, http.StatusInternalServerError, msgInternalErr)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-
-	group, err := h.groupRepo.GetByID(r.Context(), prompt.GroupID)
-	if err != nil {
-		h.logger.Warn("fetch group for production prompt auto-promote", "error", err, "groupID", prompt.GroupID)
-	}
-	if group != nil && group.ProductionPromptID != nil && *group.ProductionPromptID == promptID {
-		latest, latestErr := h.promptRepo.GetLatestExcluding(r.Context(), prompt.GroupID, promptID)
-		if latestErr != nil {
-			h.logger.Warn("fetch latest prompt for auto-promote", "error", latestErr, "groupID", prompt.GroupID)
-		}
-		if latest != nil {
-			if err := h.groupRepo.SetProductionPrompt(r.Context(), prompt.GroupID, latest.ID); err != nil {
-				h.logger.Warn("auto-promote production prompt", "error", err, "groupID", prompt.GroupID, "promptID", latest.ID)
-			}
-		}
-	}
-
-	if err := h.promptRepo.Delete(r.Context(), promptID); err != nil {
-		h.logger.Error("delete prompt error", "error", err)
-		writeError(w, http.StatusInternalServerError, msgInternalErr)
+	actor, actorKnown := resolveCallerEmail(r)
+	if fail := h.deleteVersion(r.Context(), promptID, userID, actor, actorKnown); fail != nil {
+		fail.write(w)
 		return
 	}
 

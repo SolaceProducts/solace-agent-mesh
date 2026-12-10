@@ -27,7 +27,16 @@ type gweOfEntrypoint struct {
 
 func newEntrypointGWEs(t *testing.T, n int, ackPolicy map[string]any) ([]gweOfEntrypoint, *store.DB, broker.Broker) {
 	t.Helper()
-	db := store.TestDB(t)
+	return newEntrypointGWEsOn(t, store.TestDB(t), n, ackPolicy)
+}
+
+func newEntrypointGWEsOn(t *testing.T, db *store.DB, n int, ackPolicy map[string]any) ([]gweOfEntrypoint, *store.DB, broker.Broker) {
+	t.Helper()
+	return newEntrypointGWEsPublishingVia(t, db, n, ackPolicy, func(b broker.Broker) broker.Broker { return b })
+}
+
+func newEntrypointGWEsPublishingVia(t *testing.T, db *store.DB, n int, ackPolicy map[string]any, wrap func(broker.Broker) broker.Broker) ([]gweOfEntrypoint, *store.DB, broker.Broker) {
+	t.Helper()
 	brk := broker.NewDevBroker()
 	if err := brk.Connect(t.Context()); err != nil {
 		t.Fatalf("broker connect: %v", err)
@@ -58,7 +67,7 @@ func newEntrypointGWEs(t *testing.T, n int, ackPolicy map[string]any) ([]gweOfEn
 		adapter := NewEventMeshAdapter()
 		adapter.SetDataBroker(brk)
 		core := entrypoint.NewGatewayCore(adapter, appConfig)
-		core.SetServices(&stubServicesAuth{brk: brk})
+		core.SetServices(&stubServicesAuth{brk: wrap(brk)})
 		core.SetScopeResolver(&fakeScopeResolver{scopes: []string{"agent:TestAgent:invoke"}})
 		if err := core.Init(t.Context(), nil); err != nil {
 			t.Fatalf("core init: %v", err)

@@ -117,7 +117,8 @@ func NewProductAnalyticsSink(logger *slog.Logger) (productanalytics.Sink, func()
 	}
 	debug, err := productanalytics.NewDebugSinkFromEnv()
 	if err != nil {
-		logger.Warn("product analytics debug sink unavailable, falling back", "error", productanalytics.SanitizedError(err))
+		logger.Warn("product analytics debug sink unavailable, events are dropped instead of sent", "error", productanalytics.SanitizedError(err))
+		return productanalytics.NewLoggingSink(logger), noRelease
 	}
 	if debug != nil {
 		logger.Info("product analytics debug sink enabled, writing scrubbed events as NDJSON")

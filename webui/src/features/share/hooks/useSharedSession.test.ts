@@ -24,6 +24,8 @@ function createWrapper() {
 
 let mockNavigate: ReturnType<typeof vi.fn>;
 let mockShareId: string;
+let mockSearch: string;
+let mockViewArgs: unknown[];
 let mockSessionQueryReturn: Record<string, unknown>;
 let mockForkMutateAsync: ReturnType<typeof vi.fn>;
 let mockForkMutationReturn: Record<string, unknown>;
@@ -33,8 +35,10 @@ function buildSessionView(overrides?: Partial<SharedSessionView>): SharedSession
     return {
         id: "share-abc",
         title: "Test Session",
+        ownerEmail: "owner@example.com",
         createdAt: new Date(1700000000000).toISOString(),
         accessType: "public",
+        generalAccess: "invited",
         tasks: [],
         artifacts: [],
         ...overrides,
@@ -64,6 +68,8 @@ describe("useSharedSession", () => {
 
         mockNavigate = vi.fn();
         mockShareId = "share-abc";
+        mockSearch = "";
+        mockViewArgs = [];
         mockForkMutateAsync = vi.fn();
         mockDownloadSharedArtifact = vi.fn().mockResolvedValue(new Blob(["content"]));
 
@@ -81,13 +87,21 @@ describe("useSharedSession", () => {
         vi.doMock("react-router-dom", () => ({
             useParams: () => ({ shareId: mockShareId }),
             useNavigate: () => mockNavigate,
+            useSearchParams: () => [new URLSearchParams(mockSearch)],
         }));
 
         vi.doMock("@/api/share", () => ({
-            useSharedSessionView: () => mockSessionQueryReturn,
+            useSharedSessionView: (...args: unknown[]) => {
+                mockViewArgs = args;
+                return mockSessionQueryReturn;
+            },
+            PREVIEW_INVITEE_PARAM: "viewer",
             useForkSharedChat: () => mockForkMutationReturn,
             downloadSharedArtifact: mockDownloadSharedArtifact,
+            shareKeys: { sharedWithMeAll: () => ["shares", "shared-with-me"] },
         }));
+
+        vi.doMock("./useShareRevokedSSE", () => ({ useShareRevokedSSE: vi.fn() }));
 
         vi.doMock("@/utils/download", () => ({
             downloadBlob: vi.fn(),
@@ -134,6 +148,36 @@ describe("useSharedSession", () => {
             const { result } = renderHook(() => useSharedSession(), { wrapper: createWrapper() });
 
             expect(result.current.error).toBe("Failed to load shared session");
+        });
+
+        test.each([
+            [403, true],
+            [404, true],
+            [500, false],
+        ])("treats a %s from the view request as unavailable: %s", (status, want) => {
+            mockSessionQueryReturn = {
+                data: undefined,
+                isLoading: false,
+                error: Object.assign(new Error("view failed"), { status }),
+            };
+
+            const { result } = renderHook(() => useSharedSession(), { wrapper: createWrapper() });
+
+            expect(result.current.isUnavailable).toBe(want);
+        });
+
+        test.each([
+            [403, true],
+            [404, true],
+            [500, false],
+        ])("a %s from the view request refreshes shared with me: %s", (status, want) => {
+            mockSessionQueryReturn = { data: buildSessionView(), isLoading: false, error: Object.assign(new Error("view failed"), { status }) };
+            const client = new QueryClient();
+            const invalidate = vi.spyOn(client, "invalidateQueries");
+
+            renderHook(() => useSharedSession(), { wrapper: ({ children }) => createElement(QueryClientProvider, { client }, children) });
+
+            expect(invalidate.mock.calls).toEqual(want ? [[{ queryKey: ["shares", "shared-with-me"] }]] : []);
         });
     });
 
@@ -409,7 +453,21 @@ describe("useSharedSession", () => {
                 });
             });
 
-            expect(mockDownloadSharedArtifact).toHaveBeenCalledWith("share-abc", "report.pdf");
+            expect(mockDownloadSharedArtifact).toHaveBeenCalledWith("share-abc", "report.pdf", null);
+        });
+
+        test("a preview of one invitee loads and downloads what that invitee sees", async () => {
+            mockSearch = "viewer=invitee-1";
+            mockSessionQueryReturn = { data: buildSessionView(), isLoading: false, error: null };
+
+            const { result } = renderHook(() => useSharedSession(), { wrapper: createWrapper() });
+            await act(async () => {
+                await result.current.handleSharedArtifactDownload({ filename: "report.pdf", mimeType: "application/pdf", size: 1024, lastModified: "2024-01-01" });
+            });
+
+            expect(mockViewArgs).toEqual(["share-abc", "invitee-1"]);
+            expect(result.current.previewInviteeId).toBe("invitee-1");
+            expect(mockDownloadSharedArtifact).toHaveBeenCalledWith("share-abc", "report.pdf", "invitee-1");
         });
     });
 

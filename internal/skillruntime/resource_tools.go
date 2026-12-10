@@ -7,6 +7,7 @@ package skillruntime
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -15,6 +16,10 @@ const (
 	ReadResourceToolName  = "read_skill_resource"
 	GrepResourcesToolName = "grep_skill_resources"
 )
+
+var ResourceToolNames = []string{ListResourcesToolName, ReadResourceToolName, GrepResourcesToolName}
+
+func IsResourceTool(name string) bool { return slices.Contains(ResourceToolNames, name) }
 
 const MaxListedResourcePaths = 50
 

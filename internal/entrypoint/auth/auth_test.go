@@ -104,7 +104,6 @@ func TestShouldSkipAuth_ExactMatchNotPrefix(t *testing.T) {
 		"/api/v1/auth/login/foo",
 		"/api/v1/auth/callback/foo",
 		"/api/v1/auth/refresh/foo",
-		"/api/v1/csrf-token/foo",
 		"/api/v1/config/foo",
 		"/api/v1/platform/health/foo",
 	}
@@ -181,94 +180,6 @@ func TestNoopProvider_ProviderType(t *testing.T) {
 	p := NewNoopProvider("user", "")
 	if got := p.ProviderType(); got != "noop" {
 		t.Errorf("ProviderType() = %q, want %q", got, "noop")
-	}
-}
-
-func TestNoopProvider_CSRFToken(t *testing.T) {
-	mux := http.NewServeMux()
-	provider := NewNoopProvider("user", "")
-	provider.RegisterRoutes(mux)
-
-	r := httptest.NewRequest("GET", "/api/v1/csrf-token", nil)
-	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, r)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d", w.Code, http.StatusOK)
-	}
-
-	var resp map[string]any
-	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
-		t.Fatal(err)
-	}
-
-	if resp["message"] != "CSRF token set" {
-		t.Errorf("message = %v, want %q", resp["message"], "CSRF token set")
-	}
-	token, ok := resp["csrfToken"].(string)
-	if !ok || token == "" {
-		t.Error("expected non-empty csrfToken in response")
-	}
-
-	cookies := w.Result().Cookies()
-	var csrfCookie *http.Cookie
-	for _, c := range cookies {
-		if c.Name == "csrf_token" {
-			csrfCookie = c
-			break
-		}
-	}
-	if csrfCookie == nil {
-		t.Fatal("expected csrf_token cookie")
-	}
-	if csrfCookie.Value != token {
-		t.Errorf("cookie value = %q, want %q", csrfCookie.Value, token)
-	}
-	if csrfCookie.HttpOnly {
-		t.Error("csrf_token cookie should not be HttpOnly")
-	}
-	if csrfCookie.MaxAge != 3600 {
-		t.Errorf("MaxAge = %d, want 3600", csrfCookie.MaxAge)
-	}
-}
-
-func TestNoopProvider_CSRFToken_SecureOnlyOverHTTPS(t *testing.T) {
-	tests := []struct {
-		name           string
-		target         string
-		forwardedProto string
-		wantSecure     bool
-	}{
-		{name: "plain HTTP", target: "http://sam.example.test/api/v1/csrf-token", wantSecure: false},
-		{name: "TLS terminated by the gateway", target: "https://sam.example.test/api/v1/csrf-token", wantSecure: true},
-		{name: "TLS terminated by a load balancer", target: "http://sam.example.test/api/v1/csrf-token", forwardedProto: "https", wantSecure: true},
-		{name: "load balancer forwarding plain HTTP", target: "http://sam.example.test/api/v1/csrf-token", forwardedProto: "http", wantSecure: false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			mux := http.NewServeMux()
-			NewNoopProvider("user", "").RegisterRoutes(mux)
-
-			r := httptest.NewRequest(http.MethodGet, tt.target, nil)
-			if tt.forwardedProto != "" {
-				r.Header.Set("X-Forwarded-Proto", tt.forwardedProto)
-			}
-			w := httptest.NewRecorder()
-			mux.ServeHTTP(w, r)
-
-			var csrfCookie *http.Cookie
-			for _, c := range w.Result().Cookies() {
-				if c.Name == "csrf_token" {
-					csrfCookie = c
-				}
-			}
-			if csrfCookie == nil {
-				t.Fatal("expected csrf_token cookie")
-			}
-			if csrfCookie.Secure != tt.wantSecure {
-				t.Errorf("Secure = %v, want %v", csrfCookie.Secure, tt.wantSecure)
-			}
-		})
 	}
 }
 
@@ -561,3 +472,32 @@ func TestDevMiddleware_ScopesOverride(t *testing.T) {
 var (
 	_ AuthProvider = (*NoopProvider)(nil)
 )
+
+func TestStateChangingAuthRoutes_RefuseFormEncodedBody(t *testing.T) {
+	mux := http.NewServeMux()
+	NewNoopProvider("user", "").RegisterRoutes(mux)
+
+	for _, contentType := range []string{"application/x-www-form-urlencoded", "multipart/form-data; boundary=x", "text/plain"} {
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", strings.NewReader("a=b"))
+		r.Header.Set("Content-Type", contentType)
+		r.Header.Set("Origin", "https://evil.example")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+
+		if w.Code != http.StatusUnsupportedMediaType {
+			t.Errorf("Content-Type %q: status = %d, want %d", contentType, w.Code, http.StatusUnsupportedMediaType)
+		}
+	}
+}
+
+func TestCSRFTokenEndpointIsGone(t *testing.T) {
+	mux := http.NewServeMux()
+	NewNoopProvider("user", "").RegisterRoutes(mux)
+
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/csrf-token", nil))
+
+	if w.Code != http.StatusNotFound {
+		t.Errorf("status = %d, want %d", w.Code, http.StatusNotFound)
+	}
+}

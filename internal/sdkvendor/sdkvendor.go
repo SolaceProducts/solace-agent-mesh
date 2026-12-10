@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -110,4 +111,10 @@ func dirHasFiles(path string) bool {
 func dirExists(path string) bool {
 	st, err := os.Stat(path)
 	return err == nil && st.IsDir()
+}
+
+var mainModuleOnlySDKFiles = []string{"trace_recorder.go"}
+
+func isMainModuleOnly(name string) bool {
+	return slices.Contains(mainModuleOnlySDKFiles, name)
 }

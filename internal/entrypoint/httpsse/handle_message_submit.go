@@ -22,6 +22,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/store"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/httputil"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/idgen"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/observability/tracing"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/taxonomy"
 )
 
@@ -44,6 +45,7 @@ func submitClientOf(r *http.Request) submitClient {
 type submitInput struct {
 	reqID   string
 	traceID string
+	inbound tracing.Inbound
 	message MessageDTO
 	userID  string
 	caller  *auth.Subject
@@ -192,6 +194,9 @@ func (h *messageHandler) submit(ctx context.Context, in submitInput) (TaskResult
 			projectID = ""
 		default:
 			projectOwnerID = ownerID
+			if agentMemoryEnabled(h.core) {
+				stampMemoryProject(&msg, projectID)
+			}
 		}
 	}
 
@@ -219,6 +224,7 @@ func (h *messageHandler) submit(ctx context.Context, in submitInput) (TaskResult
 		entrypoint.FromClientSession(in.client.session),
 		entrypoint.WithUserTimezone(in.client.timezone),
 		entrypoint.WithTraceID(traceID),
+		entrypoint.WithInboundTraceContext(in.inbound.TraceParent, in.inbound.TraceState),
 	}
 	if allowedSessionSource(msg.Metadata) == evalSessionSource {
 		submitOpts = append(submitOpts, entrypoint.WithChannel(a2a.ChannelEval))
@@ -240,6 +246,7 @@ func (h *messageHandler) submit(ctx context.Context, in submitInput) (TaskResult
 
 func stripClientOwnedMetadata(msg *a2a.Message) {
 	delete(msg.Metadata, "project_id")
+	delete(msg.Metadata, memoryProjectIDKey)
 
 	stripForgedSchedulerSource(msg.Metadata)
 
@@ -282,6 +289,9 @@ func (h *messageHandler) attachProjectIndex(ctx context.Context, msg *a2a.Messag
 func (h *messageHandler) submitFailure(err error, agentName, taskID, userID, traceID string) *submitRefusal {
 	if errors.Is(err, entrypoint.ErrAgentDelegationDenied) {
 		return refusal(rejection{status: http.StatusForbidden, code: codeForbidden, msg: err.Error(), reason: taxonomy.RejectForbidden})
+	}
+	if entrypoint.IsAccessUnconfirmed(err) {
+		return refusal(rejection{status: http.StatusServiceUnavailable, code: codeInternalError, msg: entrypoint.AccessUnconfirmedText, reason: taxonomy.RejectAccessUnconfirmed})
 	}
 	entrypoint.LogSubmitFailure(h.log(), slog.LevelError, err, "taskID", taskID, "agentName", agentName, "userID", userID, "traceID", traceID)
 	if retryAt, ok := budget.RetryAt(err); ok {

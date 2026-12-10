@@ -16,7 +16,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/auth"
 )
 
-var otherResourceReadRefusal = readRefusal{
+var otherResourceReadRefusal = gateRefusal{
 	logMessage: "other resource read refused",
 	message:    "Reading the other resource requires a super administrator",
 }
@@ -24,7 +24,7 @@ var otherResourceReadRefusal = readRefusal{
 func TestRequireSuperAdminToRead(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		refusal    readRefusal
+		refusal    gateRefusal
 		identity   *auth.Subject
 		wantStatus int
 		wantRefuse bool
@@ -52,7 +52,7 @@ func TestRequireSuperAdminToRead(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			logs := &syncedBuffer{}
-			guarded := requireSuperAdminToRead(slog.New(slog.NewJSONHandler(logs, nil)), tc.refusal,
+			guarded := requireSuperAdminGrant(slog.New(slog.NewJSONHandler(logs, nil)), tc.refusal,
 				func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 			req := httptest.NewRequest(http.MethodGet, "/api/v1/platform/resource", nil)
 			if tc.identity != nil {

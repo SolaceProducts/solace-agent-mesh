@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -34,6 +35,7 @@ const (
 	oneShotStdioServerEnv = "SAM_MCP_TEST_ONE_SHOT_STDIO_SERVER"
 	oneShotExitMarkerEnv  = "SAM_MCP_TEST_EXIT_MARKER"
 	goRaceNoAtexitSleep   = "atexit_sleep_ms=0"
+	staysDownChildEnv     = "SAM_MCP_TEST_STAYS_DOWN_CHILD"
 )
 
 func TestMain(m *testing.M) {
@@ -43,6 +45,10 @@ func TestMain(m *testing.M) {
 	}
 	if os.Getenv(echoStdioServerEnv) != "" {
 		serveEchoStdio()
+		return
+	}
+	if os.Getenv(metaEchoStdioServerEnv) != "" {
+		serveMetaEchoStdio()
 		return
 	}
 	os.Exit(m.Run())
@@ -236,6 +242,21 @@ func transportFailure(err error) error {
 }
 
 func TestBifrostStdioServerThatStaysDownFailsFast(t *testing.T) {
+	if os.Getenv(staysDownChildEnv) != "" {
+		serverThatStaysDownFailsFast(t)
+		return
+	}
+	t.Parallel()
+	cmd := exec.CommandContext(t.Context(), os.Args[0],
+		"-test.run=^TestBifrostStdioServerThatStaysDownFailsFast$", "-test.count=1", "-test.v")
+	cmd.Env = append(os.Environ(), staysDownChildEnv+"=1", "GORACE="+goRaceNoAtexitSleep)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("the test's own process failed: %v\n%s", err, out)
+	}
+}
+
+func serverThatStaysDownFailsFast(t *testing.T) {
 	saved := bifrostMCP.ConnectRetryConfig
 	bifrostMCP.ConnectRetryConfig = bifrostMCP.RetryConfig{InitialBackoff: time.Millisecond, MaxBackoff: time.Millisecond}
 	t.Cleanup(func() { bifrostMCP.ConnectRetryConfig = saved })

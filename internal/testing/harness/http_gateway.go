@@ -8,6 +8,7 @@ package harness
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -38,6 +39,7 @@ const (
 	pythonGatewayStartupTimeout  = 30 * time.Second
 	pythonStreamingMethod        = "message/stream"
 	pythonServerStartedLogMarker = "server starting in background thread on"
+	raceDetectorWithoutExitSleep = "atexit_sleep_ms=0"
 )
 
 var getGatewayDBTemplate = sync.OnceValues(func() (*dbtest.Template, error) {
@@ -77,6 +79,8 @@ type HTTPGateway struct {
 	dbDrop func()
 
 	llmEndpoint string
+
+	artifactBasePath string
 
 	dataRetentionCfg map[string]any
 
@@ -315,6 +319,7 @@ func (g *HTTPGateway) Setup(ctx context.Context) error {
 		"DEV_BROKER_HOST="+brokerHost,
 		"DEV_BROKER_PORT="+brokerPort,
 		"SOLACE_DEV_MODE=true",
+		"GORACE="+strings.TrimSpace(os.Getenv("GORACE")+" "+raceDetectorWithoutExitSleep),
 	)
 	for _, key := range g.featureFlags {
 		env = append(env, "SAM_FEATURE_"+strings.ToUpper(key)+"=true")
@@ -780,7 +785,7 @@ func (g *HTTPGateway) writeConfig() (string, error) {
 		}
 		appConfig["artifact_service"] = map[string]any{
 			"type":           "filesystem",
-			"base_path":      filepath.Join(os.TempDir(), "sam-test"),
+			"base_path":      cmp.Or(g.artifactBasePath, filepath.Join(os.TempDir(), "sam-test")),
 			"artifact_scope": "namespace",
 		}
 		appConfig["task_logging"] = map[string]any{

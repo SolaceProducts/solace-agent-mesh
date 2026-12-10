@@ -101,6 +101,7 @@ type Task struct {
 	EntrypointID                  *string `db:"entrypoint_id"`
 	EntrypointName                *string `db:"entrypoint_name"`
 	TriggerSource                 *string `db:"trigger_source"`
+	TraceID                       *string `db:"trace_id"`
 }
 
 type TaskTriggerSource struct {
@@ -269,7 +270,24 @@ type SharedLink struct {
 	CreatedTime           int64   `db:"created_time"`
 	UpdatedTime           int64   `db:"updated_time"`
 	SnapshotTime          int64   `db:"snapshot_time"`
+	GeneralAccess         string  `db:"general_access"`
 	DeletedAt             *int64  `db:"deleted_at"`
+}
+
+const (
+	GeneralAccessInvited      = "invited"
+	GeneralAccessOrganization = "organization"
+)
+
+func IsValidGeneralAccess(v string) bool {
+	return v == GeneralAccessInvited || v == GeneralAccessOrganization
+}
+
+func (s *SharedLink) GeneralAccessOrDefault() string {
+	if IsValidGeneralAccess(s.GeneralAccess) {
+		return s.GeneralAccess
+	}
+	return GeneralAccessInvited
 }
 
 func (s *SharedLink) GetAllowedDomainsList() []string {
@@ -283,8 +301,8 @@ func (s *SharedLink) GetAllowedDomainsList() []string {
 	return parts
 }
 
-func (s *SharedLink) GetAccessType(hasSharedUsers bool) string {
-	if hasSharedUsers {
+func (s *SharedLink) GetAccessType() string {
+	if s.GeneralAccessOrDefault() == GeneralAccessInvited {
 		return "user_specific"
 	}
 	if s.AllowedDomains != nil && *s.AllowedDomains != "" {

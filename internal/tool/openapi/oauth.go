@@ -65,13 +65,22 @@ type openAPIAuthHandler struct {
 var (
 	_ tool.AuthResponseHandler     = (*openAPIAuthHandler)(nil)
 	_ tool.AuthSignalBuilder       = (*openAPIAuthHandler)(nil)
+	_ tool.ConnectFlowStarter      = (*openAPIAuthHandler)(nil)
 	_ tool.CredentialClearer       = (*openAPIAuthHandler)(nil)
 	_ tool.StoredCredentialChecker = (*openAPIAuthHandler)(nil)
 	_ tool.UserAuthDescriptor      = (*openAPIAuthHandler)(nil)
+	_ tool.ScopedAuthHandler       = (*openAPIAuthHandler)(nil)
 )
 
 func (h *openAPIAuthHandler) CredentialKey() string {
 	return h.credentialKey
+}
+
+func (h *openAPIAuthHandler) ConfiguredScopes() ([]string, bool) {
+	if h.inner == nil {
+		return nil, false
+	}
+	return h.inner.ConfiguredScopes()
 }
 
 func (h *openAPIAuthHandler) HandleAuthResponse(
@@ -117,6 +126,19 @@ func (h *openAPIAuthHandler) BuildAuthSignal(
 		)
 	}
 	return h.inner.BuildAuthSignal(ctx, toolCtx)
+}
+
+func (h *openAPIAuthHandler) BeginConnectFlow(
+	ctx context.Context,
+	toolCtx *tool.Context,
+) (*a2a.AuthenticationRequiredData, error) {
+	if h.inner == nil {
+		return nil, fmt.Errorf(
+			"openapi auth handler: authentication type %q does not support user-redirect flow",
+			h.authType,
+		)
+	}
+	return h.inner.BeginConnectFlow(ctx, toolCtx)
 }
 
 func (h *openAPIAuthHandler) CheckStoredCredential(ctx context.Context, toolCtx *tool.Context) tool.StoredCredential {

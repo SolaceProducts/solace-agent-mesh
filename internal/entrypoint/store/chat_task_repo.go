@@ -93,6 +93,17 @@ func (r *ChatTaskRepo) CountBySessionForUser(ctx context.Context, sessionID, use
 		sessionID, userID)
 }
 
+func (r *ChatTaskRepo) HasTaskAfter(ctx context.Context, sessionID, userID string, after int64) (bool, error) {
+	n, err := dbutil.QueryVal[int](ctx, r.db,
+		`SELECT COUNT(*) FROM chat_tasks
+		 WHERE session_id = ? AND user_id = ? AND created_time > ?`,
+		sessionID, userID, after)
+	if err != nil {
+		return false, fmt.Errorf("ChatTaskRepo.HasTaskAfter(%s): %w", sessionID, err)
+	}
+	return n > 0, nil
+}
+
 func (r *ChatTaskRepo) ListBySessionIDs(ctx context.Context, sessionIDs []string) (map[string][]*ChatTask, error) {
 	if len(sessionIDs) == 0 {
 		return nil, nil

@@ -4,7 +4,6 @@
 // included in the LICENSE file.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Info } from "lucide-react";
 
 import { useGateways } from "@/api/gateways";
 
@@ -14,7 +13,6 @@ import { deferPanelClose } from "@/hooks/useRadixPointerEventsFix";
 
 import { PageSidePanelWrapper } from "@/common/layout";
 
-import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
 import { SearchInput } from "@/ui/search-input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/ui/table";
@@ -28,7 +26,6 @@ import { GatewaysAvailableDialog } from "./GatewaysAvailableDialog";
 import { GatewaySidePanel } from "./GatewaySidePanel";
 import { GatewayStatusIndicator } from "./GatewayStatusIndicator";
 import { GATEWAY_TYPE_INFO } from "./GatewayTypeChip";
-import { isConsumeOnlyEventMeshEntrypoint } from "./isConsumeOnlyEventMeshEntrypoint";
 
 const EMPTY_GATEWAYS: Gateway[] = [];
 
@@ -193,11 +190,6 @@ export const GatewaysView = () => {
                                                     <div className="flex items-center gap-2">
                                                         {gateway.deploymentStatus && <GatewayStatusIndicator gateway={gateway} badgeClassName="" />}
                                                         {userHasCapability(CAPABILITIES.readGateways) ? <SyncStatusTooltip gateway={gateway} /> : null}
-                                                        {isConsumeOnlyEventMeshEntrypoint(gateway) && (
-                                                            <Badge data-testid={`gatewayUiNoticeBadge-${gateway.id}`} className="gap-1" tooltip="Entrypoint managed from the command line">
-                                                                <Info size={12} />
-                                                            </Badge>
-                                                        )}
                                                     </div>
                                                 </TableCell>
                                                 <TableCell data-testid="gatewayRowArea" className="hidden sm:table-cell">

@@ -30,11 +30,22 @@ func newUserEventPublisher(brk broker.Broker, namespace, processOrigin string, s
 }
 
 func (p *userEventPublisher) SendUserNotification(userID, eventType string, data any) error {
+	keys := withoutBroadcastKeys([]string{userID})
+	if len(keys) == 0 {
+		return nil
+	}
+	return p.publish(keys, eventType, data)
+}
+
+func (p *userEventPublisher) broadcastShareRevocation(eventType string, data any) error {
+	return p.publish([]string{shareRevocationsKey}, eventType, data)
+}
+
+func (p *userEventPublisher) publish(keys []string, eventType string, data any) error {
 	serialized, err := json.Marshal(data)
 	if err != nil {
 		return err
 	}
-	keys := []string{userID}
 	p.sse.sendUserNotificationJSON(keys, eventType, string(serialized))
 	payload, err := json.Marshal(a2a.UserEvent{Origin: p.origin, Keys: keys, Event: eventType, Data: serialized})
 	if err != nil {

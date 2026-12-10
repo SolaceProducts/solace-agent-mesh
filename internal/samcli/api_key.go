@@ -170,7 +170,7 @@ func explainRefusal(status int, body platformErrorBody, enveloped bool, op apiKe
 	case status == http.StatusForbidden:
 		return fmt.Errorf("%s\n  sign in as a super administrator with `sam auth login`", refusal(body))
 	case status == http.StatusNotFound && !enveloped:
-		return errors.New("API keys are not enabled on this deployment, or --url does not point at its platform\n  an administrator who turned off the machine_tokens feature must turn it back on")
+		return errors.New("API keys are not enabled on this deployment, or --url does not point at its platform\n  point --url at the deployment's Platform service and try again")
 	case status == http.StatusNotFound:
 		return fmt.Errorf("%s\n  list the keys that exist with `sam api-key list`", body.Message)
 	case status == http.StatusConflict:

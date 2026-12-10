@@ -13,8 +13,12 @@ import (
 func (s *SkillService) GetBuiltin(ctx context.Context, id string) (*SkillDetailResponse, error) {
 	for _, b := range visibleBuiltinSkills(s.featureRegistry) {
 		if b.ID == id {
+			filter, err := s.ownAgentFilter(ctx)
+			if err != nil {
+				return nil, err
+			}
 			one := []SkillDetailResponse{b}
-			s.populateBuiltinSkillAgents(ctx, one)
+			s.populateBuiltinSkillAgents(ctx, filter, one)
 			return &one[0], nil
 		}
 	}
@@ -29,9 +33,13 @@ func (s *SkillService) ListWithBuiltins(ctx context.Context, pageNumber, pageSiz
 	windowStart := (pageNumber - 1) * pageSize
 	windowEnd := windowStart + pageSize
 
+	filter, err := s.ownAgentFilter(ctx)
+	if err != nil {
+		return nil, err
+	}
 	paged := make([]SkillDetailResponse, 0, pageSize)
 	paged = append(paged, builtins[min(windowStart, len(builtins)):min(windowEnd, len(builtins))]...)
-	s.populateBuiltinSkillAgents(ctx, paged)
+	s.populateBuiltinSkillAgents(ctx, filter, paged)
 
 	total := len(builtins)
 	if origin != "builtin" {
@@ -41,7 +49,7 @@ func (s *SkillService) ListWithBuiltins(ctx context.Context, pageNumber, pageSiz
 		if err != nil {
 			return nil, fmt.Errorf("list skills: %w", err)
 		}
-		paged = append(paged, s.buildSkillResponses(ctx, skills)...)
+		paged = append(paged, s.buildSkillResponses(ctx, filter, skills)...)
 		total += customTotal
 	}
 	return &PaginatedResponse[SkillDetailResponse]{Data: paged, Meta: NewPaginationMeta(pageNumber, pageSize, total)}, nil

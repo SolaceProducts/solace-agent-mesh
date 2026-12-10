@@ -5,20 +5,20 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ThumbsDown, ThumbsUp, X } from "lucide-react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 
-import { useAgentCards } from "@/api/agent-cards/hooks";
 import { type CrossUserFeedback, useFeedbackHistory, useFeedbackItem } from "@/api/feedback";
 
 import { useConfigContext, useUserContext } from "@/providers/contexts";
 
+import { useActivityMonitorChat } from "@/hooks/useActivityMonitorChat";
 import { useIsPeopleSearchAvailable } from "@/hooks/useIsPeopleSearchAvailable";
 
 import { PageSidePanelWrapper } from "@/common/layout";
 import { PaginationControls } from "@/common/layout/PaginationControls";
 import { TableStateBoundary } from "@/common/status";
 
-import { resolveActivityMonitor } from "@/utils/activityMonitor";
+import { ACTIVITY_MONITOR_DISPLAY_NAME } from "@/utils/activityMonitor";
 import { hasStrictScope } from "@/utils/scopeMatcher";
 import { SCOPES } from "@/utils/scopes";
 
@@ -182,7 +182,6 @@ function useSelectedFeedback({ rows, selectedId, setSelectedId, filters, page, s
 }
 
 export function FeedbackHistoryPage() {
-    const navigate = useNavigate();
     const [searchParams] = useSearchParams();
     const { dataRetention } = useConfigContext();
     const { scopes } = useUserContext();
@@ -242,12 +241,10 @@ export function FeedbackHistoryPage() {
 
     const selectedSubjectFilterKey = displayedFeedback && displayedFeedback.subjectType !== "unknown" ? `${displayedFeedback.subjectType}:${displayedFeedback.subjectId}` : null;
     const viewMoreForSelected = displayedFeedback && selectedSubjectFilterKey && selectedSubjectFilterKey !== subjectKey ? () => setSubjectKey(selectedSubjectFilterKey, displayedFeedback.subjectName || displayedFeedback.subjectId) : undefined;
-    const { data: agentCards } = useAgentCards();
-    const activityMonitor = resolveActivityMonitor(agentCards);
+    const { startChat } = useActivityMonitorChat();
     const startActivityMonitorChat = () => {
-        if (!displayedFeedback || !activityMonitor) return;
-        const prefill = buildFeedbackTracePrefill(displayedFeedback);
-        navigate("/chat", { state: { promptText: prefill, groupId: `feedback-trace-${displayedFeedback.id}`, groupName: "Activity Monitor", agentName: activityMonitor.name } });
+        if (!displayedFeedback) return;
+        startChat?.(buildFeedbackTracePrefill(displayedFeedback), { id: `feedback-trace-${displayedFeedback.id}`, name: ACTIVITY_MONITOR_DISPLAY_NAME });
     };
 
     const isAccessDenied = (error as (Error & { status?: number }) | null)?.status === 403;
@@ -345,7 +342,7 @@ export function FeedbackHistoryPage() {
                     openFeedback,
                     viewMoreForSelected,
                     startActivityMonitorChat,
-                    canStartActivityChat: Boolean(displayedFeedback) && Boolean(activityMonitor) && hasStrictScope(scopes, SCOPES.activity.readAny),
+                    canStartActivityChat: Boolean(displayedFeedback) && Boolean(startChat) && hasStrictScope(scopes, SCOPES.activity.readAny),
                     isOutsideTableFilters,
                 })}
             />

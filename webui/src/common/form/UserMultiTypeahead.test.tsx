@@ -65,6 +65,81 @@ describe("UserMultiTypeahead", () => {
         expect(onAdd).toHaveBeenCalledWith("stranger@external.com");
     });
 
+    test("Enter picks the highlighted person once the results for the typed text are showing", async () => {
+        const user = userEvent.setup();
+        const onAdd = vi.fn();
+        renderWithClient(<UserMultiTypeahead id="t1" selectedEmails={[]} onAdd={onAdd} onRemove={vi.fn()} excludeEmails={[]} />);
+        const input = screen.getByPlaceholderText(/search/i);
+        await user.type(input, "oli");
+        await screen.findByText("olive@example.org");
+        await user.keyboard("{ArrowDown}{Enter}");
+        expect(onAdd.mock.calls).toEqual([["oliver@example.org"]]);
+    });
+
+    test("Enter adds the typed email, not a suggestion left over from earlier text", async () => {
+        const user = userEvent.setup();
+        const onAdd = vi.fn();
+        renderWithClient(<UserMultiTypeahead id="t1" selectedEmails={[]} onAdd={onAdd} onRemove={vi.fn()} excludeEmails={[]} />);
+        const input = screen.getByPlaceholderText(/search/i);
+        await user.type(input, "oli");
+        await screen.findByText("olive@example.org");
+        await user.type(input, "x@external.com{Enter}");
+        expect(onAdd.mock.calls).toEqual([["olix@external.com"]]);
+    });
+
+    test("Enter adds a typed email rather than a different person the list highlights", async () => {
+        const user = userEvent.setup();
+        const onAdd = vi.fn();
+        renderWithClient(<UserMultiTypeahead id="t1" selectedEmails={[]} onAdd={onAdd} onRemove={vi.fn()} excludeEmails={[]} />);
+        await user.type(screen.getByPlaceholderText(/search/i), "olive@example.or");
+        await screen.findByText("olive@example.org");
+        await user.keyboard("{Enter}");
+        expect(onAdd.mock.calls).toEqual([["olive@example.or"]]);
+    });
+
+    test("Enter adds the person the user arrowed to, even when the typed text is an email", async () => {
+        const user = userEvent.setup();
+        const onAdd = vi.fn();
+        renderWithClient(<UserMultiTypeahead id="t1" selectedEmails={[]} onAdd={onAdd} onRemove={vi.fn()} excludeEmails={[]} />);
+        await user.type(screen.getByPlaceholderText(/search/i), "olive@example.or");
+        await screen.findByText("olive@example.org");
+        await user.keyboard("{ArrowDown}{Enter}");
+        expect(onAdd.mock.calls).toEqual([["olive@example.org"]]);
+    });
+
+    test("typing after arrowing through the list makes Enter add the typed email again", async () => {
+        const user = userEvent.setup();
+        const onAdd = vi.fn();
+        renderWithClient(<UserMultiTypeahead id="t1" selectedEmails={[]} onAdd={onAdd} onRemove={vi.fn()} excludeEmails={[]} />);
+        const input = screen.getByPlaceholderText(/search/i);
+        await user.type(input, "oli");
+        await screen.findByText("olive@example.org");
+        await user.keyboard("{ArrowDown}");
+        await user.type(input, "x@external.com{Enter}");
+        expect(onAdd.mock.calls).toEqual([["olix@external.com"]]);
+    });
+
+    test("Enter adds the listed address when the typed email matches it in another case", async () => {
+        const user = userEvent.setup();
+        const onAdd = vi.fn();
+        renderWithClient(<UserMultiTypeahead id="t1" selectedEmails={[]} onAdd={onAdd} onRemove={vi.fn()} excludeEmails={[]} />);
+        await user.type(screen.getByPlaceholderText(/search/i), "Olly@Example.org");
+        await screen.findByText("olly@example.org");
+        await user.keyboard("{Enter}");
+        expect(onAdd.mock.calls).toEqual([["olly@example.org"]]);
+    });
+
+    test("Enter does not pick a suggestion the closed list no longer shows", async () => {
+        const user = userEvent.setup();
+        const onAdd = vi.fn();
+        renderWithClient(<UserMultiTypeahead id="t1" selectedEmails={[]} onAdd={onAdd} onRemove={vi.fn()} excludeEmails={[]} />);
+        const input = screen.getByPlaceholderText(/search/i);
+        await user.type(input, "oli");
+        await screen.findByText("olive@example.org");
+        await user.keyboard("{Escape}{Enter}");
+        expect(onAdd).not.toHaveBeenCalled();
+    });
+
     test("free-entry: pressing Enter on a typed string that is NOT a valid email does nothing", async () => {
         const user = userEvent.setup();
         const onAdd = vi.fn();
@@ -126,14 +201,64 @@ describe("UserMultiTypeahead", () => {
         });
     });
 
-    test("pasting a single email without delimiters falls through to normal typing", async () => {
+    test.each([
+        ["a single email", "a@example.com", ["a@example.com"]],
+        ["space-separated emails", "a@example.com b@example.com", ["a@example.com", "b@example.com"]],
+        ["names, brackets, quotes and trailing punctuation", 'Ann <a@example.com>, "b@example.com" (c@example.com).', ["a@example.com", "b@example.com", "c@example.com"]],
+        ["a repeated email", "a@example.com a@example.com", ["a@example.com"]],
+    ])("pasting %s tags only the emails", async (_name, pasted, want) => {
         const user = userEvent.setup();
         const onAdd = vi.fn();
         renderWithClient(<UserMultiTypeahead id="t1" selectedEmails={[]} onAdd={onAdd} onRemove={vi.fn()} excludeEmails={[]} />);
         const input = screen.getByPlaceholderText(/search/i);
         input.focus();
-        await user.paste("a@example.com");
+        await user.paste(pasted);
+        expect(onAdd.mock.calls.map(call => call[0])).toEqual(want);
+        expect((input as HTMLInputElement).value).toBe("");
+    });
+
+    test("pasting text with no email falls through to normal typing", async () => {
+        const user = userEvent.setup();
+        const onAdd = vi.fn();
+        renderWithClient(<UserMultiTypeahead id="t1" selectedEmails={[]} onAdd={onAdd} onRemove={vi.fn()} excludeEmails={[]} />);
+        const input = screen.getByPlaceholderText(/search/i);
+        input.focus();
+        await user.paste("ann lee");
         expect(onAdd).not.toHaveBeenCalled();
-        expect((input as HTMLInputElement).value).toBe("a@example.com");
+        expect((input as HTMLInputElement).value).toBe("ann lee");
+    });
+
+    test.each([" ", ",", ";"])("typing %j after an email tags it", async key => {
+        const user = userEvent.setup();
+        const onAdd = vi.fn();
+        renderWithClient(<UserMultiTypeahead id="t1" selectedEmails={[]} onAdd={onAdd} onRemove={vi.fn()} excludeEmails={[]} />);
+        const input = screen.getByPlaceholderText(/search/i);
+        await user.type(input, `a@example.com${key}`);
+        expect(onAdd).toHaveBeenCalledWith("a@example.com");
+        expect((input as HTMLInputElement).value).toBe("");
+    });
+
+    test("a space inside a name search is typed, not a tag", async () => {
+        const user = userEvent.setup();
+        const onAdd = vi.fn();
+        renderWithClient(<UserMultiTypeahead id="t1" selectedEmails={[]} onAdd={onAdd} onRemove={vi.fn()} excludeEmails={[]} searchPeople={false} />);
+        const input = screen.getByPlaceholderText(/search/i);
+        await user.type(input, "ann lee");
+        expect(onAdd).not.toHaveBeenCalled();
+        expect((input as HTMLInputElement).value).toBe("ann lee");
+    });
+
+    test.each([
+        ["a typed email", "a@example.com{Enter}", ["a@example.com"]],
+        ["an empty field", "{Enter}", [undefined]],
+        ["text that is not an email", "ann{Enter}", [undefined]],
+    ])("Enter on %s submits when the field submits on Enter", async (_name, keys, want) => {
+        const user = userEvent.setup();
+        const onSubmit = vi.fn();
+        const onAdd = vi.fn();
+        renderWithClient(<UserMultiTypeahead id="t1" selectedEmails={[]} onAdd={onAdd} onRemove={vi.fn()} excludeEmails={[]} onSubmit={onSubmit} searchPeople={false} />);
+        await user.type(screen.getByPlaceholderText(/search/i), keys);
+        expect(onSubmit.mock.calls.map(call => call[0])).toEqual(want);
+        expect(onAdd).not.toHaveBeenCalled();
     });
 });

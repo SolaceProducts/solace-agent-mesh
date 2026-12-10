@@ -19,6 +19,11 @@ vi.mock("@/features/agents/AgentView", () => ({
     AgentView: ({ agent }: { agent: Agent }) => <div data-testid="agent-view">AgentView: {agent.name}</div>,
 }));
 
+let mockVolumesEnabled = false;
+vi.mock("@/hooks/useIsVolumesEnabled", () => ({
+    useIsVolumesEnabled: () => mockVolumesEnabled,
+}));
+
 let mockAgents: Agent[] = [];
 let mockAgentsLoading = false;
 vi.mock("@/api/agents", () => ({
@@ -162,6 +167,28 @@ describe("ComponentDetailDialog", () => {
             render(<ComponentDetailDialog data={agentData("ticket_classifier")} isOpen onClose={vi.fn()} />);
 
             expect(diagnostics.messages()).toEqual([]);
+        });
+    });
+
+    describe("volumes section", () => {
+        const volumesYaml = "apps:\n  - app_config:\n      instruction: hi\n      volumes:\n        - name: notes\n";
+
+        test("notes that volumes are off when the volumes flag is off", () => {
+            mockVolumesEnabled = false;
+
+            render(<ComponentDetailDialog data={agentData("Archivist", { yamlText: volumesYaml })} isOpen onClose={vi.fn()} />);
+
+            expect(screen.getByRole("heading", { name: "Volumes" })).toBeInTheDocument();
+            expect(screen.getByTestId("volumesOffNote")).toHaveTextContent("Volumes are turned off on this deployment.");
+        });
+
+        test("shows the volumes section without the note when the volumes flag is on", () => {
+            mockVolumesEnabled = true;
+
+            render(<ComponentDetailDialog data={agentData("Archivist", { yamlText: volumesYaml })} isOpen onClose={vi.fn()} />);
+
+            expect(screen.getByRole("heading", { name: "Volumes" })).toBeInTheDocument();
+            expect(screen.queryByTestId("volumesOffNote")).not.toBeInTheDocument();
         });
     });
 });

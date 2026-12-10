@@ -13,6 +13,7 @@ import (
 )
 
 func TestAConfiguredDisplayNameReplacesTheOneTheAgentDescribes(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, map[string]any{"display_name": "Claims Desk"}, nil)
 	cards := r.listen(a2a.DiscoveryAgentCardsTopic(testNS))
 	c := r.connect()
@@ -32,6 +33,7 @@ func TestAConfiguredDisplayNameReplacesTheOneTheAgentDescribes(t *testing.T) {
 }
 
 func TestWithoutAConfiguredDisplayNameTheCardShowsTheAgentsNameNotTheOneItDescribes(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	cards := r.listen(a2a.DiscoveryAgentCardsTopic(testNS))
 	c := r.connect()

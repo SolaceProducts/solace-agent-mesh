@@ -38,6 +38,11 @@ func pullAgents(ctx context.Context, c *reconcile.Client, opts Options, res *Res
 		return nil, nil, err
 	}
 
+	modelRefs, err := modelRefNamer(ctx, c, "agents", res)
+	if err != nil {
+		return nil, nil, err
+	}
+
 	var entries []fileEntry
 	var names []string
 	for _, a := range agents {
@@ -49,6 +54,7 @@ func pullAgents(ctx context.Context, c *reconcile.Client, opts Options, res *Res
 		if xrefErr := reverseAgentXRefs(spec, reg); xrefErr != nil {
 			return nil, nil, xrefErr
 		}
+		namedModels := nameModelProviders(spec, modelRefs)
 		delete(spec, "deploy")
 
 		name, _ := takeString(spec, "name")
@@ -59,6 +65,9 @@ func pullAgents(ctx context.Context, c *reconcile.Client, opts Options, res *Res
 		if safe == "" {
 			res.drop("agent %q: name is not a safe file name", name)
 			continue
+		}
+		for _, ref := range namedModels {
+			modelRefs.noteUse("agent", a.Name, ref, res)
 		}
 		description, _ := takeString(spec, "description")
 		spec, warnings := substituteSecrets("agent", name, spec)
@@ -79,6 +88,7 @@ func pullAgents(ctx context.Context, c *reconcile.Client, opts Options, res *Res
 		})
 		names = append(names, name)
 	}
+	modelRefs.warnOfModelsLeftOut(res)
 	return entries, names, nil
 }
 
@@ -125,6 +135,16 @@ func reverseAgentXRefs(spec map[string]any, reg *registry.Registry) error {
 		}
 	}
 	return nil
+}
+
+func nameModelProviders(spec map[string]any, modelRefs *pulledModelRefs) []string {
+	refs, ok := asStringSlice(spec["modelProvider"])
+	if !ok {
+		return nil
+	}
+	named := modelRefs.NameAll(refs)
+	spec["modelProvider"] = named
+	return named
 }
 
 func mergeBuiltinSkillRefs(existingRefs any, recovered []string) []string {

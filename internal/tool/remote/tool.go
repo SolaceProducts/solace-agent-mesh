@@ -31,7 +31,7 @@ import (
 
 const retryDelay = 1 * time.Second
 
-type AuthHandlerChangeFunc func(oldCredentialKey string, newHandler tool.AuthResponseHandler)
+type AuthHandlerChangeFunc func(previous, next tool.AuthResponseHandler)
 
 type Tool struct {
 	cfg           *ToolConfig
@@ -61,6 +61,7 @@ type Tool struct {
 	lastBroadcastEffect      string
 	appliedRequestGen        uint64
 	pods                     podEffects
+	volumeSyncPods           podVolumeSyncs
 	clock                    func() time.Time
 }
 
@@ -97,6 +98,8 @@ var _ tool.BuiltinTool = (*Tool)(nil)
 
 var _ tool.EffectClassifier = (*Tool)(nil)
 
+var _ tool.VolumeSyncReporter = (*Tool)(nil)
+
 func (t *Tool) EffectClass() tool.EffectClass {
 	t.initMu.RLock()
 	effect := t.initEffect
@@ -120,7 +123,11 @@ func (t *Tool) unavailableMessage() string {
 }
 
 func (t *Tool) failureText(err error) string {
-	return fmt.Sprintf("remote tool %q: %v", t.cfg.ToolName, err)
+	return failureTextOf(t.cfg.ToolName, err)
+}
+
+func failureTextOf(toolName string, err error) string {
+	return fmt.Sprintf("remote tool %q: %v", toolName, err)
 }
 
 func (t *Tool) staleConnectorRegistration(err *InvokeError) bool {
@@ -176,6 +183,8 @@ func (t *Tool) SetAuthHandlerNotifier(fn AuthHandlerChangeFunc) {
 }
 
 func (t *Tool) Name() string { return t.cfg.ToolName }
+
+func (t *Tool) ToolKind() tool.Kind { return tool.KindFunction }
 
 func (t *Tool) Description() string {
 	if t.cfg.Description != "" {
@@ -270,13 +279,17 @@ func (t *Tool) applyInitWith(params *remotetool.InitParams, how initApplication)
 	t.initMu.Lock()
 	defer t.initMu.Unlock()
 
+	if how.fromRequest && !t.claimRequestGenLocked(how.requestedAt) {
+		return false
+	}
+	if !how.keepEffect {
+		t.recordVolumeSyncLocked(params, !how.fromRequest)
+	}
+
 	staleReply := false
 	defer func() {
 		refreshNeeded = refreshNeeded || staleReply
 	}()
-	if how.fromRequest && !t.claimRequestGenLocked(how.requestedAt) {
-		return false
-	}
 	params, staleReply = t.effectiveInitLocked(params, how)
 	newFingerprint := computeInitFingerprint(params)
 
@@ -484,15 +497,16 @@ func (t *Tool) applyInitAuthLocked(wireAuth *remotetool.AuthDeclaration) {
 		newHandler = toolauth.NewAuthHandler(merged, t.logger)
 	}
 
+	oldHandler := t.authHandler.Load()
 	var oldKey string
-	if oldHandler := t.authHandler.Load(); oldHandler != nil {
+	if oldHandler != nil {
 		oldKey = oldHandler.CredentialKey()
 	}
 	t.authHandler.Store(newHandler)
 	t.initAuthFingerprint = newAuthFP
 
 	if t.authNotify != nil {
-		t.authNotify(oldKey, authHandlerAsResponseHandler(newHandler))
+		t.authNotify(authHandlerAsResponseHandler(oldHandler), authHandlerAsResponseHandler(newHandler))
 	}
 
 	newKey := ""
@@ -770,16 +784,7 @@ func (t *Tool) ReplyIsRetryable(payload []byte) bool {
 }
 
 func (t *Tool) ResultFromReply(payload []byte) *tool.Result {
-	roe := parseResponse(payload)
-	if roe.err != nil {
-		return t.invokeFailure(&InvokeError{
-			Code:       roe.err.Code,
-			Message:    roe.err.Message,
-			StderrTail: roe.err.StderrTail,
-			StackTrace: roe.err.StackTrace,
-		})
-	}
-	return t.buildResult(&InvokeResponse{Result: *roe.result})
+	return ResultFromReplyOfTool(t.cfg.ToolName, payload)
 }
 
 type invocation struct {
@@ -876,9 +881,13 @@ func (t *Tool) invokeRequest(args map[string]any, toolCtx *tool.Context, oauthTo
 		TraceID:            toolCtx.TraceID,
 		Spend:              toolCtx.RemoteSpend,
 		SearchTurn:         searchTurn,
+		ToolCallID:         toolCtx.ToolCallID,
 		VolumeBindings:     wireVolumeBindings(toolCtx.VolumeBindings),
 		NetworkBindings:    wireNetworkBindings(toolCtx.NetworkBindings),
 		A2AUserConfig:      toolCtx.A2AUserConfig,
+	}
+	if len(req.VolumeBindings) > 0 {
+		req.UserID = toolCtx.Caller().Sub
 	}
 	if toolCtx.Identity != nil {
 		req.AuthToken = toolCtx.Identity.AuthToken
@@ -893,10 +902,13 @@ func wireVolumeBindings(bindings []tool.VolumeBinding) []remotetool.VolumeBindin
 	wire := make([]remotetool.VolumeBinding, len(bindings))
 	for i, b := range bindings {
 		wire[i] = remotetool.VolumeBinding{
-			VolumeID:  b.VolumeID,
-			MountPath: b.MountPath,
-			ReadOnly:  b.ReadOnly,
-			AllowExec: b.AllowExec,
+			VolumeID:       b.VolumeID,
+			MountPath:      b.MountPath,
+			ReadOnly:       b.ReadOnly,
+			AllowExec:      b.AllowExec,
+			QuotaBytesLeft: b.QuotaBytesLeft,
+			Generation:     b.Generation,
+			OwnerUserID:    b.OwnerUserID,
 		}
 	}
 	return wire
@@ -972,9 +984,13 @@ func (t *Tool) shouldRetry(ctx context.Context, invokeErr *InvokeError, toolCtx 
 }
 
 func (t *Tool) invokeFailure(err error) *tool.Result {
+	return invokeFailureOf(t.cfg.ToolName, err)
+}
+
+func invokeFailureOf(toolName string, err error) *tool.Result {
 	invokeErr, ok := errors.AsType[*InvokeError](err)
 	if !ok {
-		return tool.Error(t.failureText(err))
+		return tool.Error(failureTextOf(toolName, err))
 	}
 	detail := &tool.ToolFailedDetail{
 		Code:       string(invokeErr.Code),
@@ -984,9 +1000,9 @@ func (t *Tool) invokeFailure(err error) *tool.Result {
 		Guidance:   guidanceForCode(invokeErr.Code),
 	}
 	if isToolProcessFailure(invokeErr.Code) {
-		return tool.Failed(t.failureText(err), detail)
+		return tool.Failed(failureTextOf(toolName, err), detail)
 	}
-	r := tool.Error(t.failureText(err))
+	r := tool.Error(failureTextOf(toolName, err))
 	r.FailedDetail = detail
 	return r
 }
@@ -995,6 +1011,7 @@ func (t *Tool) finishResult(ctx context.Context, toolCtx *tool.Context, resp *In
 	signals := takeResultSignals(resp.Result.ToolResult)
 	result := t.buildResult(resp)
 	t.notifyCreatedArtifacts(ctx, toolCtx, result)
+	recordSavedVolumes(ctx, toolCtx, resp.Result.Volumes, result)
 
 	if t.authHandler.Load() != nil && result.ErrorCode == tool.ErrorCodeAuthRequired {
 		pending, err := t.startAuthFlow(ctx, toolCtx, originalArgs, result.Message, sentAccessToken)
@@ -1009,6 +1026,51 @@ func (t *Tool) finishResult(ctx context.Context, toolCtx *tool.Context, resp *In
 			"resultStatus", result.Status, "traceID", toolCtx.TraceID, "taskID", toolCtx.ParentTaskID)
 	}
 	return result, nil
+}
+
+const volumesNotSyncedReason = "the tool runtime that ran this call cannot save volumes"
+
+func recordSavedVolumes(ctx context.Context, toolCtx *tool.Context, outcomes []remotetool.VolumeOutcome, result *tool.Result) {
+	if toolCtx == nil || toolCtx.RecordVolumeSaved == nil {
+		return
+	}
+	for _, o := range outcomes {
+		if o.Manifest <= 0 || o.Status != remotetool.VolumeSaved && o.Status != remotetool.VolumeUnchanged {
+			continue
+		}
+		i := slices.IndexFunc(toolCtx.VolumeBindings, func(b tool.VolumeBinding) bool { return b.VolumeID == o.VolumeID })
+		if i < 0 {
+			continue
+		}
+		toolCtx.RecordVolumeSaved(ctx, tool.VolumeSaved{
+			VolumeID: o.VolumeID, Generation: toolCtx.VolumeBindings[i].Generation, Manifest: o.Manifest, TotalBytes: o.TotalBytes,
+		})
+	}
+	markUnreportedVolumesNotSaved(toolCtx.VolumeBindings, outcomes, result)
+}
+
+func markUnreportedVolumesNotSaved(bindings []tool.VolumeBinding, outcomes []remotetool.VolumeOutcome, result *tool.Result) {
+	if result == nil || result.Status != tool.StatusSuccess && result.Status != tool.StatusPartial {
+		return
+	}
+	var reasons []string
+	for _, b := range bindings {
+		if b.ReadOnly || slices.ContainsFunc(outcomes, func(o remotetool.VolumeOutcome) bool { return o.VolumeID == b.VolumeID }) {
+			continue
+		}
+		reasons = append(reasons, b.MountPath+": "+volumesNotSyncedReason)
+	}
+	if len(reasons) == 0 {
+		return
+	}
+	result.Status = tool.StatusPartial
+	note := "The tool ran, but the files it changed in its volume were not saved (" +
+		strings.Join(reasons, "; ") + "). Its other effects already happened; do not run it again only to save the files."
+	if result.Message != "" {
+		result.Message += " " + note
+	} else {
+		result.Message = note
+	}
 }
 
 func (t *Tool) notifyCreatedArtifacts(ctx context.Context, toolCtx *tool.Context, result *tool.Result) {
@@ -1218,6 +1280,10 @@ func listItemFilename(item any, filenameKey string) string {
 }
 
 func (t *Tool) buildResult(resp *InvokeResponse) *tool.Result {
+	return resultOfResponse(resp)
+}
+
+func resultOfResponse(resp *InvokeResponse) *tool.Result {
 	result := resp.Result
 
 	var r *tool.Result
@@ -1409,7 +1475,8 @@ func isToolProcessFailure(code remotetool.ErrorCode) bool {
 		remotetool.ErrToolTimeout,
 		remotetool.ErrToolSignaled,
 		remotetool.ErrToolExecFailed,
-		remotetool.ErrToolMemoryExceeded:
+		remotetool.ErrToolMemoryExceeded,
+		remotetool.ErrToolDiskExceeded:
 		return true
 	default:
 		return false
@@ -1433,9 +1500,19 @@ func guidanceForCode(code remotetool.ErrorCode) string {
 			"Report the failure to the user: if other calls ran at the same time, suggest " +
 			"fewer calls at once; if this call ran alone, it needs more memory than the tool " +
 			"runtime has, and a retry will fail the same way."
+	case remotetool.ErrToolDiskExceeded:
+		return "The tool runtime ran short of disk for this call: either the call wrote more than " +
+			"its per-call disk limit and was stopped, or the runtime did not have enough free disk to " +
+			"start it. Do NOT retry the same calls in parallel. Report the failure to the user: if the " +
+			"call was stopped for writing too much, a retry fails the same way; if it did not start, " +
+			"suggest fewer calls at once."
 	case remotetool.ErrToolExecFailed:
 		return "The tool could not be launched (missing or non-executable binary). This is " +
 			"a deployment problem, not a transient error. Do NOT retry."
+	case remotetool.ErrArtifactNotFound:
+		return "The tool was given a file that is not saved in this session, or a version of it that " +
+			"does not exist (version -1 means the latest). An identical retry fails the same way. " +
+			"If you have not saved the file yet, save it in this reply, then call the tool again."
 	case remotetool.ErrSandboxTimeout:
 		return "The agent stopped waiting for this tool before it answered; the tool may " +
 			"still be running and its result has been discarded. This is a fixed timeout " +

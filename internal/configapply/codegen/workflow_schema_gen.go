@@ -85,6 +85,13 @@ var WorkflowSchema = WorkflowDefinitionSchema{
 			Description: "Toolsets is the symbolic `toolsets:` list (toolset or built-in-group names, the same names agents accept in spec.toolsets), declared at the app_config level alongside `tools:`. It is a platform authoring surface: the platform expands each name into concrete `tools:` entries at deploy time and strips the key. The engine never resolves it — a statically-loaded config that still carries it gets a warning and the list is otherwise ignored (declare `tools:` directly instead).",
 		},
 		{
+			JSONName:    "volumes",
+			GoType:      "[]volumeslot.Slot",
+			MinLen:      -1,
+			MaxLen:      -1,
+			Description: "Volumes declares the volume slots the workflow's tool nodes can bind, in the shape an agent's volumes list takes (name, provision, volume_id, description, allow_exec). A workflow takes only provision: static. A tool node binds a slot with volume_bindings. Each call checks that the volume exists, has not expired and belongs to the verified user the run acts for. It belongs in the workflow definition, next to nodes; a loader refuses a volumes key at the app_config level.",
+		},
+		{
 			JSONName:    "workflow_timeout",
 			GoType:      "time.Duration",
 			MinLen:      -1,
@@ -695,6 +702,13 @@ var WorkflowSchema = WorkflowDefinitionSchema{
 					MinLen:      -1,
 					MaxLen:      -1,
 					Description: "selects one of a multi-tool connector's tools by un-suffixed base name (e.g. slack_send_message); optional when the connector produces exactly one",
+				},
+				{
+					JSONName:    "volume_bindings",
+					GoType:      "map[string]string",
+					MinLen:      -1,
+					MaxLen:      -1,
+					Description: "maps a volume param the tool declares (its volume_params name) to a slot in the workflow's volumes list; the slot must exist. The tool's declared mode applies: readonly mounts read-only and readwrite lets the call write. On the directory store a readwrite call holds the volume's write lock and a concurrent one fails with VOLUME_LOCKED; on the object store concurrent calls are not locked, their saves merge and a save that changes files another call changed since it started fails with a conflict",
 				},
 			},
 		},

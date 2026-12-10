@@ -4,3 +4,4 @@
 // included in the LICENSE file.
 
 export const MAX_RECENT_CHATS = 16;
+export const BUILDER_NAV_ITEM_ID = "build";

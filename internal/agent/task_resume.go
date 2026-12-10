@@ -65,7 +65,7 @@ func (a *Agent) noteOrphanAdoptionRefused(work orphanAdoption) {
 	queue := a.orphanQueueFor(work)
 	a.logger.Debug("the orphan-adoption queue is full; this message was not queued",
 		"corrID", work.corrID, "source", work.source, "queueDepth", len(queue), "queueCapacity", cap(queue))
-	if work.userAnswer {
+	if work.userAnswer || work.returnsToBroker {
 		return
 	}
 	if warn, refused := a.orphanRefusals.note(time.Now()); warn {
@@ -102,9 +102,20 @@ type orphanAdoption struct {
 	kinds      []string
 	result     func(pending *session.PendingCall) (*tool.Result, error)
 	statusOnly bool
+	waitUntil  time.Time
 	userAnswer bool
 	attempts   int
 	onSettled  func(recorded bool)
+	onRecorded func()
+
+	returnsToBroker bool
+}
+
+func (w orphanAdoption) failedAttemptLevel() slog.Level {
+	if w.returnsToBroker {
+		return slog.LevelDebug
+	}
+	return slog.LevelWarn
 }
 
 func (w orphanAdoption) settle(recorded bool) {
@@ -137,7 +148,11 @@ func (a *Agent) noteOrphanPeerStatus(subTaskID string) {
 	}
 }
 
-func (a *Agent) extendOrphanPeerCall(subTaskID string) {
+func (a *Agent) notePeerQuestionWait(subTaskID string, until time.Time) {
+	a.queueOrphanAdoption(orphanAdoption{corrID: subTaskID, source: "peer question", statusOnly: true, waitUntil: until})
+}
+
+func (a *Agent) extendOrphanPeerCall(subTaskID string, waitUntil time.Time) {
 	ctx, cancel := detach(context.Background())
 	defer cancel()
 
@@ -157,7 +172,11 @@ func (a *Agent) extendOrphanPeerCall(subTaskID string) {
 	if !ok {
 		return
 	}
-	if err := extender.ExtendPendingCall(ctx, a.cfg.Name, subTaskID, time.Now().Add(extension)); err != nil {
+	until := time.Now()
+	if waitUntil.After(until) {
+		until = waitUntil
+	}
+	if err := extender.ExtendPendingCall(ctx, a.cfg.Name, subTaskID, until.Add(extension)); err != nil {
 		a.logger.Warn("failed to extend the expiry of a pending call whose peer is still reporting status",
 			"traceID", pending.TraceID, "taskID", pending.TaskID, "subTaskID", subTaskID, "error", err)
 	}
@@ -174,13 +193,13 @@ func (a *Agent) runOrphanAdoptions(ctx context.Context) {
 		work, ok := a.nextOrphanWork(ctx)
 		if !ok {
 			if queued := len(a.orphanAnswers) + len(a.orphanAdoptions); queued > 0 {
-				a.logger.Warn("shutting down with replies still queued for adoption; they will be resolved by the expiry reaper instead of resuming their tasks",
+				a.logger.Warn("shutting down with replies still queued for adoption; the event broker delivers again those taken from the request queue, and the expiry reaper resolves the calls of the others",
 					"queued", queued)
 			}
 			return
 		}
 		if work.statusOnly {
-			a.extendOrphanPeerCall(work.corrID)
+			a.extendOrphanPeerCall(work.corrID, work.waitUntil)
 			continue
 		}
 		a.adoptOrphanReply(work)
@@ -229,7 +248,7 @@ func (a *Agent) tryAdoptOrphanReply(work orphanAdoption) orphanOutcome {
 
 	pending, err := a.checkpoints.lookup(ctx, subTaskID)
 	if err != nil {
-		a.logger.Warn("failed to look up pending call for an orphaned reply",
+		a.logger.Log(ctx, work.failedAttemptLevel(), "failed to look up pending call for an orphaned reply",
 			"subTaskID", subTaskID, "source", work.source, "error", err)
 		return orphanRetry
 	}
@@ -273,10 +292,15 @@ func (a *Agent) tryAdoptOrphanReply(work orphanAdoption) orphanOutcome {
 	logger := a.logger.With("traceID", pending.TraceID, "taskID", pending.TaskID, "subTaskID", subTaskID)
 	logger.Debug("adopting a reply for a task paused on another replica", "source", work.source)
 
-	if a.adoptCheckpointedTask(ctx, pending, subTaskID, result, logger) {
-		return orphanHandled
+	switch a.adoptCheckpointedTask(ctx, pending, subTaskID, result, logger, work.failedAttemptLevel()) {
+	case adoptFailed:
+		return orphanRetry
+	case adoptRecorded:
+		if work.onRecorded != nil {
+			work.onRecorded()
+		}
 	}
-	return orphanRetry
+	return orphanHandled
 }
 
 func (a *Agent) retryOrphanAdoption(work orphanAdoption) {
@@ -306,9 +330,22 @@ func (a *Agent) requeueOrphanAdoption(work orphanAdoption) {
 }
 
 func (a *Agent) logGaveUpOnOrphanReply(work orphanAdoption) {
+	if work.returnsToBroker {
+		a.logger.Debug("stopped trying to record a reply taken from the request queue; returning it to the event broker",
+			"corrID", work.corrID, "source", work.source, "attempts", work.attempts)
+		return
+	}
 	a.logger.Error("giving up on recording an orphaned reply; the expiry reaper will resolve the call",
 		"corrID", work.corrID, "source", work.source, "attempts", work.attempts)
 }
+
+type adoptOutcome int
+
+const (
+	adoptFailed adoptOutcome = iota
+	adoptRecorded
+	adoptAlreadyResolved
+)
 
 func (a *Agent) adoptCheckpointedTask(
 	ctx context.Context,
@@ -316,21 +353,22 @@ func (a *Agent) adoptCheckpointedTask(
 	corrID string,
 	result *tool.Result,
 	logger *slog.Logger,
-) bool {
+	recordFailureLevel slog.Level,
+) adoptOutcome {
 	remaining, err := a.checkpoints.store.RecordToolResult(ctx, pending.TaskID, corrID, a.checkpoints.toolCallResult(pending.TaskID, pending.ToolCallID, pending.ToolName, result))
 	if errors.Is(err, session.ErrCallNotOutstanding) {
 		if banked, readErr := a.checkpoints.store.GetCheckpoint(ctx, pending.TaskID); readErr == nil && banked != nil &&
 			resultSupersedesBanked(banked.ToolResults, pending.ToolCallID, result) {
 			logger.Warn("a reply arrived after this call had already been resolved as timed out; the turn will report the timeout instead",
 				"toolCallID", pending.ToolCallID)
-			return true
+			return adoptAlreadyResolved
 		}
 		logger.Debug("orphaned result arrived for a call already resolved elsewhere; ignoring it")
-		return true
+		return adoptAlreadyResolved
 	}
 	if err != nil {
-		logger.Warn("failed to record an orphaned result against its checkpoint", "error", err)
-		return false
+		logger.Log(ctx, recordFailureLevel, "failed to record an orphaned result against its checkpoint", "error", err)
+		return adoptFailed
 	}
 	if pending.Kind == session.PendingKindRemoteTool {
 		a.reportAdoptedRemoteToolCall(ctx, pending, result)
@@ -338,10 +376,10 @@ func (a *Agent) adoptCheckpointedTask(
 
 	if remaining > 0 {
 		logger.Info("recorded orphaned result; task still waiting", "remainingCalls", remaining)
-		return true
+		return adoptRecorded
 	}
 	a.adoptIfResolved(ctx, pending.TaskID, logger)
-	return true
+	return adoptRecorded
 }
 
 func (c *taskCheckpointer) toolCallResult(taskID, toolCallID, toolName string, result *tool.Result) *session.ToolCallResult {
@@ -426,9 +464,14 @@ func (a *Agent) startAdoptedTask(
 		state.restoreAdoptedRunCounters(own)
 		stored = storedToolCallIDs(own)
 	}
+	if a.restarts.exhausted(ctx, state.TaskID, logger) {
+		a.failRestartLoopingAdoption(ctx, state, logger)
+		return
+	}
 
 	release, claimed := markResuming(state)
 	if !claimed {
+		a.restarts.forget(state.TaskID)
 		logger.Warn("not starting an adopted task that is already claimed", "taskID", state.TaskID)
 		return
 	}
@@ -440,6 +483,7 @@ func (a *Agent) startAdoptedTask(
 	a.pausedTasks.Store(state)
 	go func() {
 		defer a.endResumeClaim(state, release)
+		defer a.restarts.forget(state.TaskID)
 		if hasLoginToRetry(state) && a.retryLoginsOnAdoption(a.runCtx, state, stored, logger) {
 			return
 		}
@@ -739,7 +783,10 @@ func (a *Agent) reapExpiredPendingCalls(ctx context.Context, now time.Time) {
 		}
 
 		logger.Warn("pending call expired with no response and its owner has stopped renewing; resolving as timed out")
-		a.adoptCheckpointedTask(ctx, &pending, pending.CorrID, expiredCallResult(&pending, cp, logger), logger)
+		if a.adoptCheckpointedTask(ctx, &pending, pending.CorrID, expiredCallResult(&pending, cp, logger), logger, slog.LevelWarn) == adoptRecorded {
+			a.announceExpiredQuestion(&pending, cp)
+			a.cancelExpiredPeerCall(ctx, &pending, cp)
+		}
 	}
 }
 
@@ -795,9 +842,9 @@ func (a *Agent) resumeAbandonedCheckpoints(ctx context.Context, now time.Time) {
 
 func (a *Agent) publishAdoptedFinal(ctx context.Context, cp *session.TaskCheckpoint, logger *slog.Logger) {
 	logger.Info("publishing the final answer of a task whose owner stopped while answering it")
-	if state, err := unmarshalTaskState(cp.State); err == nil && state.IsRunBased {
+	if state, err := unmarshalTaskState(cp.State); err == nil && state.sessionEndsWithTask() {
 		if delErr := a.svc.Sessions().Delete(ctx, a.cfg.Name, state.UserProps.UserID, state.EffectiveSessionID); delErr != nil {
-			logger.Warn("failed to delete run-based session of an adopted answer", "sessionID", state.EffectiveSessionID, "error", delErr)
+			logger.Warn("failed to delete the per-task session of an adopted answer", "sessionID", state.EffectiveSessionID, "error", delErr)
 		}
 	}
 	msg := &broker.Message{Payload: cp.Final.Payload, UserProperties: cp.Final.UserProperties}

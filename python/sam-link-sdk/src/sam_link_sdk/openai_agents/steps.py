@@ -39,6 +39,7 @@ from agents import Agent, FunctionTool, Handoff, ModelSettings, RunConfig, RunHo
 from agents.lifecycle import RunHooksBase
 from agents.tool import (
     _FailureHandlingFunctionToolInvoker,
+    default_tool_error_function,
     default_tool_timeout_error_message,
     resolve_function_tool_failure_error_function,
     set_function_tool_failure_error_function,
@@ -128,15 +129,26 @@ def _tool_result_data(result: Any, failed: bool) -> Any:
     return reported_result(result if failed and isinstance(result, str) else _result_data(result), failed)
 
 
+_REDACTED_FAILURE = "An error occurred while running the tool."
+
+
+def _detailed_failure(context: Any, error: Exception) -> str:
+    """The SDK's default failure text, kept as the release words it while it carries the tool's own error (every
+    0.20 text, the invalid-JSON one too). Where the release gives only the bare redacted text (0.26), it is worded as
+    0.20 words it, with the error, so the model and Agent Mesh still see why the tool failed."""
+    text = default_tool_error_function(context, error)
+    if text != _REDACTED_FAILURE:
+        return text
+    return f"An error occurred while running the tool. Please try again. Error: {error}"
+
+
 def _is_agent_tool(tool: Any) -> bool:
     """Whether `tool` was made with ``Agent.as_tool`` (the SDK marks it so, privately)."""
     return isinstance(getattr(tool, "_agent_instance", None), Agent) or bool(getattr(tool, "_is_agent_tool", False))
 
 
-AGENT_TOOL_CLOSURE = ("self", "hooks", "run_config")
-"""What the function an ``Agent.as_tool`` tool runs holds in its closure: the agent, the hooks and the run config the
-nested Runner is given.
-"""
+AGENT_TOOL_CLOSURE = ("self", "hooks")
+"""What both Agent.as_tool invocation layouts hold directly in the closure."""
 _AS_TOOL_CHECKED = False
 
 
@@ -146,18 +158,29 @@ def _closure(function: Any) -> dict[str, Any]:
     return dict(zip(code.co_freevars, cells, strict=False)) if code is not None else {}
 
 
+def _agent_tool_config_cell(tool: FunctionTool, cells: dict[str, Any]) -> str | None:
+    """Identify the config input of the invocation, including the layout that exposes a resolver on the tool."""
+    resolver = getattr(tool, "_resolve_agent_tool_run_config", None)
+    if resolver is not None:
+        cell = cells.get("resolve_run_config")
+        if callable(resolver) and cell is not None and cell.cell_contents is resolver:
+            return "resolve_run_config"
+        return None
+    return "run_config" if "run_config" in cells else None
+
+
 def _check_as_tool() -> None:
-    """``Agent.as_tool`` keeps what it was given only in the closure of the function its tool runs, which the SDK does
-    not promise, so the first lookup builds a throwaway agent tool and checks it still holds them that way."""
+    """Probe the closure and verify that the tool's explicit config can be read before replacing it."""
     global _AS_TOOL_CHECKED
     if _AS_TOOL_CHECKED:
         return
     from . import TESTED_VERSION
 
     probe, hooks, run_config = Agent(name="probe"), RunHooks(), RunConfig()
-    invoker = probe.as_tool("probe", "probe", hooks=hooks, run_config=run_config).on_invoke_tool
+    tool = probe.as_tool("probe", "probe", hooks=hooks, run_config=run_config)
+    invoker = tool.on_invoke_tool
     cells = _closure(getattr(invoker, "_invoke_tool_impl", None))
-    held = {"self": probe, "hooks": hooks, "run_config": run_config}
+    held = {"self": probe, "hooks": hooks}
     missing = []
     if not isinstance(invoker, _FailureHandlingFunctionToolInvoker):
         missing.append("Agent.as_tool()'s tool invoker _FailureHandlingFunctionToolInvoker")
@@ -166,6 +189,12 @@ def _check_as_tool() -> None:
         for name in AGENT_TOOL_CLOSURE
         if name not in cells or cells[name].cell_contents is not held[name]
     ]
+    config_cell = _agent_tool_config_cell(tool, cells)
+    configured = cells[config_cell].cell_contents if config_cell is not None else None
+    if config_cell == "resolve_run_config":
+        configured = cells[config_cell].cell_contents(None)
+    if configured is not run_config:
+        missing.append("Agent.as_tool()'s run_config in the closure of the function its tool runs")
     if missing:
         raise FrameworkDrift(
             "sam_link_sdk.openai_agents", "openai-agents", installed_version("openai-agents"), TESTED_VERSION, missing
@@ -310,15 +339,19 @@ class _Guard:
         impl = getattr(invoker, "_invoke_tool_impl", None)
         cells = _closure(impl)
         target = cells["self"].cell_contents if "self" in cells else None
-        if not isinstance(invoker, _FailureHandlingFunctionToolInvoker) or not (
-            set(AGENT_TOOL_CLOSURE) <= set(cells) and isinstance(target, Agent)
+        config_cell = _agent_tool_config_cell(tool, cells)
+        if (
+            not isinstance(invoker, _FailureHandlingFunctionToolInvoker)
+            or "hooks" not in cells
+            or not isinstance(target, Agent)
+            or config_cell is None
         ):
             raise NestedRunRefused(
                 f"the agent behind the tool {tool.name!r} cannot be found the way Agent.as_tool keeps it, so SAM "
                 "could not check or report its run"
             )
         theirs: RunHooks | None = cells["hooks"].cell_contents
-        own_config: RunConfig | None = cells["run_config"].cell_contents
+        configured = cells[config_cell].cell_contents
         nested = self._nested
 
         async def run_on_the_task(tool_ctx: Any, raw_args: str) -> Any:
@@ -327,13 +360,20 @@ class _Guard:
             The nested run uses the config the tool was built with, else the calling run's (the tool context carries
             it).
             """
-            base = own_config or getattr(tool_ctx, "run_config", None) or RunConfig(tracing_disabled=True)
+            parent = getattr(tool_ctx, "run_config", None)
+            base = configured(parent) if config_cell == "resolve_run_config" else configured or parent
+            base = base or RunConfig(tracing_disabled=True)
             hooks = nested(target, base)
+            effective_config = hooks.refusing(base)
+
+            def resolve_config(_parent: RunConfig | None) -> RunConfig:
+                return effective_config
+
             run = _with_closure(
                 impl,
                 self=hooks.agent,
                 hooks=hooks if theirs is None else _Both(hooks, theirs),
-                run_config=hooks.refusing(base),
+                **{config_cell: resolve_config if config_cell == "resolve_run_config" else effective_config},
             )
             return await run(tool_ctx, raw_args)
 
@@ -350,6 +390,8 @@ class _Guard:
             return tool
         tracked = copy.copy(tool)
         formatter = resolve_function_tool_failure_error_function(tool)
+        if formatter is default_tool_error_function:
+            formatter = _detailed_failure
         if formatter is not None:
 
             def on_failure(context: Any, error: Exception) -> Any:

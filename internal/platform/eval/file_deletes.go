@@ -25,25 +25,36 @@ const (
 
 const uploadSettleDelay = 10 * time.Minute
 
+const abandonedTrialSettleDelay = uploadSettleDelay
+
 type fileDeletes struct {
-	Runs             []string                `json:"runs,omitempty"`
-	Sessions         []string                `json:"sessions,omitempty"`
-	Files            []store.EvalExampleFile `json:"files,omitempty"`
-	UnlessReferenced bool                    `json:"unlessReferenced,omitempty"`
+	Runs             []string                 `json:"runs,omitempty"`
+	Sessions         []string                 `json:"sessions,omitempty"`
+	Files            []store.EvalExampleFile  `json:"files,omitempty"`
+	AgentSessions    []store.EvalAgentSession `json:"agentSessions,omitempty"`
+	UnlessReferenced bool                     `json:"unlessReferenced,omitempty"`
 }
 
 func (d fileDeletes) empty() bool {
-	return len(d.Runs) == 0 && len(d.Sessions) == 0 && len(d.Files) == 0
+	return len(d.Runs) == 0 && len(d.Sessions) == 0 && len(d.Files) == 0 && len(d.AgentSessions) == 0
 }
 
 func fileDeleteEvent(deleted store.EvalFileDeletes) (*store.OutboxEvent, error) {
-	deletes := fileDeletes{Runs: deleted.RunIDs, Files: deleted.ExampleFiles}
+	return newFileDeleteEvent(fileDeletesFor(deleted), 0)
+}
+
+func fileDeletesFor(deleted store.EvalFileDeletes) fileDeletes {
+	deletes := fileDeletes{Runs: deleted.RunIDs, Files: deleted.ExampleFiles, AgentSessions: deleted.AgentSessions}
 	for _, trial := range deleted.TrialSnapshots {
 		if session := legacySnapshotSession(trial); session != "" {
 			deletes.Sessions = append(deletes.Sessions, session)
 		}
 	}
-	return newFileDeleteEvent(deletes, 0)
+	return deletes
+}
+
+func agentTrialFiles(agentName, userID, taskID string) store.EvalFileDeletes {
+	return store.EvalFileDeletes{AgentSessions: []store.EvalAgentSession{{AgentName: agentName, UserID: userID, SessionID: taskID}}}
 }
 
 func legacySnapshotSession(trial store.EvalTrialSnapshot) string {
@@ -100,14 +111,21 @@ func (d *fileDeleter) delete(ctx context.Context, deletes fileDeletes) error {
 	for _, f := range deletes.Files {
 		errs = append(errs, d.deleteFile(ctx, f, deletes.UnlessReferenced))
 	}
+	for _, s := range deletes.AgentSessions {
+		errs = append(errs, d.deleteSessionFiles(ctx, s.AgentName, s.UserID, s.SessionID))
+	}
 	return errors.Join(errs...)
 }
 
 func (d *fileDeleter) deleteSession(ctx context.Context, session string) error {
+	return d.deleteSessionFiles(ctx, "", EvalRunnerUserID, session)
+}
+
+func (d *fileDeleter) deleteSessionFiles(ctx context.Context, agentName, userID, session string) error {
 	if d.artifacts == nil {
 		return nil
 	}
-	loc := d.artifacts.Resolve("", EvalRunnerUserID, session, "")
+	loc := d.artifacts.Resolve(agentName, userID, session, "")
 	keys, err := d.artifacts.Inner.ListKeys(ctx, artifact.KeyScope{AppName: loc.AppName, UserID: loc.UserID, SessionID: loc.SessionID})
 	if err != nil {
 		return fmt.Errorf("list session %s: %w", session, err)
@@ -117,7 +135,7 @@ func (d *fileDeleter) deleteSession(ctx context.Context, session string) error {
 		if _, userScoped := artifact.ResolveFilename(key); userScoped {
 			continue
 		}
-		if err := d.artifacts.Inner.Delete(ctx, d.artifacts.Resolve("", EvalRunnerUserID, session, key)); err != nil {
+		if err := d.artifacts.Inner.Delete(ctx, d.artifacts.Resolve(agentName, userID, session, key)); err != nil {
 			errs = append(errs, fmt.Errorf("delete %s in session %s: %w", key, session, err))
 		}
 	}
@@ -174,6 +192,50 @@ func (f *FileDeletes) event() store.EvalFileDeleteEvent {
 		return nil
 	}
 	return fileDeleteEvent
+}
+
+func (f *FileDeletes) trialEvent(parkedID string, delay time.Duration) store.EvalFileDeleteEvent {
+	if f == nil {
+		return nil
+	}
+	return func(deleted store.EvalFileDeletes) (*store.OutboxEvent, error) {
+		event, err := newFileDeleteEvent(fileDeletesFor(deleted), delay)
+		if event != nil {
+			event.ID = parkedID
+		}
+		return event, err
+	}
+}
+
+func (f *FileDeletes) abandonedTrialEvent(parkedID string) store.EvalFileDeleteEvent {
+	if parkedID != "" {
+		return nil
+	}
+	return f.trialEvent("", abandonedTrialSettleDelay)
+}
+
+func (f *FileDeletes) parkedTrialEvent(agentName, userID, taskID string, due time.Time) (*store.OutboxEvent, error) {
+	if f == nil {
+		return nil, nil
+	}
+	event, err := newFileDeleteEvent(fileDeletesFor(agentTrialFiles(agentName, userID, taskID)), 0)
+	if event != nil {
+		event.ID = idgen.New()
+		event.NextAttemptAt = due.UnixMilli()
+	}
+	return event, err
+}
+
+func trialFilesDeleteDue(run *store.EvalRun, cfg ExecutionConfig) (time.Time, bool) {
+	if run == nil || run.CoordinatorStartedAt == nil || run.ProgressTotal <= 0 || cfg.DBOpTimeout <= 0 {
+		return time.Time{}, false
+	}
+	deadline := time.UnixMilli(*run.CoordinatorStartedAt).Add(time.Duration(run.ProgressTotal) * cfg.ExampleBudget)
+	return deadline.Add(lastSaveAfterDeadline(cfg)), true
+}
+
+func lastSaveAfterDeadline(cfg ExecutionConfig) time.Duration {
+	return cfg.WatchdogInterval + cfg.DBOpTimeout + uploadSettleDelay
 }
 
 func uploadEvent(location store.EvalExampleFile) store.EvalFileDeleteEvent {

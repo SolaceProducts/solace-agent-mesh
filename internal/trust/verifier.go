@@ -25,7 +25,8 @@ type Verifier struct {
 	clockSkew time.Duration
 	logger    *slog.Logger
 
-	keyNotInJWKSFailures atomic.Uint64
+	keyNotInJWKSFailures   atomic.Uint64
+	rsaSignedTokenFailures atomic.Uint64
 }
 
 func NewVerifier(registry *Registry, clockSkew time.Duration, logger *slog.Logger) *Verifier {
@@ -104,6 +105,9 @@ func (v *Verifier) parseAndVerify(tokenString string) (jwt.MapClaims, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse JWT: %w", err)
 	}
+	if typ, _ := token.Header["typ"].(string); typ == StateJWTType {
+		return nil, fmt.Errorf("OAuth state JWT is not an auth token")
+	}
 
 	claims, ok := token.Claims.(jwt.MapClaims)
 	if !ok {
@@ -113,23 +117,55 @@ func (v *Verifier) parseAndVerify(tokenString string) (jwt.MapClaims, error) {
 	return claims, nil
 }
 
+const (
+	sampledVerifyFailureEvery = 100
+	keyNotInJWKSLogMessage    = "JWT rejected: signing key not in trust registry (expected transiently after a gateway key rotation or restart, until tokens signed by the old key expire)"
+	rsaSignedTokenLogMessage  = "JWT rejected: RSA-signed token where a SAM ES256 token is expected (identity providers sign with RSA)"
+)
+
 func (v *Verifier) logVerifyFailure(err error) {
-	if errors.Is(err, errKeyNotInJWKS) {
-		if n := v.keyNotInJWKSFailures.Add(1); n == 1 || n%100 == 0 {
-			v.logger.Warn("JWT rejected: signing key not in trust registry (expected transiently after a gateway key rotation or restart, until tokens signed by the old key expire)",
-				"error", err, "occurrences", n)
-		}
-		return
+	var rsaSigned *rsaSignedTokenError
+	switch {
+	case errors.Is(err, errKeyNotInJWKS):
+		v.logSampled(&v.keyNotInJWKSFailures, keyNotInJWKSLogMessage, "error", err)
+	case errors.As(err, &rsaSigned):
+		v.logSampled(&v.rsaSignedTokenFailures, rsaSignedTokenLogMessage, "alg", rsaSigned.alg)
+	default:
+		v.logger.Warn("JWT verification failed", "error", err)
 	}
-	v.logger.Warn("JWT verification failed", "error", err)
+}
+
+func (v *Verifier) logSampled(failures *atomic.Uint64, msg string, args ...any) {
+	if n := failures.Add(1); n == 1 || n%sampledVerifyFailureEvery == 0 {
+		v.logger.Warn(msg, append(args, "occurrences", n)...)
+	}
+}
+
+type rsaSignedTokenError struct {
+	alg string
+}
+
+func (e *rsaSignedTokenError) Error() string {
+	return "RSA-signed token (" + e.alg + ") is not a SAM token"
+}
+
+func requireES256(token *jwt.Token) error {
+	switch token.Method.(type) {
+	case *jwt.SigningMethodECDSA:
+		if token.Method.Alg() != "ES256" {
+			return fmt.Errorf("unsupported algorithm: %s", token.Method.Alg())
+		}
+		return nil
+	case *jwt.SigningMethodRSA, *jwt.SigningMethodRSAPSS:
+		return &rsaSignedTokenError{alg: token.Method.Alg()}
+	default:
+		return fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
+	}
 }
 
 func (v *Verifier) keyFunc(token *jwt.Token) (any, error) {
-	if _, ok := token.Method.(*jwt.SigningMethodECDSA); !ok {
-		return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
-	}
-	if token.Method.Alg() != "ES256" {
-		return nil, fmt.Errorf("unsupported algorithm: %s", token.Method.Alg())
+	if err := requireES256(token); err != nil {
+		return nil, err
 	}
 
 	issuer, err := token.Claims.GetIssuer()

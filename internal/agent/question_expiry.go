@@ -32,3 +32,15 @@ func expiredQuestionResult(pending *session.PendingCall, cp *session.TaskCheckpo
 		Data:      map[string]any{},
 	})
 }
+
+func (a *Agent) announceExpiredQuestion(pending *session.PendingCall, cp *session.TaskCheckpoint) {
+	state, err := unmarshalTaskState(cp.State)
+	if err != nil {
+		return
+	}
+	pc := state.PendingCalls[pending.ToolCallID]
+	if pc == nil || !pc.Kind.waitsOnPerson() || pc.HILRequestID == "" {
+		return
+	}
+	a.announceQuestionClosedForATaskHeldElsewhere(state, pc, questionTimedOutResponse(pc.HILRequestID))
+}

@@ -175,10 +175,11 @@ class SandboxToolContextFacade:
         Returns ``None`` if the tool did not declare (or was not provisioned
         with) a volume at the requested mount path. In bwrap mode the
         returned path matches the declared mount path; in direct mode it is
-        the physical host path.
+        the physical host path, found by the declared path the STR sends
+        alongside it.
         """
         for vm in self._volume_mounts:
-            if vm.mount_path == mount_path:
+            if mount_path in (vm.mount_path, vm.declared_path):
                 return vm.mount_path
         return None
 

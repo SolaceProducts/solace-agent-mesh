@@ -51,6 +51,14 @@ func TestParseGatewayConfig_RejectsEvalReplyGatewayID(t *testing.T) {
 	}
 }
 
+func TestParseGatewayConfig_RejectsReservedArtifactPrefixNamespace(t *testing.T) {
+	t.Parallel()
+	_, err := ParseGatewayConfig(map[string]any{"namespace": "_sam/ws", "gateway_id": "gw"})
+	if err == nil || !strings.Contains(err.Error(), "reserved") {
+		t.Errorf("ParseGatewayConfig(namespace _sam/ws) error = %v, want the reserved-prefix refusal", err)
+	}
+}
+
 func TestParseGatewayConfig_Defaults(t *testing.T) {
 	cfg, err := ParseGatewayConfig(map[string]any{
 		"namespace":  "test-ns",
@@ -802,4 +810,40 @@ func TestParseGatewayConfig_ProjectDescriptionCoercedShapes(t *testing.T) {
 				good, good, cfg.GatewayMaxProjectDescriptionChars)
 		}
 	}
+}
+
+func TestParseGatewayConfig_ChatClients(t *testing.T) {
+	base := func(extra map[string]any) map[string]any {
+		m := map[string]any{"namespace": "ns", "gateway_id": "gw"}
+		for k, v := range extra {
+			m[k] = v
+		}
+		return m
+	}
+	app := map[string]any{"client_id": "app", "redirect_uris": []any{"https://chat.example.com/cb"}}
+
+	t.Run("none registered", func(t *testing.T) {
+		cfg, err := ParseGatewayConfig(base(nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.ChatClients.Len() != 0 || len(cfg.ChatCORSAllowedOrigins) != 0 {
+			t.Errorf("got %d apps and origins %v, want none", cfg.ChatClients.Len(), cfg.ChatCORSAllowedOrigins)
+		}
+	})
+	t.Run("origins come from the registered apps", func(t *testing.T) {
+		cfg, err := ParseGatewayConfig(base(map[string]any{"chat_clients": []any{app}}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.ChatCORSAllowedOrigins; len(got) != 1 || got[0] != "https://chat.example.com" {
+			t.Errorf("origins = %v", got)
+		}
+	})
+	t.Run("an invalid entry stops startup", func(t *testing.T) {
+		bad := map[string]any{"client_id": "app", "redirect_uris": []any{"http://chat.example.com/cb"}}
+		if _, err := ParseGatewayConfig(base(map[string]any{"chat_clients": []any{bad}})); err == nil {
+			t.Fatal("a non-https redirect URI was accepted")
+		}
+	})
 }

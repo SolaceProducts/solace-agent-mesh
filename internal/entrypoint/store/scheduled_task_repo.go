@@ -327,6 +327,7 @@ func (r *ScheduledTaskRepo) DeleteOldestExecutions(ctx context.Context, taskID s
 	result, err := r.db.ExecContext(ctx,
 		`DELETE FROM scheduled_task_executions
 		 WHERE scheduled_task_id = ?
+		   AND status NOT IN ('pending', 'running')
 		   AND id NOT IN (
 		     SELECT id FROM scheduled_task_executions
 		     WHERE scheduled_task_id = ?

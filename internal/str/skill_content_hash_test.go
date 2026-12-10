@@ -133,6 +133,7 @@ func TestSkillArchive_FailedReuploadLeavesNoDigest(t *testing.T) {
 	}
 	v2, _ := skillArchive(t, "broken", "version two", map[string]string{"../escape": "outside the skill"})
 	mirror(t, skillsDir, "broken", v2)
+	processThroughEveryTry(t, NewSkillProcessor(skillsDir, slog.Default()))
 	if got := servedHash(t, skillsDir, "broken"); got != nil {
 		t.Errorf("after a re-upload that failed to unpack content_hash = %v, want none", got)
 	}

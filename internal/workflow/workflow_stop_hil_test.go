@@ -182,6 +182,7 @@ func requireStoppedError(t *testing.T, task a2a.Task) {
 }
 
 func TestStop_LeavesPauseParkedHere(t *testing.T) {
+	t.Parallel()
 	f := newHILStopFixture(t, false)
 
 	f.stop(t)
@@ -196,6 +197,7 @@ func TestStop_LeavesPauseParkedHere(t *testing.T) {
 }
 
 func TestStop_LeavesPauseResolvedElsewhere(t *testing.T) {
+	t.Parallel()
 	f := newHILStopFixture(t, false)
 	if _, claimed, err := f.w.pausedRepo.Claim(t.Context(), hilStopRequestID, "resumed"); err != nil || !claimed {
 		t.Fatalf("claim as another pod: claimed=%v err=%v", claimed, err)
@@ -210,6 +212,7 @@ func TestStop_LeavesPauseResolvedElsewhere(t *testing.T) {
 }
 
 func TestStop_FailsPauseResolvedHere(t *testing.T) {
+	t.Parallel()
 	f := newHILStopFixture(t, false)
 	f.w.answer(t.Context(), hilStopRequestID, "resumed", "approved", nil)
 	if finalized(f.exec) {
@@ -222,13 +225,14 @@ func TestStop_FailsPauseResolvedHere(t *testing.T) {
 }
 
 func TestFailInFlightExecutions_ResumedHereIgnoresUnreadableStore(t *testing.T) {
+	t.Parallel()
 	f := newHILStopFixture(t, false)
 	f.w.answer(t.Context(), hilStopRequestID, "resumed", "approved", nil)
 	if err := f.w.pausedDB.Close(); err != nil {
 		t.Fatalf("close store: %v", err)
 	}
 
-	f.w.failInFlightExecutions()
+	f.w.failInFlightExecutions(false)
 
 	if !finalized(f.exec) {
 		t.Fatal("run resumed on this pod was left unfinalized because the store was unreadable")
@@ -237,6 +241,7 @@ func TestFailInFlightExecutions_ResumedHereIgnoresUnreadableStore(t *testing.T) 
 }
 
 func TestStop_FailsReconstructedRunResumedHere(t *testing.T) {
+	t.Parallel()
 	f := newHILStopFixture(t, false)
 	f.park(t)
 	f.w.answer(t.Context(), hilStopRequestID, "resumed", "approved", nil)
@@ -247,16 +252,22 @@ func TestStop_FailsReconstructedRunResumedHere(t *testing.T) {
 }
 
 func TestFailInFlightExecutions_ReconstructedRunConsultsStore(t *testing.T) {
+	t.Parallel()
 	f := newHILStopFixture(t, false)
 	f.park(t)
-	rebuilt, err := f.w.rebuildFromRun(runRowOf(t, f.w, "exec-paused"), nil, "")
+	const holder = "wake:exec-paused"
+	run, took, err := f.w.runStore().TakeOverParked(t.Context(), f.w.cfg.Name, "exec-paused", holder)
+	if err != nil || !took {
+		t.Fatalf("hold the parked run: took=%v err=%v", took, err)
+	}
+	rebuilt, err := f.w.rebuildFromRun(run, nil, holder)
 	if err != nil {
 		t.Fatalf("rebuildFromRun: %v", err)
 	}
 	t.Cleanup(rebuilt.Context.Cancel)
 	f.w.registerExecution(rebuilt.State.ExecutionID, rebuilt)
 
-	f.w.failInFlightExecutions()
+	f.w.failInFlightExecutions(false)
 	if finalized(rebuilt) {
 		t.Fatal("reconstructed run with a still-paused row was finalized on stop")
 	}
@@ -264,7 +275,7 @@ func TestFailInFlightExecutions_ReconstructedRunConsultsStore(t *testing.T) {
 	if err = f.w.pausedDB.Close(); err != nil {
 		t.Fatalf("close store: %v", err)
 	}
-	f.w.failInFlightExecutions()
+	f.w.failInFlightExecutions(false)
 	if finalized(rebuilt) {
 		t.Fatal("reconstructed run was finalized when the paused-row lookup failed; its rows would be retired")
 	}
@@ -272,6 +283,7 @@ func TestFailInFlightExecutions_ReconstructedRunConsultsStore(t *testing.T) {
 }
 
 func TestStop_FinalizesDecidedRunDespiteParkedPause(t *testing.T) {
+	t.Parallel()
 	for name, event := range map[string]Event{
 		"cancel":           &EventCancel{Reason: "client-requested"},
 		"workflow_timeout": &EventWorkflowTimeout{},
@@ -299,8 +311,9 @@ func TestStop_FinalizesDecidedRunDespiteParkedPause(t *testing.T) {
 }
 
 func TestAnswer_LeftOnThePauseWhileStopping(t *testing.T) {
+	t.Parallel()
 	f := newHILStopFixture(t, false)
-	f.w.failInFlightExecutions()
+	f.w.failInFlightExecutions(false)
 
 	f.w.answer(t.Context(), hilStopRequestID, "resumed", "approved", nil)
 
@@ -317,9 +330,10 @@ func TestAnswer_LeftOnThePauseWhileStopping(t *testing.T) {
 }
 
 func TestAnswer_StopLandingDuringTheTakeOverLeavesTheRunForTheNextHolder(t *testing.T) {
+	t.Parallel()
 	f := newHILStopFixture(t, false)
 	f.park(t)
-	f.w.resumeClaimHook = f.w.failInFlightExecutions
+	f.w.resumeClaimHook = func() { f.w.failInFlightExecutions(false) }
 
 	f.w.answer(t.Context(), hilStopRequestID, "resumed", "approved", nil)
 
@@ -336,10 +350,11 @@ func TestAnswer_StopLandingDuringTheTakeOverLeavesTheRunForTheNextHolder(t *test
 }
 
 func TestAnswer_ApprovalDuringStopIsNotDispatched(t *testing.T) {
+	t.Parallel()
 	e, rec := newLivePauseExecutor(t)
 	requestID := pauseAndGetRequestID(t, e, map[string]any{"url": "https://example.test"})
 	w := e.instance
-	w.resumeClaimHook = w.failInFlightExecutions
+	w.resumeClaimHook = func() { w.failInFlightExecutions(false) }
 
 	w.answer(t.Context(), requestID, "resumed", "answered", map[string]any{"approved": true})
 	w.wg.Wait()

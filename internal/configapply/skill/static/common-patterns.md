@@ -118,6 +118,11 @@ what a repo cannot hold: kinds whose platform feature is disabled,
 built-in roles, dataset example attachments, secret placeholders, a
 toolset or skill with no bundle uploaded, a toolset whose discovery
 is not `ready` (its config is not pulled), a custom service account it
-cannot manage or DB grants widening a built-in one, and a skill whose bundle
-fails to download or unpack (it stays in the manifest and any local
-`skills/<name>/` is kept; see the skill reference's Pull flow).
+cannot manage or DB grants widening a built-in one, a model that is not
+configured or is signed in from the desktop app (the warning, printed
+when an agent or evaluator uses it, names them; set the model up on each
+install), an agent or evaluator model reference it cannot name because
+the token cannot list models or the stored ID matches no model (the ID
+stays in the file and will not apply on another install), and a skill
+whose bundle fails to download or unpack (it stays in the manifest and
+any local `skills/<name>/` is kept; see the skill reference's Pull flow).

@@ -139,6 +139,10 @@ func entryInUse(context.Context, *Entry) (bool, error) {
 	return false, nil
 }
 
+func (s *Service) SetInUse(inUse func(ctx context.Context, entry *Entry) (bool, error)) {
+	s.inUse = inUse
+}
+
 func (s *Service) Create(ctx context.Context, f Fields, actor string) (*Entry, error) {
 	row := &store.EventCatalogEntry{ID: idgen.New(), CreatedBy: actor, UpdatedBy: actor}
 	if err := s.check(ctx, &f, row.ID, true, nil, checkEverything); err != nil {

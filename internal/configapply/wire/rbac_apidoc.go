@@ -83,7 +83,7 @@ the body.`,
 
 func (SystemUserResponse) APIDoc() apidoc.Doc {
 	return apidoc.Doc{
-		Type: "SystemUserResponse is config apply's copy of apiv2.SystemUser.",
+		Type: "SystemUserResponse is config apply's copy of apiv2.ServiceAccount.",
 	}
 }
 

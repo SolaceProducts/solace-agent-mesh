@@ -507,7 +507,7 @@ func TestArrivingPeerResultKeepsItsFullFidelity(t *testing.T) {
 	if err != nil || pending == nil {
 		t.Fatalf("lookup: %v, %v", pending, err)
 	}
-	agent.adoptCheckpointedTask(ctx, pending, "sub-arriving", arriving, agent.logger)
+	agent.adoptCheckpointedTask(ctx, pending, "sub-arriving", arriving, agent.logger, slog.LevelWarn)
 
 	cp, err := store.GetCheckpoint(ctx, state.TaskID)
 	if err != nil {

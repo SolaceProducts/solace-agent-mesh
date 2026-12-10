@@ -17,7 +17,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/observability"
 )
 
-const agentQueueMaxRedelivery = 3
+const agentQueueMaxRedelivery = 5
 
 func requeueingDevBrokerRig(t *testing.T, agentCfg map[string]any) *rig {
 	t.Helper()
@@ -43,15 +43,18 @@ func requireNoNackOnTheDevBroker(t *testing.T, r *rig) {
 }
 
 func TestATaskSentWhileARequestDrivenAgentSleepsReachesItOnTheEmbeddedDevBroker(t *testing.T) {
+	t.Parallel()
 	url, wakes := countingRuntime(t)
 	r := requeueingDevBrokerRig(t, map[string]any{"wake": map[string]any{"url": url, "on_start": false}})
 	r.awaitWakeWatch()
 	c := r.connect()
 	r.consume(c)
+	waitFor(t, func() bool { return r.brk.receiving.Load() == 1 })
 	leaves(t, r, c)
 
 	r.submit("T1", "tok:alice:T1", nil)
 	wokenTimes(t, wakes, 1)
+	waitFor(t, func() bool { return r.brk.acks.Load() == 1 })
 	woken := r.connect()
 	r.consume(woken)
 	requireRedelivered(t, woken.next(typeTask), "T1")
@@ -59,6 +62,7 @@ func TestATaskSentWhileARequestDrivenAgentSleepsReachesItOnTheEmbeddedDevBroker(
 }
 
 func TestATaskInFlightWhenItsConnectionClosesIsDeliveredToTheNextConnectionOnTheEmbeddedDevBroker(t *testing.T) {
+	t.Parallel()
 	r := requeueingDevBrokerRig(t, nil)
 	c := r.connect()
 	r.consume(c)
@@ -73,6 +77,7 @@ func TestATaskInFlightWhenItsConnectionClosesIsDeliveredToTheNextConnectionOnThe
 }
 
 func TestATaskTheClientNacksIsRedeliveredToTheClientOnTheEmbeddedDevBroker(t *testing.T) {
+	t.Parallel()
 	r := requeueingDevBrokerRig(t, nil)
 	c := r.connect()
 	r.consume(c)
@@ -121,7 +126,7 @@ func TestATaskTheClientKeepsNackingIsDeliveredOnceAndOnlyRedeliveryLimitMoreTime
 		}
 		c.send(map[string]any{"type": typeNack, "delivery": f.Delivery})
 	}
-	waitFor(t, func() bool { return r.brk.acks.Load() == 4 })
+	waitFor(t, func() bool { return r.brk.acks.Load() == 1+agentQueueMaxRedelivery })
 	c.quiet()
 	requireNoNackOnTheDevBroker(t, r)
 	requireOneDropLogged(t, logs, "agent link dropped a request after its redelivery limit")
@@ -145,6 +150,7 @@ func TestATaskTheDevBrokerCannotRequeueIsSettledOnceAndLoggedWithItsTrace(t *tes
 }
 
 func TestADroppedCancelIsLoggedWithTheTaskItCancelsAndItsMethod(t *testing.T) {
+	t.Parallel()
 	payload, err := json.Marshal(a2a.NewRequest("cancel-request-1", methodCancel, map[string]any{"id": "T7"}))
 	if err != nil {
 		t.Fatal(err)
@@ -161,6 +167,7 @@ func TestADroppedCancelIsLoggedWithTheTaskItCancelsAndItsMethod(t *testing.T) {
 }
 
 func TestAnUnreadableGivenBackRequestIsLoggedWithoutATaskOrMethod(t *testing.T) {
+	t.Parallel()
 	logged := givenBackRequestFields(&broker.Message{Payload: []byte("not json")})
 	want := []any{"taskID", "", "method", "", "traceID", ""}
 	if fmt.Sprint(logged) != fmt.Sprint(want) {
@@ -169,6 +176,7 @@ func TestAnUnreadableGivenBackRequestIsLoggedWithoutATaskOrMethod(t *testing.T) 
 }
 
 func TestATaskTheClientCannotBeSentToIsDeliveredToTheNextConnectionOnTheEmbeddedDevBroker(t *testing.T) {
+	t.Parallel()
 	r := requeueingDevBrokerRig(t, nil)
 	stuffed, _ := observedOutboxConn(t, r)
 	s := r.adapter.agent(agentName)

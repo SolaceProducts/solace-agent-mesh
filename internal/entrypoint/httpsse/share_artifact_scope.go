@@ -40,7 +40,7 @@ func (h *shareLinkHandler) scopeFromLoadedTasks(requester string, link *store.Sh
 	}
 }
 
-func (h *shareLinkHandler) scopeFromStoredTasks(ctx context.Context, requester string, link *store.SharedLink) *shareArtifactScope {
+func (h *shareLinkHandler) scopeFromStoredTasks(ctx context.Context, requester string, link *store.SharedLink, cutoff shareCutoff) *shareArtifactScope {
 	return &shareArtifactScope{
 		requester: requester,
 		link:      link,
@@ -51,7 +51,7 @@ func (h *shareLinkHandler) scopeFromStoredTasks(ctx context.Context, requester s
 			if err != nil {
 				return nil, err
 			}
-			return entrypoint.UserScopedFilesReferencedBy(tasks, link.UserID)
+			return entrypoint.UserScopedFilesReferencedBy(cutoff.visibleTasks(link, tasks), link.UserID)
 		},
 	}
 }

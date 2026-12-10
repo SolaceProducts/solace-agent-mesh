@@ -24,10 +24,10 @@ func (receivingFake) ReceiveMessage(time.Duration) (message.InboundMessage, erro
 }
 
 func TestPersistentInboundMessage_SaysItsNackRedelivers(t *testing.T) {
-	if !persistentInboundToMessage(fakeDelivered{}, nil, nil).NackRedelivers() {
+	if !persistentInboundToMessage(fakeDelivered{}, inboundTraceOptions{}, nil, nil).NackRedelivers() {
 		t.Error("a guaranteed queue delivery says its Nack cannot redeliver")
 	}
-	if inboundToMessage(fakeDelivered{}, nil, nil).NackRedelivers() {
+	if inboundToMessage(fakeDelivered{}, inboundTraceOptions{}, nil, nil).NackRedelivers() {
 		t.Error("an inbound message that is not a guaranteed queue delivery claims its Nack redelivers")
 	}
 }

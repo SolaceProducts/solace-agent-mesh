@@ -23,6 +23,7 @@ import (
 	artmem "github.com/SolaceProducts/solace-agent-mesh/internal/artifact/memory"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/llm"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/skillruntime"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/tool"
 )
 
@@ -1235,8 +1236,8 @@ func TestIsResourceTool(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := isResourceTool(tc.name); got != tc.want {
-				t.Errorf("isResourceTool(%q) = %v, want %v", tc.name, got, tc.want)
+			if got := skillruntime.IsResourceTool(tc.name); got != tc.want {
+				t.Errorf("skillruntime.IsResourceTool(%q) = %v, want %v", tc.name, got, tc.want)
 			}
 		})
 	}
@@ -2778,6 +2779,7 @@ func structuredInputOfSize(t *testing.T, size int) (body []byte, part a2a.Part) 
 func newInlineTestAgent(inlineMaxBytes int) (*Agent, *artifact.ScopedService) {
 	agent, _, _ := newTestAgent()
 	agent.cfg.MaxInlineArtifactBytes = inlineMaxBytes
+	agent.cfg.ToolOutputLLMReturnMaxBytes = DefaultToolOutputLLMReturnMaxBytes
 	scopedSvc := &artifact.ScopedService{Inner: artmem.New()}
 	agent.svc.(*mockServices).arts = scopedSvc
 	return agent, scopedSvc
@@ -2816,24 +2818,28 @@ func TestProcessFilePartsInlinesStructuredInputAboveAttachmentThreshold(t *testi
 	}
 }
 
-func TestProcessFilePartsInlinesStructuredInputAtInlineLimit(t *testing.T) {
-	agent, _ := newInlineTestAgent(2048)
+func TestProcessFilePartsInlinesStructuredInputUpToToolReadLimit(t *testing.T) {
+	for _, size := range []int{40 << 10, DefaultToolOutputLLMReturnMaxBytes} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			agent, _ := newInlineTestAgent(2048)
 
-	body, input := structuredInputOfSize(t, structuredInputInlineMaxBytes)
+			body, input := structuredInputOfSize(t, size)
 
-	if result := processStructuredInput(agent, input); !strings.Contains(result, string(body)) {
-		t.Errorf("an input of exactly structuredInputInlineMaxBytes should be inlined")
+			if result := processStructuredInput(agent, input); !strings.Contains(result, string(body)) {
+				t.Errorf("a %d-byte input within the tool read limit should be inlined", size)
+			}
+		})
 	}
 }
 
-func TestProcessFilePartsStructuredInputOverInlineLimitIsSavedAsArtifact(t *testing.T) {
+func TestProcessFilePartsStructuredInputOverToolReadLimitIsSavedAsArtifact(t *testing.T) {
 	agent, scopedSvc := newInlineTestAgent(2048)
 
-	body, input := structuredInputOfSize(t, structuredInputInlineMaxBytes+1)
+	body, input := structuredInputOfSize(t, DefaultToolOutputLLMReturnMaxBytes+1)
 	result := processStructuredInput(agent, input)
 
 	if strings.Contains(result, structuredInputMarker) {
-		t.Errorf("an input over structuredInputInlineMaxBytes must not be inlined")
+		t.Errorf("an input over the tool read limit must not be inlined")
 	}
 	if !strings.Contains(result, "--- Metadata for artifact 'note_input.json'") {
 		t.Errorf("expected the prompt to name the saved input file, got %q", result)
@@ -2841,13 +2847,28 @@ func TestProcessFilePartsStructuredInputOverInlineLimitIsSavedAsArtifact(t *test
 	assertSavedAsArtifact(t, scopedSvc, "note_input.json", body)
 }
 
-func TestProcessFilePartsStructuredInputUsesLargerConfiguredLimit(t *testing.T) {
-	agent, _ := newInlineTestAgent(64 << 10)
+func TestProcessFilePartsStructuredInputKeepsFloorUnderLowToolReadLimit(t *testing.T) {
+	agent, _ := newInlineTestAgent(2048)
+	agent.cfg.ToolOutputLLMReturnMaxBytes = 8 << 10
 
-	body, input := structuredInputOfSize(t, 20<<10)
+	body, input := structuredInputOfSize(t, minStructuredInputInlineBytes)
+	if result := processStructuredInput(agent, input); !strings.Contains(result, string(body)) {
+		t.Errorf("an input of minStructuredInputInlineBytes should be inlined when the tool read limit is lower")
+	}
+
+	_, over := structuredInputOfSize(t, minStructuredInputInlineBytes+1)
+	if result := processStructuredInput(agent, over); strings.Contains(result, structuredInputMarker) {
+		t.Errorf("an input over both minStructuredInputInlineBytes and the tool read limit must not be inlined")
+	}
+}
+
+func TestProcessFilePartsStructuredInputUsesLargerConfiguredLimit(t *testing.T) {
+	agent, _ := newInlineTestAgent(128 << 10)
+
+	body, input := structuredInputOfSize(t, 100<<10)
 
 	if result := processStructuredInput(agent, input); !strings.Contains(result, string(body)) {
-		t.Errorf("a 20 KiB input should be inlined when MaxInlineArtifactBytes is 64 KiB")
+		t.Errorf("a 100 KiB input should be inlined when MaxInlineArtifactBytes is 128 KiB")
 	}
 }
 

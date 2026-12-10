@@ -5,7 +5,7 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, FoldVertical, Loader2, MessageSquare, Sparkles } from "lucide-react";
+import { ArrowDown, ArrowUp, FoldVertical, Loader2, MessageCircle, Sparkles } from "lucide-react";
 
 import { sessionKeys, useCompactSession, useSessionContextUsage } from "@/api/sessions";
 
@@ -275,7 +275,7 @@ export function ContextUsageIndicator({ sessionId, onCompacted, messageCount = 0
                         </div>
                         <div className="flex items-center justify-between border-t pt-2">
                             <span className="flex items-center gap-1">
-                                <MessageSquare className="h-3 w-3" />
+                                <MessageCircle className="h-3 w-3" />
                                 Messages
                             </span>
                             <span className="font-mono">{usage.totalMessages}</span>

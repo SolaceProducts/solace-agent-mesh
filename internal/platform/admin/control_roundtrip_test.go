@@ -19,6 +19,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/config"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/control"
 	platpkg "github.com/SolaceProducts/solace-agent-mesh/internal/platform"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/runas"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/runtime"
 )
@@ -379,7 +380,7 @@ func TestControlProtocol_ListAndGetGateways(t *testing.T) {
 		Name:        "ctrl-gateway",
 		Description: "Gateway for control protocol testing",
 		Type:        "httpsse",
-	}, "ctrl-user")
+	}, runas.PlatformCaller("ctrl-user"))
 	if err != nil {
 		t.Fatalf("create gateway: %v", err)
 	}

@@ -36,6 +36,8 @@ func (w *WrappedTool) AuthHandler() *toolauth.AuthHandler {
 
 func (w *WrappedTool) Name() string { return w.inner.Name() }
 
+func (w *WrappedTool) ToolKind() tool.Kind { return tool.KindOf(w.inner) }
+
 func (w *WrappedTool) Description() string { return w.inner.Description() }
 
 func (w *WrappedTool) Parameters() *tool.JSONSchema { return w.inner.Parameters() }
@@ -51,6 +53,10 @@ func (w *WrappedTool) ResultSchema() *tool.JSONSchema { return tool.ResultSchema
 func (w *WrappedTool) AuthoredSchemas() bool { return tool.HasAuthoredSchemas(w.inner) }
 
 var _ tool.AuthoredSchemaTool = (*WrappedTool)(nil)
+
+func (w *WrappedTool) WrapsAgentMemoryTool() bool { return tool.IsAgentMemoryTool(w.inner) }
+
+var _ tool.AgentMemoryToolWrapper = (*WrappedTool)(nil)
 
 func (w *WrappedTool) ArtifactNotFoundHint() string {
 	return tool.ArtifactNotFoundHintOf(w.inner)

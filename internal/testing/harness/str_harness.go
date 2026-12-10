@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"sync"
 	"syscall"
 	"time"
@@ -596,7 +597,7 @@ func buildGoTool(sourceDir string) (string, error) {
 		return cached, nil
 	}
 
-	outPath := filepath.Join(os.TempDir(), fmt.Sprintf("sam-go-tool-%s", filepath.Base(sourceDir)))
+	outPath := filepath.Join(os.TempDir(), fmt.Sprintf("sam-go-tool-%s", filepath.Base(sourceDir))+executableSuffix())
 	if out, err := runCmdOutputWithRetry(func() *exec.Cmd {
 		cmd := exec.Command("go", "build", "-o", outPath, ".")
 		cmd.Dir = absDir
@@ -608,6 +609,13 @@ func buildGoTool(sourceDir string) (string, error) {
 
 	goToolBuildCache[absDir] = outPath
 	return outPath, nil
+}
+
+func executableSuffix() string {
+	if goruntime.GOOS == "windows" {
+		return ".exe"
+	}
+	return ""
 }
 
 type goSchemaOutput struct {
@@ -952,6 +960,13 @@ func (h *TestHarness) knownDynamicToolAgent(agentName string) *DynamicAgentConfi
 				{Executable: wrapper},
 			},
 		}
+	case speechToolAgent:
+		cfg, err := h.speechToolAgentConfig()
+		if err != nil {
+			h.logger.Error("speech tools unavailable", "error", err)
+			return nil
+		}
+		return cfg
 	case "SlackToolAgent":
 		mockSlack := NewMockSlackServer()
 		h.slackToolMockServer = mockSlack

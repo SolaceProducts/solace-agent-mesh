@@ -657,8 +657,8 @@ describe("NotificationsPage", () => {
         const cta = await screen.findByRole("button", { name: "View Chat" });
         fireEvent.click(cta);
 
-        await waitFor(() => expect(mockSwitch).toHaveBeenCalledWith("sess-9"));
-        expect(mockNavigate).toHaveBeenCalledWith("/chat");
+        await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("/chat/sess-9"));
+        expect(mockSwitch).not.toHaveBeenCalled();
     });
 
     it("shows no CTA for a notification without an action", async () => {
@@ -695,8 +695,8 @@ describe("NotificationsPage", () => {
 
         fireEvent.click(await screen.findByRole("button", { name: "View Chat" }));
 
-        await waitFor(() => expect(mockSwitch).toHaveBeenCalledWith("sess-9"));
-        expect(mockNavigate).toHaveBeenCalledWith("/chat");
+        await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("/chat/sess-9"));
+        expect(mockSwitch).not.toHaveBeenCalled();
         expect(mockNavigate).not.toHaveBeenCalledWith("/shared-chat/share-9");
         expect(mockMarkShareViewed).toHaveBeenCalledWith("share-9");
     });
@@ -852,11 +852,12 @@ describe("NotificationsPage", () => {
     describe("notification categories", () => {
         const categoriesResponse = {
             data: [
-                { category: "scheduled_task", label: "Scheduled task results", enabled: true },
-                { category: "agent_message", label: "Agent & workflow updates", enabled: false },
-                { category: "hil", label: "Approvals & input requests", enabled: true },
+                { category: "scheduled_task", label: "Scheduled task results", enabled: true, alwaysInInbox: false },
+                { category: "agent_message", label: "Agent & workflow updates", enabled: false, alwaysInInbox: false },
+                { category: "hil", label: "Approvals & input requests", enabled: true, alwaysInInbox: true },
+                { category: "ops_alert", label: "Operations alerts", enabled: true, alwaysInInbox: true },
             ],
-            meta: { pagination: { pageNumber: 1, pageSize: 50, totalPages: 1, count: 3, nextPage: null } },
+            meta: { pagination: { pageNumber: 1, pageSize: 50, totalPages: 1, count: 4, nextPage: null } },
         };
         const categorizedInbox = {
             data: [
@@ -864,8 +865,9 @@ describe("NotificationsPage", () => {
                 { id: "c2", title: "Approval answered", body: "", status: "read", category: "hil", createdAt: "2026-06-01T09:00:00.000Z" },
                 { id: "c3", title: "Plain note", body: "", status: "read", createdAt: "2026-06-01T08:00:00.000Z" },
                 { id: "c4", title: "Agent update", body: "", status: "read", category: "agent_message", createdAt: "2026-06-01T07:00:00.000Z" },
+                { id: "c5", title: "Disk almost full", body: "", status: "read", category: "ops_alert", createdAt: "2026-06-01T06:00:00.000Z" },
             ],
-            meta: { pagination: { pageNumber: 1, pageSize: 50, totalPages: 1, count: 4, nextPage: null } },
+            meta: { pagination: { pageNumber: 1, pageSize: 50, totalPages: 1, count: 5, nextPage: null } },
         };
         const addNotification = vi.fn();
 
@@ -906,6 +908,33 @@ describe("NotificationsPage", () => {
 
             await waitFor(() => expect(mockPut).toHaveBeenCalledWith("/api/v1/notify/preferences/categories", { category: "scheduled_task", enabled: false }));
             await waitFor(() => expect(addNotification).toHaveBeenCalledWith("“Scheduled task results” notifications are turned off. You can turn them back on in Notification Settings.", "success"));
+        });
+
+        it("offers no turn-off for a category the server keeps in the inbox", async () => {
+            renderPage();
+            await screen.findByText("Operations alerts");
+
+            for (const title of ["Disk almost full", "Approval answered"]) {
+                await openRowMenu(title);
+                const menu = await screen.findByRole("menu");
+                expect(within(menu).queryByRole("menuitem", { name: /^Turn off/ })).not.toBeInTheDocument();
+                await userEvent.setup().keyboard("{Escape}");
+            }
+        });
+
+        it("offers no turn-off when the server does not say whether a category always reaches the inbox", async () => {
+            mockGet.mockImplementation((url: string) => {
+                if (url.includes("/notify/inbox")) return Promise.resolve(categorizedInbox);
+                if (url.includes("/notify/preferences/categories")) return Promise.resolve({ ...categoriesResponse, data: [{ category: "scheduled_task", label: "Scheduled task results", enabled: true }] });
+                return Promise.resolve(prefsResponse);
+            });
+            renderPage();
+            await screen.findByText("Scheduled task results");
+
+            await openRowMenu("Nightly report");
+
+            const menu = await screen.findByRole("menu");
+            expect(within(menu).queryByRole("menuitem", { name: /^Turn off/ })).not.toBeInTheDocument();
         });
 
         it("warns when turning off a category fails", async () => {

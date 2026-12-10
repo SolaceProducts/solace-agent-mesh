@@ -22,6 +22,8 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+const templateSuffixEnv = "SAM_TEST_DB_TEMPLATE_SUFFIX"
+
 type Template struct {
 	dialect string
 	counter atomic.Int64
@@ -55,7 +57,7 @@ func NewTemplate(baseURL string, name string, migrateFn func(dbURL string) error
 		return nil, fmt.Errorf("connect to admin db: %w", err)
 	}
 
-	tmplName := "tmpl_" + name
+	tmplName := "tmpl_" + name + os.Getenv(templateSuffixEnv)
 
 	adminDB.Exec("DROP DATABASE IF EXISTS " + tmplName + " WITH (FORCE)") //nolint:errcheck
 

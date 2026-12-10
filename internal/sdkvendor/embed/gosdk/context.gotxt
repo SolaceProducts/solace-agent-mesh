@@ -58,6 +58,7 @@ type ToolContext struct {
 	statusFn func(string) error
 	llmFn    func(ctx context.Context, systemPrompt, userPrompt string, temperature float64) (string, error)
 	chatFn   func(ctx context.Context, messages []ChatMessage, opts ChatOptions) (*ChatResult, error)
+	speechFn func(ctx context.Context, req SpeechRequest) (*SpeechResult, error)
 }
 
 func (tc *ToolContext) SendStatus(message string) error {

@@ -17,6 +17,8 @@ import { Skeleton } from "@/ui/skeleton";
 import { MessageBanner } from "@/common";
 import { useIsMobile } from "@/hooks";
 
+import { AskAiButton } from "../AskAiButton";
+import type { UsageAskAiSubject } from "./askAiPrefill";
 import { ServedModelsCard } from "./ServedModelsCard";
 import { SubjectKpiRow } from "./SubjectKpiRow";
 import type { UsageDetailTarget } from "./usageDetailTarget";
@@ -34,7 +36,8 @@ interface UsageDetailPanelProps {
     periodLabel: string;
     today: string;
     onClose: () => void;
-    onGoToUsers?: () => void;
+    onGoToUsers?: (isSystemUser: boolean) => void;
+    onAskAi?: (subject: UsageAskAiSubject) => void;
 }
 
 function isThisMonthWindow(windowParams: UsageWindowParams): boolean {
@@ -62,7 +65,7 @@ function DetailLoadError({ error, onRetry }: Readonly<{ error: Error; onRetry: (
     );
 }
 
-function DetailBody({ target, windowParams, today, onGoToUsers }: Readonly<{ target: UsageDetailTarget; windowParams: UsageWindowParams; today: string; onGoToUsers?: () => void }>) {
+function DetailBody({ target, windowParams, today, onGoToUsers }: Readonly<{ target: UsageDetailTarget; windowParams: UsageWindowParams; today: string; onGoToUsers?: (isSystemUser: boolean) => void }>) {
     const query = useUsageDetail(target.kind, target.ref, windowParams);
     const now = useMemo(() => new Date(), []);
     const thisMonth = isThisMonthWindow(windowParams);
@@ -77,7 +80,7 @@ function DetailBody({ target, windowParams, today, onGoToUsers }: Readonly<{ tar
             <div className="flex flex-col gap-4">
                 {thisMonth ? (
                     <>
-                        {detail.budget && <BudgetStandingBanner name={detail.name ?? "This user"} budget={detail.budget} now={now} onGoToUsers={onGoToUsers} />}
+                        {detail.budget && <BudgetStandingBanner name={detail.name ?? "This user"} budget={detail.budget} now={now} onGoToUsers={onGoToUsers && (() => onGoToUsers(detail.user?.isSystemUser ?? false))} />}
                         <SpendVsBudget spend={detail.budget?.periodSpend ?? detail.totals.cost} budget={detail.budget} noBudgetLabel="No budget applies" className="rounded-sm border p-4" />
                     </>
                 ) : (
@@ -112,16 +115,23 @@ function DetailTitle({ target, windowParams }: Readonly<{ target: UsageDetailTar
     return <>{query.data?.name ?? fallback}</>;
 }
 
+function PanelAskAi({ target, windowParams, onAskAi }: Readonly<{ target: UsageDetailTarget; windowParams: UsageWindowParams; onAskAi: (subject: UsageAskAiSubject) => void }>) {
+    const { data } = useUsageDetail(target.kind, target.ref, windowParams);
+    const name = data && !isUnknownUser(target.kind, data as UsageUserDetail) ? (data.name ?? undefined) : undefined;
+    return <AskAiButton disabled={!data} onClick={() => onAskAi({ ...target, name })} />;
+}
+
 interface PanelContentProps {
     target: UsageDetailTarget;
     windowParams: UsageWindowParams;
     periodLabel: string;
     today: string;
     onClose: () => void;
-    onGoToUsers?: () => void;
+    onGoToUsers?: (isSystemUser: boolean) => void;
+    onAskAi?: (subject: UsageAskAiSubject) => void;
 }
 
-function PanelContent({ target, windowParams, periodLabel, today, onClose, onGoToUsers }: Readonly<PanelContentProps>) {
+function PanelContent({ target, windowParams, periodLabel, today, onClose, onGoToUsers, onAskAi }: Readonly<PanelContentProps>) {
     const titleId = useId();
     const title = useRef<HTMLHeadingElement>(null);
     const key = JSON.stringify(target);
@@ -149,9 +159,12 @@ function PanelContent({ target, windowParams, periodLabel, today, onClose, onGoT
                         {periodLabel}
                     </p>
                 </div>
-                <Button variant="ghost" tooltip="Close usage details" aria-label="Close usage details" onClick={onClose}>
-                    <X />
-                </Button>
+                <div className="flex shrink-0 items-center gap-2">
+                    {onAskAi && <PanelAskAi target={target} windowParams={windowParams} onAskAi={onAskAi} />}
+                    <Button variant="ghost" tooltip="Close usage details" aria-label="Close usage details" onClick={onClose}>
+                        <X />
+                    </Button>
+                </div>
             </div>
             <div className="@container min-h-0 flex-1 overflow-y-auto p-4">
                 <DetailBody key={key} target={target} windowParams={windowParams} today={today} onGoToUsers={onGoToUsers} />
@@ -160,7 +173,7 @@ function PanelContent({ target, windowParams, periodLabel, today, onClose, onGoT
     );
 }
 
-export function UsageDetailPanel({ target, windowParams, periodLabel, today, onClose, onGoToUsers }: Readonly<UsageDetailPanelProps>) {
+export function UsageDetailPanel({ target, windowParams, periodLabel, today, onClose, onGoToUsers, onAskAi }: Readonly<UsageDetailPanelProps>) {
     const [shown, setShown] = useState(target);
     if (target !== null && target !== shown) setShown(target);
     const opener = useRef<HTMLElement | null>(null);
@@ -177,7 +190,7 @@ export function UsageDetailPanel({ target, windowParams, periodLabel, today, onC
             isSidePanelOpen={target !== null}
             onClose={onClose}
             onCloseComplete={() => setShown(null)}
-            sidepanel={shown ? <PanelContent target={shown} windowParams={windowParams} periodLabel={periodLabel} today={today} onClose={onClose} onGoToUsers={onGoToUsers} /> : null}
+            sidepanel={shown ? <PanelContent target={shown} windowParams={windowParams} periodLabel={periodLabel} today={today} onClose={onClose} onGoToUsers={onGoToUsers} onAskAi={onAskAi} /> : null}
         />
     );
 }

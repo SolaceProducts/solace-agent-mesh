@@ -57,6 +57,12 @@ func TestConnectionDifferencesReportsEachSettingAlone(t *testing.T) {
 		{"ssl client key", func(c *ToolsetConfig) { c.SSLClientKey = "/k.pem" }, "ssl_config.client_key"},
 		{"ssl server name", func(c *ToolsetConfig) { c.SSLServerName = "sni" }, "ssl_config.server_name"},
 		{"headers", func(c *ToolsetConfig) { c.Headers = map[string]string{"X": "y"} }, "headers"},
+		{"aws sigv4 signing", func(c *ToolsetConfig) {
+			c.SigV4 = &AWSSigV4Config{Service: "context-mcp", Region: "us-east-1"}
+		}, "connection_params.auth"},
+		{"aws sigv4 role", func(c *ToolsetConfig) {
+			c.SigV4 = &AWSSigV4Config{Service: "context-mcp", Region: "us-east-1", RoleARN: "arn:aws:iam::111122223333:role/A"}
+		}, "connection_params.auth"},
 		{"manifest", func(c *ToolsetConfig) { c.Manifest = []ManifestTool{{Name: "t"}} }, "manifest"},
 		{"auth block present", func(c *ToolsetConfig) { withAuth(c, func(*toolauth.AuthConfig) {}) }, "auth"},
 		{"auth entry type", func(c *ToolsetConfig) { c.AuthType = "oauth2" }, "auth"},
@@ -217,7 +223,7 @@ func TestConnectionIdentityClassifiesEveryField(t *testing.T) {
 		"TerminateOnClose": "terminate_on_close", "SSLVerify": "ssl_config.verify",
 		"SSLCABundle": "ssl_config.ca_bundle", "SSLClientCert": "ssl_config.client_cert",
 		"SSLClientKey": "ssl_config.client_key", "SSLServerName": "ssl_config.server_name",
-		"Headers": "headers", "AuthType": "auth", "AuthConfig": "auth", "Manifest": "manifest",
+		"Headers": "headers", "SigV4": "connection_params.auth", "AuthType": "auth", "AuthConfig": "auth", "Manifest": "manifest",
 
 		"Timeout":        entryLevel,
 		"ToolName":       entryLevel,
@@ -229,6 +235,8 @@ func TestConnectionIdentityClassifiesEveryField(t *testing.T) {
 		"ClientID":       entryLevel,
 
 		"TrustAnnotations": entryLevel,
+		"FixedArguments":   entryLevel,
+		"dialContext":      entryLevel,
 	}
 	authFields := map[string]string{
 		"Type": "auth", "Scheme": "auth", "Credential": "auth", "CredentialKey": "auth", "ResourceURL": "auth",
@@ -338,5 +346,38 @@ func TestConnectionIdentityDigestCoversEveryField(t *testing.T) {
 				t.Errorf("%s does not change the digest: entries differing in it would share a client", f.name)
 			}
 		})
+	}
+}
+
+func TestConnectionIdentityWithoutSigV4EncodesAsBeforeSigV4Existed(t *testing.T) {
+	t.Parallel()
+	cfg, err := ParseToolsetConfig(map[string]any{
+		"tool_type":         "mcp",
+		"connection_params": map[string]any{"type": "streamable-http", "url": "https://mcp.example.com/mcp", "headers": map[string]any{"X-Tenant": "a"}},
+		"auth":              map[string]any{"type": "oauth2"},
+	})
+	if err != nil {
+		t.Fatalf("ParseToolsetConfig: %v", err)
+	}
+	id := reflect.ValueOf(cfg.connectionIdentity())
+	var legacyFields []reflect.StructField
+	for i := range id.NumField() {
+		if f := id.Type().Field(i); f.Name != "SigV4" {
+			legacyFields = append(legacyFields, f)
+		}
+	}
+	legacy := reflect.New(reflect.StructOf(legacyFields)).Elem()
+	for i := range legacy.NumField() {
+		legacy.Field(i).Set(id.FieldByName(legacy.Type().Field(i).Name))
+	}
+	var got, want strings.Builder
+	if err := writeCanonical(&got, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeCanonical(&want, legacy); err != nil {
+		t.Fatal(err)
+	}
+	if got.String() != want.String() {
+		t.Errorf("an identity without SigV4 encodes differently from the pre-SigV4 shape, so every client ID changes on upgrade:\n got %s\nwant %s", got.String(), want.String())
 	}
 }

@@ -164,6 +164,8 @@ export const Empty: Story = {
         const canvas = within(canvasElement);
         const startNewChatNoChatsButton = await canvas.findByTestId("startNewChatButtonNoChats");
         expect(startNewChatNoChatsButton).toBeVisible();
+        expect(startNewChatNoChatsButton).toHaveAccessibleName("New Chat");
+        expect(await canvas.findByTestId("startNewChatButton")).toHaveAccessibleName("New Chat");
     },
 };
 

@@ -21,6 +21,7 @@ func warmCache(e *DAGExecutor) {
 }
 
 func TestLaunchMapIteration_WorkflowTargetUnresolvedFailsFast(t *testing.T) {
+	t.Parallel()
 	template := &NodeConfig{ID: "detect_one", Type: "workflow", WorkflowName: "DetectCountsFromUrl"}
 	mapNode := &NodeConfig{ID: "fan", Type: "map", TemplateNode: "detect_one", ItemsExpression: "{{workflow.input.urls}}"}
 	nodes := []*NodeConfig{mapNode, template}
@@ -60,6 +61,7 @@ func TestLaunchMapIteration_WorkflowTargetUnresolvedFailsFast(t *testing.T) {
 }
 
 func TestDispatchLoopIteration_WorkflowTargetUnresolvedFailsFast(t *testing.T) {
+	t.Parallel()
 	body := &NodeConfig{ID: "refine_step", Type: "workflow", WorkflowName: "RefineSubWorkflow"}
 	loopNode := &NodeConfig{ID: "refine", Type: "loop", BodyNode: "refine_step", Condition: "false", MaxIterations: 3}
 	nodes := []*NodeConfig{loopNode, body}
@@ -105,6 +107,7 @@ func assertNotPublishedToCandidates(t *testing.T, brk *capturingBroker, namespac
 }
 
 func TestLaunchMapIteration_AmbiguousTargetFailsFast(t *testing.T) {
+	t.Parallel()
 	template := &NodeConfig{ID: "decide_one", Type: "agent", AgentName: "decider"}
 	mapNode := &NodeConfig{ID: "fan", Type: "map", TemplateNode: "decide_one", ItemsExpression: "{{workflow.input.urls}}"}
 	nodes := []*NodeConfig{mapNode, template}
@@ -139,6 +142,7 @@ func TestLaunchMapIteration_AmbiguousTargetFailsFast(t *testing.T) {
 }
 
 func TestDispatchLoopIteration_AmbiguousTargetFailsFast(t *testing.T) {
+	t.Parallel()
 	body := &NodeConfig{ID: "decide_step", Type: "agent", AgentName: "decider"}
 	loopNode := &NodeConfig{ID: "refine", Type: "loop", BodyNode: "decide_step", Condition: "false", MaxIterations: 3}
 	nodes := []*NodeConfig{loopNode, body}
@@ -164,6 +168,7 @@ func TestDispatchLoopIteration_AmbiguousTargetFailsFast(t *testing.T) {
 }
 
 func TestDispatchAgentNode_YamlAuthoredParentPublishesPlainName(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{{ID: "call_child", Type: "workflow", WorkflowName: "SiblingWorkflow"}}
 	cfg := &WorkflowConfig{Name: "ParentWorkflow", Namespace: "test-ns", Nodes: nodes}
 	dag, err := BuildDependencyGraph(nodes)
@@ -192,6 +197,7 @@ func TestDispatchAgentNode_YamlAuthoredParentPublishesPlainName(t *testing.T) {
 }
 
 func TestRoutableWorkflowTargetReason_Exemptions(t *testing.T) {
+	t.Parallel()
 	instanceTarget := a2a.InstanceName(a2a.KindWorkflow, "019f910e-7e42-737a-87eb-c300c9672a4e")
 
 	cases := []struct {

@@ -60,8 +60,15 @@ def _git(*args: str) -> str:
 
 
 def _show(ref: str, path: str) -> str | None:
-    result = subprocess.run(["git", "show", f"{ref}:{path}"], cwd=ROOT, capture_output=True, text=True)
-    return result.stdout if result.returncode == 0 else None
+    """The file at ref, or None only when that commit has no such file.
+
+    Any other failure to read it (a blob a partial clone cannot fetch) raises, since an unread file would compare as a
+    changed one.
+    """
+    exists = subprocess.run(["git", "cat-file", "-e", f"{ref}:{path}"], cwd=ROOT, capture_output=True)
+    if exists.returncode != 0:
+        return None
+    return _git("show", f"{ref}:{path}")
 
 
 def main(argv: list[str]) -> int:

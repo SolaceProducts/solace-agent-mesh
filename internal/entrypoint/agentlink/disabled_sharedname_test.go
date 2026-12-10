@@ -43,18 +43,17 @@ func TestAnotherPublisherOfTheAgentsNameIsReportedOnce(t *testing.T) {
 	logs := captureLogs(t)
 	r, c := connectedRig(t, nil)
 	c.send(map[string]any{"type": typeDescribe, "agent": map[string]any{"description": "claims"}})
-	const warning = "agent link agent shares its name with another agent on the mesh"
 	waitFor(t, func() bool { return len(r.core.AgentRegistry().InstanceIDs(agentName)) == 1 })
 
 	r.adapter.sweepOnce(time.Now())
-	if n := logs.count(warning); n != 0 {
+	if n := logs.count(yieldedItsName); n != 0 {
 		t.Fatalf("the link's own card was reported as another agent %d times", n)
 	}
 
 	r.core.AgentRegistry().AddOrUpdateInstance(a2a.AgentCard{Name: agentName, URL: "solace:native"}, "claims-assistant-7f9c")
 	r.adapter.sweepOnce(time.Now())
 	r.adapter.sweepOnce(time.Now())
-	if n := logs.count(warning); n != 1 {
+	if n := logs.count(yieldedItsName); n != 1 {
 		t.Fatalf("another publisher of the name was reported %d times", n)
 	}
 }

@@ -1,6 +1,6 @@
 ---
 name: sam-entrypoints
-description: Use when making Solace Agent Mesh agents reachable from outside — chatting with agents from Slack or Microsoft Teams, exposing agents as MCP tools to Claude Code/Cursor/other MCP clients, triggering agents or workflows from Solace event mesh topics, receiving inbound HTTP webhooks from GitHub or CI pipelines, letting an agent built outside Agent Mesh (LangGraph, CrewAI, custom code, the link SDK) join the mesh over an agent link, or securing an entrypoint with OAuth/OIDC (Keycloak, dynamic client registration, PKCE) — and when creating, deploying, or troubleshooting entrypoints. Not for the agent reaching OUT to external systems (sam-connectors no-code, sam-tools-and-skills custom code), authoring the agent itself (sam-author-agent), or the built-in web chat UI, which needs no entrypoint setup.
+description: Use when making Solace Agent Mesh agents reachable from outside — chatting with agents from Slack, Microsoft Teams or Google Chat, exposing agents as MCP tools to Claude Code/Cursor/other MCP clients, triggering agents or workflows from Solace event mesh topics, receiving inbound HTTP webhooks from GitHub or CI pipelines, letting an agent built outside Agent Mesh (LangGraph, CrewAI, custom code, the link SDK) join the mesh over an agent link, or securing an entrypoint with OAuth/OIDC (Keycloak, dynamic client registration, PKCE) — and when creating, deploying, or troubleshooting entrypoints. Not for the agent reaching OUT to external systems (sam-connectors no-code, sam-tools-and-skills custom code), authoring the agent itself (sam-author-agent), or the built-in web chat UI, which needs no entrypoint setup.
 ---
 
 # sam-entrypoints
@@ -17,6 +17,7 @@ A platform-managed resource: name, optional **slug**, type, and type-specific co
 |---|---|---|
 | People chatting from Slack channels/DMs | `slack` | GA — **Socket Mode only** (no public URL needed) |
 | People chatting from Microsoft Teams | `teams` | GA — Bot Framework webhook (needs public URL) |
+| People chatting from Google Chat DMs, group chats, and spaces | `google_chat` | Early access — the Chat app posts events over HTTPS (needs public URL) |
 | Broker events triggering an agent or workflow | `event_mesh` | GA |
 | MCP clients (Claude Code, Cursor…) calling your agents as tools | `mcp` | Early access |
 | Inbound HTTP requests from external systems (GitHub, CI pipelines) — fire-and-forget, no session, no response back | `webhook` | GA |
@@ -36,7 +37,7 @@ Say the maturity plainly — never present an early-access type as GA. The web c
 
 ## Routing inbound traffic to an agent
 
-Each type has one routing mechanism — don't invent others: Slack/Teams route by an inline `@AgentName` mention, else `default_agent_name`; the event-mesh entrypoint routes per **event rule** (target agent *or* workflow); the webhook entrypoint routes to one pre-configured target chosen by `targetType` (`agent` | `workflow`) plus the matching `targetAgentName` / `targetWorkflowName` — exactly one target name, never both, and callers cannot override it; the MCP entrypoint routes by which tool the client called. Chat threads map to Agent Mesh sessions automatically — webhook requests are sessionless and never do. The `agent_link` entrypoint routes nothing in: it hosts third-party agents, which then receive tasks like any agent on the mesh.
+Each type has one routing mechanism — don't invent others: Slack/Teams/Google Chat route by an inline `@AgentName` mention, else `default_agent_name`; the event-mesh entrypoint routes per **event rule** (target agent *or* workflow); the webhook entrypoint routes to one pre-configured target chosen by `targetType` (`agent` | `workflow`) plus the matching `targetAgentName` / `targetWorkflowName` — exactly one target name, never both, and callers cannot override it; the MCP entrypoint routes by which tool the client called. Chat threads map to Agent Mesh sessions automatically — webhook requests are sessionless and never do. The `agent_link` entrypoint routes nothing in: it hosts third-party agents, which then receive tasks like any agent on the mesh.
 
 ## Hard rules (each counters an observed failure)
 
@@ -55,7 +56,7 @@ Each type has one routing mechanism — don't invent others: Slack/Teams route b
 
 | Topic | File |
 |---|---|
-| Slack and Teams entrypoints — fields, external prerequisites, routing | [references/chat-entrypoints.md](references/chat-entrypoints.md) |
+| Slack, Teams, and Google Chat entrypoints — fields, external prerequisites, routing | [references/chat-entrypoints.md](references/chat-entrypoints.md) |
 | Event-mesh entrypoint — broker connection, event rules, outputs, acks | [references/event-mesh-entrypoint.md](references/event-mesh-entrypoint.md) |
 | MCP entrypoint — exposing agents, tool naming, four auth modes, OAuth/Keycloak, client setup | [references/mcp-entrypoint.md](references/mcp-entrypoint.md) |
 | Agent link entrypoint — third-party agents joining the mesh, link agents, tokens, platform-managed and runtime-file paths | [references/agent-link-entrypoint.md](references/agent-link-entrypoint.md) |

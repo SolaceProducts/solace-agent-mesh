@@ -26,6 +26,7 @@ func (v samTokenVerifier) Verify(rawToken string) (auth.TokenClaims, error) {
 		Roles:          claims.Roles,
 		Scopes:         claims.Scopes,
 		PlatformUserID: claims.PlatformUserID,
+		AuthMethod:     claims.AuthMethod,
 	}, nil
 }
 

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -115,6 +116,10 @@ func (c *Client) do(ctx context.Context, method, path string, body, into any) er
 
 func (c *Client) doDeploy(ctx context.Context, path string, body, into any) error {
 	return c.doWith(ctx, c.deployHTTP, http.MethodPost, path, body, into)
+}
+
+func (c *Client) deleteOnDeployClient(ctx context.Context, r platformResource, id string) error {
+	return c.doWith(ctx, c.deployHTTP, http.MethodDelete, r.apiPath()+"/"+url.PathEscape(id), nil, nil)
 }
 
 func (c *Client) doWith(ctx context.Context, hc *http.Client, method, path string, body, into any) error {

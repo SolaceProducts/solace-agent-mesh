@@ -7,10 +7,16 @@ package httpsse
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
+
+	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/store"
 )
 
 type levelByErrorID struct {
@@ -57,6 +63,7 @@ func TestWriteErrorLogLevel(t *testing.T) {
 		{"not found", "errid-404", 404, slog.LevelWarn},
 		{"conflict", "errid-409", 409, slog.LevelWarn},
 		{"server error", "errid-500", 500, slog.LevelError},
+		{"client closed request", "errid-499", statusClientClosed, slog.LevelDebug},
 	}
 	for _, tc := range cases {
 		writeErrorWithID(httptest.NewRecorder(), tc.status, "boom", tc.errID)
@@ -68,5 +75,70 @@ func TestWriteErrorLogLevel(t *testing.T) {
 		if got := capture.levels[tc.errID]; got != tc.want {
 			t.Errorf("status %d (%s): logged at %v, want %v", tc.status, tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestServerFailureWhenClientIsGone(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		err        error
+		wantStatus int
+		wantError  bool
+	}{
+		{"client canceled", context.Canceled, statusClientClosed, false},
+		{"client canceled mid query", fmt.Errorf("TaskRepo.Search: %w", context.Canceled), statusClientClosed, false},
+		{"server error", errors.New("connection refused"), http.StatusInternalServerError, true},
+		{"server deadline", fmt.Errorf("TaskRepo.Search: %w", context.DeadlineExceeded), http.StatusInternalServerError, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			handlerLogger, handlerLogs := newCapturingLogger()
+			rec := httptest.NewRecorder()
+			writeInternalError(rec, handlerLogger, msgInternalErr, "search tasks error", tc.err)
+			if rec.Code != tc.wantStatus {
+				t.Errorf("writeInternalError status = %d, want %d", rec.Code, tc.wantStatus)
+			}
+			if got := strings.Contains(handlerLogs.String(), "level=ERROR"); got != tc.wantError {
+				t.Errorf("writeInternalError logged ERROR = %v, want %v: %q", got, tc.wantError, handlerLogs.String())
+			}
+
+			failureLogger, failureLogs := newCapturingLogger()
+			fail := logFailure(failureLogger, http.StatusInternalServerError, sessionListFailedMsg, "list sessions", tc.err)
+			if fail.status != tc.wantStatus {
+				t.Errorf("logFailure status = %d, want %d", fail.status, tc.wantStatus)
+			}
+			if got := strings.Contains(failureLogs.String(), "level=ERROR"); got != tc.wantError {
+				t.Errorf("logFailure logged ERROR = %v, want %v: %q", got, tc.wantError, failureLogs.String())
+			}
+		})
+	}
+}
+
+func TestSearchTasksWhenClientCancels(t *testing.T) {
+	adapter, core, _, _, _ := setupTestAdapterWithDB(t)
+	logger, logs := newCapturingLogger()
+	th := &taskHandler{
+		core:      adapter.core,
+		taskRepo:  store.NewTaskRepo(core.Store()),
+		eventRepo: store.NewTaskEventRepo(core.Store()),
+		sessRepo:  store.NewSessionRepo(core.Store()),
+		logger:    logger,
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/tasks", th.handleList)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/tasks", nil))
+
+	if rec.Code != statusClientClosed {
+		t.Errorf("status = %d, want %d", rec.Code, statusClientClosed)
+	}
+	if strings.Contains(logs.String(), "level=ERROR") {
+		t.Errorf("a client that went away was logged at ERROR: %q", logs.String())
 	}
 }

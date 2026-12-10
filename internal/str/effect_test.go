@@ -201,9 +201,9 @@ tools:
     effect: read_only
 `)
 	p := NewPackageProcessor(dir, captureLogger(new(bytes.Buffer)))
-	tools, errs := p.processPackage(t.Context(), dir, "orders")
-	if len(errs) > 0 || len(tools) != 1 {
-		t.Fatalf("processPackage = %d tools, errors %v; want 1 tool", len(tools), errs)
+	tools, errs, loadErr := p.processPackage(t.Context(), dir, "orders")
+	if loadErr != nil || len(errs) > 0 || len(tools) != 1 {
+		t.Fatalf("processPackage = %d tools, errors %v, load error %v; want 1 tool", len(tools), errs, loadErr)
 	}
 	if tools[0].effect != remotetool.EffectReadOnly {
 		t.Fatalf("processed effect = %q, want read_only", tools[0].effect)

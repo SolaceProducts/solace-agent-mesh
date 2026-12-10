@@ -81,7 +81,7 @@ func (f *fakeSignalHandler) CheckStoredCredential(context.Context, *tool.Context
 	return f.stored
 }
 
-func (f *fakeSignalHandler) BuildAuthSignal(_ context.Context, toolCtx *tool.Context) (*a2a.AuthenticationRequiredData, error) {
+func (f *fakeSignalHandler) BeginConnectFlow(_ context.Context, toolCtx *tool.Context) (*a2a.AuthenticationRequiredData, error) {
 	f.lastBegin = toolCtx
 	return &a2a.AuthenticationRequiredData{
 		Type:                      string(a2a.SignalAuthenticationRequired),

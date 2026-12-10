@@ -1,0 +1,61 @@
+test_case_id: "spend_tool_describe_image_001"
+description: "TestAgent calls describe_image, whose vision call runs on the agent's model and is booked to the tool."
+tags: ["spend", "image_tools"]
+skip_intermediate_events: true
+
+setup_artifacts:
+  - filename: "test_image.png"
+    mime_type: "image/png"
+    content_base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/wcAAwAB/epv2AAAAABJRU5ErkJggg=="
+
+gateway_input:
+  target_agent_name: "TestAgent"
+  user_identity: "spend_user@example.com"
+  prompt:
+    parts:
+      - text: "Describe the image test_image.png"
+
+llm_interactions:
+  - static_response:
+      choices:
+        - message:
+            role: "assistant"
+            tool_calls:
+              - id: "call_describe_image"
+                type: "function"
+                function:
+                  name: "describe_image"
+                  arguments: '{"input_image": "test_image.png"}'
+      usage: {prompt_tokens: 100, completion_tokens: 11, total_tokens: 111}
+
+  - static_response:
+      choices:
+        - message:
+            role: "assistant"
+            content: "A single red pixel."
+      usage: {prompt_tokens: 200, completion_tokens: 22, total_tokens: 222}
+
+  - static_response:
+      choices:
+        - message:
+            role: "assistant"
+            content: "The image is a single red pixel."
+      usage: {prompt_tokens: 300, completion_tokens: 33, total_tokens: 333}
+
+expected_gateway_output:
+  - type: "final_response"
+    kind: task
+    id: '*'
+    contextId: session_spend_tool_describe_image_001
+    status:
+      state: "completed"
+      message:
+        kind: message
+        messageId: '*'
+        role: agent
+        parts:
+          - type: "text"
+            text_contains:
+              - "single red pixel"
+
+expected_artifacts: []

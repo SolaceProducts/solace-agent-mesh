@@ -46,10 +46,11 @@ const builtinVolumeToolsetID = "builtin_volume_tools"
 
 const volumeToolsGuidance = `
 **Volume Tools guidance** (only when builtin_volume_tools is selected)
-- This toolset gives the agent a persistent, mounted **workspace volume** it can read, write, search, and manage files in; files persist across turns within a session. Select it for agents that work over a set of files, a repository, or a document collection across multiple steps (e.g. "organize my notes", "explore a codebase", "draft and revise documents") — not for one-off single-file hand-offs.
-- When you select it, write the systemPrompt so the agent uses the tools explicitly: volume_write and volume_append to create or update files, volume_read to read them back, and volume_list, volume_glob, and volume_grep to explore. All paths are relative to the mounted workspace, and content the agent writes is available to it on later turns.
-- The agent also needs a **workspace volume attached** — a volume slot bound to the tools' "workspace" param. This is configured in the builder after generation; note in the systemPrompt that the agent operates within its attached workspace.
-- Prefer builtin_artifact_tools when the agent only needs to return individual files to the user; use volume tools when it needs a persistent working directory with many files.
+- This toolset gives the agent a mounted **workspace volume**, a folder of files owned by the user it runs for, that it can read, write, search, and manage. Select it for agents that work over a set of files across multiple steps (e.g. "organize my notes", "explore a codebase", "draft and revise documents"), not for one-off single-file hand-offs.
+- How long the files last depends on the volume slot bound to the tools' "workspace" param. You do not set the slot or the binding, and the Builder does not save them: they are set afterwards with declarative configuration, and until "workspace" is bound to a slot the volume tools fail with no workspace. An auto_create slot gives each chat its own new volume, kept until its ttl passes after its last use. A prompt_user slot asks the user in the web UI to pick one of their own volumes for the chat. A static slot always attaches one named volume, and only the user who owns it can use the agent with it. Files in a prompt_user or static volume carry over between chats. Do not promise the user more than the slot gives: without knowing the slot, say the agent works in its attached workspace, not that files are kept forever.
+- When you select it, write the systemPrompt so the agent uses the tools explicitly: volume_write and volume_append to create or update files, volume_read to read them back, and volume_list, volume_glob, and volume_grep to explore. All paths are relative to the mounted workspace.
+- Depending on how the deployment stores volumes, a tool call's file changes may be saved only when the call succeeds. If a result says a volume change was not saved (for example a conflict with another change to the same file, or a full quota), the agent should tell the user or redo the change, not assume the file was written.
+- Prefer builtin_artifact_tools when the agent only needs to return individual files to the user; use volume tools when it needs a working folder with many files.
 `
 
 func toolsetsInclude(toolsets []toolsetDefinition, id string) bool {
@@ -156,15 +157,25 @@ func newAIAssistantServiceWithResolver(resolver llmClientResolver, agentRepo *st
 	}
 }
 
-func (s *AIAssistantService) GenerateAgent(ctx context.Context, req GenerateAgentRequest, userID, clientSurface string) (*GenerateAgentResponse, error) {
+func (s *AIAssistantService) GenerateAgent(ctx context.Context, req GenerateAgentRequest, userID, clientSurface string) (result *GenerateAgentResponse, err error) {
 	if len(req.Description) < 10 || len(req.Description) > 1000 {
 		return nil, &ValidationError{Message: "description must be between 10 and 1000 characters"}
 	}
 
-	existingAgents, _ := s.agentRepo.GetAll(ctx)
-	agentNames := make([]string, 0, len(existingAgents))
-	for _, a := range existingAgents {
-		agentNames = append(agentNames, a.Name)
+	ctx, span := beginAIAssistantSpan(ctx, userID)
+	err = errAssistantPanicked
+	defer func() { endAIAssistantSpan(span, err) }()
+	return s.generateAgent(ctx, req, clientSurface)
+}
+
+func (s *AIAssistantService) generateAgent(ctx context.Context, req GenerateAgentRequest, clientSurface string) (*GenerateAgentResponse, error) {
+	takenNames, namesErr := agentNamesFrom(ctx, s.agentRepo.GetAll)
+	if namesErr != nil {
+		return nil, fmt.Errorf("list the agent names: %w", namesErr)
+	}
+	agentNames, namesErr := agentNamesFrom(ctx, s.agentRepo.GetAllDisplayed)
+	if namesErr != nil {
+		return nil, fmt.Errorf("list the agent names: %w", namesErr)
 	}
 
 	connectors, _ := s.connectorRepo.GetAll(ctx)
@@ -247,7 +258,7 @@ func (s *AIAssistantService) GenerateAgent(ctx context.Context, req GenerateAgen
 			"contentLen", len(resp.Content))
 	}
 
-	result.Name = ensureUniqueName(result.Name, agentNames)
+	result.Name = ensureUniqueName(result.Name, takenNames)
 
 	validConnectorIDs := make(map[string]bool)
 	for _, c := range connectors {
@@ -268,6 +279,18 @@ func (s *AIAssistantService) GenerateAgent(ctx context.Context, req GenerateAgen
 	result.ModelProvider = chooseModelProvider(result.ModelProvider, configuredModels)
 
 	return result, nil
+}
+
+func agentNamesFrom(ctx context.Context, list func(context.Context) ([]*store.Agent, error)) ([]string, error) {
+	agents, err := list(ctx)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(agents))
+	for _, a := range agents {
+		names = append(names, a.Name)
+	}
+	return names, nil
 }
 
 type configuredModelHint struct {

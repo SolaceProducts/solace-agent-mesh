@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -63,6 +65,7 @@ type isolatedInvocation struct {
 	resources      IsolatedResources
 	toolURL        string
 	runnerArgs     []byte
+	span           trace.Span
 
 	deadlineSeconds int
 }

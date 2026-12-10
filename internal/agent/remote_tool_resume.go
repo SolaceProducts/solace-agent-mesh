@@ -33,15 +33,36 @@ func (a *Agent) resumeOrphanRemoteToolReply(corrID string, payload []byte) bool 
 }
 
 func (a *Agent) remoteToolReplyAdoption(corrID string, payload []byte) orphanAdoption {
+	return remoteToolReplyAdoptionWith(corrID, payload, a.remoteToolReplyResult)
+}
+
+func (a *Agent) queuedRemoteToolReplyAdoption(corrID string, payload []byte) orphanAdoption {
+	return remoteToolReplyAdoptionWith(corrID, payload, a.queuedRemoteToolReplyResult)
+}
+
+func remoteToolReplyAdoptionWith(corrID string, payload []byte, resultOf func(*session.PendingCall, []byte) *tool.Result) orphanAdoption {
 	reply := bytes.Clone(payload)
 	return orphanAdoption{
 		corrID: corrID,
 		source: "remote tool reply",
 		kinds:  []string{session.PendingKindRemoteTool},
 		result: func(pending *session.PendingCall) (*tool.Result, error) {
-			return a.remoteToolReplyResult(pending, reply), nil
+			return resultOf(pending, reply), nil
 		},
 	}
+}
+
+func (a *Agent) queuedRemoteToolReplyResult(pending *session.PendingCall, reply []byte) *tool.Result {
+	if _, registered := a.tools.GetTool(pending.ToolName).(*remote.Tool); registered {
+		return a.remoteToolReplyResult(pending, reply)
+	}
+	logger := a.logger.With("traceID", pending.TraceID, "taskID", pending.TaskID, "corrID", pending.CorrID, "tool", pending.ToolName)
+	if remote.ReplyOfUnregisteredToolMayBeRetried(reply) {
+		logger.Debug("leaving a remote tool failure from the request queue unrecorded: its tool is not registered on this replica, and the replica that made the call may retry it; the reaper resolves the call if that replica is gone")
+		return nil
+	}
+	logger.Debug("building a remote tool's result from its reply alone: the reply came from the request queue and its tool is not registered on this replica")
+	return remote.ResultFromReplyOfTool(pending.ToolName, reply)
 }
 
 func (a *Agent) remoteToolReplyResult(pending *session.PendingCall, reply []byte) *tool.Result {
@@ -142,5 +163,11 @@ func (a *Agent) endCancelledWaitsOfStoredTask(state *TaskExecutionState, dispatc
 		a.reportDeliveredRemoteToolCall(ctx, pc.ToolName, caller.Caller(), state.OriginalSessionID, state.UserProps.TraceID, startedAt,
 			tool.Error(remoteCallEndedBeforeReplyMessage))
 	}
-	a.endCancelledApprovals(state, pausedApprovalToolNames(state))
+	for _, pc := range openPeerCalls(state) {
+		a.cancelStoredPeerCall(ctx, storedPeerCall{
+			delegatedTo: pc.DelegatedTo, toolName: pc.ToolName, subTaskID: pc.SubTaskID,
+			parentTaskID: state.TaskID, traceID: state.UserProps.TraceID,
+		})
+	}
+	a.endCancelledApprovals(state, pausedApprovalsOf(state))
 }

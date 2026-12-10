@@ -27,6 +27,12 @@ type bundledToolSchemaEntry struct {
 }
 
 func parseSkillBundledToolSchemas(skillName string, bundledTools *string) map[string][]configSchemaField {
+	out := parseSkillBundledTools(skillName, bundledTools)
+	maps.DeleteFunc(out, func(_ string, schema []configSchemaField) bool { return len(schema) == 0 })
+	return out
+}
+
+func parseSkillBundledTools(skillName string, bundledTools *string) map[string][]configSchemaField {
 	out := map[string][]configSchemaField{}
 	if bundledTools == nil || *bundledTools == "" {
 		return out
@@ -37,7 +43,7 @@ func parseSkillBundledToolSchemas(skillName string, bundledTools *string) map[st
 	}
 	prefix := skillName + skillBundledToolSep
 	for _, e := range entries {
-		if e.ToolName == "" || len(e.ConfigSchema) == 0 {
+		if e.ToolName == "" {
 			continue
 		}
 		key := strings.TrimPrefix(e.ToolName, prefix)
@@ -150,9 +156,15 @@ func (s *SkillService) PatchConfig(ctx context.Context, skillID string, req Skil
 		return nil, err
 	}
 
-	schemasByTool := parseSkillBundledToolSchemas(sk.Name, sk.BundledTools)
+	schemasByTool := parseSkillBundledTools(sk.Name, sk.BundledTools)
 
-	if details := validateSkillPatchValues(req.Values, schemasByTool); len(details) > 0 {
+	aliasDetails, err := toolModelAliasDetails(ctx, store.NewModelConfigRepo(s.db), req.Values)
+	if err != nil {
+		return nil, err
+	}
+	details := validateSkillPatchValues(req.Values, schemasByTool)
+	mergeFieldDetails(details, "", aliasDetails)
+	if len(details) > 0 {
 		return nil, &ValidationError{Message: "invalid skill configuration values", Details: details}
 	}
 
@@ -277,19 +289,8 @@ func validateSkillPatchValues(values map[string]map[string]any, schemasByTool ma
 			details[toolName] = append(details[toolName], "unknown bundled tool for this skill")
 			continue
 		}
-		schemaByKey := map[string]configSchemaField{}
-		for _, f := range toolSchema {
-			schemaByKey[f.Key] = f
-		}
-		for key, val := range vals {
-			entry, ok := schemaByKey[key]
-			if !ok {
-				details[toolName+"."+key] = append(details[toolName+"."+key], "unknown configuration field for this bundled tool")
-				continue
-			}
-			if msg := validateConfigValueType(entry, val); msg != "" {
-				details[toolName+"."+key] = append(details[toolName+"."+key], msg)
-			}
+		for key, msg := range toolFieldProblems(schemaFieldsByKey(toolSchema), vals, unknownBundledToolFieldMsg) {
+			details[toolName+"."+key] = append(details[toolName+"."+key], msg)
 		}
 	}
 	return details
@@ -331,12 +332,9 @@ func (s *SkillService) mergeSkillConfigTool(toolName string, incoming, existingT
 		}
 	}
 
-	schemaByKey := map[string]struct{}{}
-	for _, f := range toolSchema {
-		schemaByKey[f.Key] = struct{}{}
-	}
+	schemaByKey := schemaFieldsByKey(toolSchema)
 	for k := range merged {
-		if _, ok := schemaByKey[k]; !ok {
+		if isOrphanToolField(schemaByKey, k) {
 			s.logger.Debug("skill config: dropping orphan key", "skillID", skillID, "tool", toolName, "key", k)
 			delete(merged, k)
 		}

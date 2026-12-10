@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+
+	"github.com/SolaceProducts/solace-agent-mesh/internal/dbutil"
 )
 
 var (
@@ -142,5 +144,56 @@ func TestSystemUserToolAuth_ADisconnectOfACredentialWithNoRowIsRecorded(t *testi
 	}
 	if got, _ := listedRow(t, db, nightlySyncDrive); cmp.Diff(want, got) != "" {
 		t.Errorf("row after a disconnect with no begin mismatch (-want +got):\n%s", cmp.Diff(want, got))
+	}
+}
+
+func TestListPrincipalToolAuth_ListsEveryAgentOfThePrincipalAndNoOther(t *testing.T) {
+	db := TestDB(t)
+	ctx := t.Context()
+	nightlySyncOrders := SystemUserToolAuthKey{Principal: "system:nightly-sync", AgentName: "orders_agent", CredentialKey: "sap"}
+	for _, key := range []SystemUserToolAuthKey{nightlySyncJira, weeklyDigestDrive, nightlySyncOrders, nightlySyncDrive} {
+		if err := BeginSystemUserToolAuth(ctx, db, key, "alice@example.com", 1000, "ref-"+key.AgentName+"-"+key.CredentialKey+"-"+key.Principal); err != nil {
+			t.Fatalf("BeginSystemUserToolAuth(%+v): %v", key, err)
+		}
+	}
+
+	rows, err := ListPrincipalToolAuth(ctx, db, "system:nightly-sync")
+	if err != nil {
+		t.Fatalf("ListPrincipalToolAuth: %v", err)
+	}
+	got := make([]SystemUserToolAuthKey, len(rows))
+	for i, row := range rows {
+		got[i] = SystemUserToolAuthKey{Principal: row.Principal, AgentName: row.AgentName, CredentialKey: row.CredentialKey}
+	}
+	if diff := cmp.Diff([]SystemUserToolAuthKey{nightlySyncOrders, nightlySyncDrive, nightlySyncJira}, got); diff != "" {
+		t.Errorf("rows of system:nightly-sync mismatch (-want +got):\n%s", diff)
+	}
+
+	none, err := ListPrincipalToolAuth(ctx, db, "system:no-such-account")
+	if err != nil || len(none) != 0 {
+		t.Errorf("ListPrincipalToolAuth(unknown principal) = %+v, %v; want none", none, err)
+	}
+}
+
+func TestDeletePrincipalToolAuthInTx_DeletesEveryRowOfThePrincipalAndNoOther(t *testing.T) {
+	db := TestDB(t)
+	ctx := t.Context()
+	for _, key := range []SystemUserToolAuthKey{nightlySyncJira, weeklyDigestDrive, nightlySyncDrive} {
+		if err := BeginSystemUserToolAuth(ctx, db, key, "alice@example.com", 1000, "ref-"+key.CredentialKey+"-"+key.Principal); err != nil {
+			t.Fatalf("BeginSystemUserToolAuth(%+v): %v", key, err)
+		}
+	}
+
+	if err := db.WithTx(ctx, func(tx *dbutil.Tx) error {
+		return DeletePrincipalToolAuthInTx(ctx, tx, "system:nightly-sync")
+	}); err != nil {
+		t.Fatalf("DeletePrincipalToolAuthInTx: %v", err)
+	}
+
+	if rows, err := ListPrincipalToolAuth(ctx, db, "system:nightly-sync"); err != nil || len(rows) != 0 {
+		t.Errorf("rows of the deleted principal = %+v, %v; want none", rows, err)
+	}
+	if rows, err := ListPrincipalToolAuth(ctx, db, weeklyDigestDrive.Principal); err != nil || len(rows) != 1 {
+		t.Errorf("rows of another principal = %+v, %v; want its one row kept", rows, err)
 	}
 }

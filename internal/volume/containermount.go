@@ -33,6 +33,17 @@ func DefaultHostMountScope() string {
 	return home
 }
 
+func MapResolvedHostToContainer(scope, hostPath string) (string, error) {
+	return MapHostToContainer(resolvedHostPath(scope), resolvedHostPath(hostPath))
+}
+
+func resolvedHostPath(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return filepath.Clean(path)
+}
+
 func MapHostToContainer(scope, hostPath string) (string, error) {
 	if scope == "" {
 		return "", fmt.Errorf("host mount scope is empty (set %s or configure container.host_mount_scope)", scopeEnvOverride)

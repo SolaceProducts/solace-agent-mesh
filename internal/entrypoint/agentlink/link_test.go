@@ -19,6 +19,7 @@ import (
 )
 
 func TestAWrongOrMissingTokenIsRefusedBeforeTheUpgrade(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	for _, tok := range []string{"", "not-the-token"} {
 		_, resp, err := r.dial(agentName, tok)
@@ -30,6 +31,7 @@ func TestAWrongOrMissingTokenIsRefusedBeforeTheUpgrade(t *testing.T) {
 }
 
 func TestAnAgentCannotAnswerATaskItWasNotGiven(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	answers := r.listen(responseTopic("T9"))
 	c.send(map[string]any{"type": typeResult, "taskId": "T9", "state": stateCompleted, "text": "done"})
@@ -38,6 +40,7 @@ func TestAnAgentCannotAnswerATaskItWasNotGiven(t *testing.T) {
 }
 
 func TestAForgedUserTokenIsRefusedWithoutReachingTheAgent(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	answers := r.listen(responseTopic("T1"))
 	r.submit("T1", "tok:alice:OTHER-TASK", nil)
@@ -48,6 +51,7 @@ func TestAForgedUserTokenIsRefusedWithoutReachingTheAgent(t *testing.T) {
 }
 
 func TestAStoppedAgentsTasksAreRefusedByTheLinkItself(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	answers := r.listen(responseTopic("T1"))
 	r.stop()
@@ -62,6 +66,7 @@ func TestAStoppedAgentsTasksAreRefusedByTheLinkItself(t *testing.T) {
 }
 
 func TestAStoppedAgentIsNotWokenAndItsRequestIsRefusedWithoutIt(t *testing.T) {
+	t.Parallel()
 	r, wakes := wakeRig(t)
 	answers := r.listen(responseTopic("T1"))
 	r.stop()
@@ -76,6 +81,7 @@ func TestAStoppedAgentIsNotWokenAndItsRequestIsRefusedWithoutIt(t *testing.T) {
 }
 
 func TestAnUnsignedStopIsRefused(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	reply, err := r.brk.Request(t.Context(), a2a.ControlAppCustomTopic(testNS, agentName, "patch", "instances/"+agentName),
 		&broker.Message{ReplyTo: testNS + "/sam/v1/control/reply/r1", Payload: []byte(`{"enabled":false}`), UserProperties: map[string]string{a2a.PropAuthToken: "forged"}}, 5*time.Second)
@@ -88,6 +94,7 @@ func TestAnUnsignedStopIsRefused(t *testing.T) {
 }
 
 func TestTheRegisteredOwnerIsStampedOnTheCardAndAnAgentCannotForgeIt(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, map[string]any{"owner": "claims-ops@example.com", "team": "Claims Operations"}, nil)
 	cards := r.listen(a2a.DiscoveryAgentCardsTopic(testNS))
 	c := r.connect()
@@ -108,6 +115,7 @@ func TestTheRegisteredOwnerIsStampedOnTheCardAndAnAgentCannotForgeIt(t *testing.
 }
 
 func TestUnacknowledgedTasksGoBackWhenTheConnectionDrops(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.submit("T1", "tok:alice:T1", nil)
 	c.next(typeTask)
@@ -119,6 +127,7 @@ func TestUnacknowledgedTasksGoBackWhenTheConnectionDrops(t *testing.T) {
 }
 
 func TestDeliveryStopsAtTheInflightLimit(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	for _, id := range []string{"T1", "T2", "T3"} {
 		r.submit(id, "tok:alice:"+id, nil)
@@ -133,12 +142,14 @@ func TestDeliveryStopsAtTheInflightLimit(t *testing.T) {
 }
 
 func TestAnAckForADeliveryThisConnectionDoesNotHoldIsRefused(t *testing.T) {
+	t.Parallel()
 	_, c := connectedRig(t, nil)
 	c.send(map[string]any{"type": typeAck, "delivery": 42})
 	c.refused(errCodeUnknownDeliver, "42")
 }
 
 func TestAnAgentWithNoConnectionIsWokenOnceWithAnOAuthToken(t *testing.T) {
+	t.Parallel()
 	var wakes atomic.Int32
 	var gotAuth atomic.Value
 	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -181,6 +192,7 @@ func TestAnAgentWithNoConnectionIsWokenOnceWithAnOAuthToken(t *testing.T) {
 }
 
 func TestConfigRefusesWhatItCannotEnforce(t *testing.T) {
+	t.Parallel()
 	for name, raw := range map[string]map[string]any{
 		"no agents":   {},
 		"bad digest":  {"agents": []any{map[string]any{"name": agentName, "token_sha256": "abc"}}},
@@ -199,6 +211,7 @@ func TestConfigRefusesWhatItCannotEnforce(t *testing.T) {
 }
 
 func TestACancelGoesToTheConnectionHoldingTheTask(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	c1, c2 := r.connect(), r.connect()
 	r.consume(c1)
@@ -215,6 +228,7 @@ func TestACancelGoesToTheConnectionHoldingTheTask(t *testing.T) {
 }
 
 func TestAPeerCallThatCouldNotBePublishedIsReportedAndForgotten(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	r.brk.failTopic.Store(a2a.AgentRequestTopic(testNS, peerName))
@@ -233,6 +247,7 @@ func TestAPeerCallThatCouldNotBePublishedIsReportedAndForgotten(t *testing.T) {
 }
 
 func TestDeliveryResumesAfterTheAgentReconnects(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	_ = c.ws.Close()
 	waitFor(t, func() bool { return len(r.adapter.agent(agentName).connections()) == 0 })
@@ -245,6 +260,7 @@ func TestDeliveryResumesAfterTheAgentReconnects(t *testing.T) {
 }
 
 func TestAWokenAgentThatLeavesTasksUnacknowledgedIsWokenAgain(t *testing.T) {
+	t.Parallel()
 	r, wakes := wakeRig(t)
 	r.submit("T1", "tok:alice:T1", nil)
 	waitFor(t, func() bool { return wakes.Load() == 1 })
@@ -257,6 +273,7 @@ func TestAWokenAgentThatLeavesTasksUnacknowledgedIsWokenAgain(t *testing.T) {
 }
 
 func TestARequestAfterAWokenAgentLeftWakesItWithoutWaitingOutTheInterval(t *testing.T) {
+	t.Parallel()
 	r, wakes := wakeRig(t)
 	r.submit("T1", "tok:alice:T1", nil)
 	waitFor(t, func() bool { return wakes.Load() == 1 })

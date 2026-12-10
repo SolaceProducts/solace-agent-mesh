@@ -9,10 +9,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent/session"
@@ -278,8 +280,8 @@ func TestHandleTask_BooksTheReferencesInEachPromptAsAvoidedInputAcrossTurns(t *t
 	}
 	got := withheldPerCall(calls)
 	references := referencesPerCall(t, calls)
-	if want := []int{0, 1, 2, 0, 1}; !slices.Equal(references, want) {
-		t.Fatalf("references in each prompt = %v, want %v: nothing before the first result, then every result of this turn", references, want)
+	if want := []int{0, 1, 2, 2, 3}; !slices.Equal(references, want) {
+		t.Fatalf("references in each prompt = %v, want %v: nothing before the first result, then every result so far, since results under the minimum are never stubbed", references, want)
 	}
 	for i, c := range calls {
 		var want int64
@@ -293,23 +295,252 @@ func TestHandleTask_BooksTheReferencesInEachPromptAsAvoidedInputAcrossTurns(t *t
 		}
 	}
 	for i, m := range calls[3].Messages {
-		if m.Role == "tool" && (m.Content != stubbedToolResult || m.WithheldBytes != 0) {
-			t.Errorf("turn 2 history message %d = %q with %d withheld bytes, want the placeholder booking nothing", i, m.Content, m.WithheldBytes)
+		if m.Role == "tool" && (m.Content == stubbedToolResult || m.WithheldBytes == 0) {
+			t.Errorf("turn 2 history message %d = %q with %d withheld bytes, want the small result kept and still booking its reference", i, m.Content, m.WithheldBytes)
 		}
 	}
 }
+
+const placeholderBytes = 164
 
 func referencesPerCall(t *testing.T, calls []llm.ChatRequest) []int {
 	t.Helper()
 	out := make([]int, len(calls))
 	for i, c := range calls {
 		for _, m := range c.Messages {
-			if m.WithheldBytes > 0 {
+			if m.WithheldBytes > 0 && m.Content != stubbedToolResult {
 				out[i]++
 			}
 		}
 	}
 	return out
+}
+
+func TestStubToolResults_BooksWhatEachReplacedResultKeepsOut(t *testing.T) {
+	inline := strings.Repeat("r", 3000)
+	inlineNet := int64(len(inline)) - placeholderBytes
+	call := func(id, name, arguments string) llm.ChatMessage {
+		return llm.ChatMessage{Role: "assistant", ToolCalls: []llm.ToolCall{{ID: id, Name: name, Arguments: arguments}}}
+	}
+	savedAs := func(filename string) *llm.ResultArtifactRef {
+		return &llm.ResultArtifactRef{Filename: filename, Version: 1, Bytes: int64(len(inline))}
+	}
+	cases := []struct {
+		name    string
+		history []llm.ChatMessage
+		want    []int64
+	}{
+		{
+			name:    "an inline result books its size net of the placeholder",
+			history: []llm.ChatMessage{call("c1", "sql", `{"q":1}`), {Role: "tool", ToolCallID: "c1", Content: inline}},
+			want:    []int64{inlineNet},
+		},
+		{
+			name:    "a routed result keeps what its reference kept out",
+			history: []llm.ChatMessage{call("c1", "fetch", `{}`), {Role: "tool", ToolCallID: "c1", Content: strings.Repeat("r", 3000), WithheldBytes: 37_000}},
+			want:    []int64{40_000 - placeholderBytes},
+		},
+		{
+			name:    "a result saved as an artifact books its size net of the note that names the artifact",
+			history: []llm.ChatMessage{call("c1", "sql", `{"q":1}`), {Role: "tool", ToolCallID: "c1", Content: inline, ResultArtifact: savedAs("tool_result_a.json")}},
+			want:    []int64{2440},
+		},
+		{
+			name: "identical calls saved as artifacts book once",
+			history: []llm.ChatMessage{
+				call("c1", "sql", `{"q":1}`), {Role: "tool", ToolCallID: "c1", Content: inline, ResultArtifact: savedAs("tool_result_a.json")},
+				call("c2", "sql", `{"q":1}`), {Role: "tool", ToolCallID: "c2", Content: inline, ResultArtifact: savedAs("tool_result_a.json")},
+			},
+			want: []int64{2440, 0},
+		},
+		{
+			name:    "a load_artifact result books nothing",
+			history: []llm.ChatMessage{call("c1", "load_artifact", `{"filename":"a.md"}`), {Role: "tool", ToolCallID: "c1", Content: inline, WithheldBytes: 50}},
+			want:    []int64{0},
+		},
+		{
+			name: "identical calls book once at the larger result",
+			history: []llm.ChatMessage{
+				call("c1", "sql", `{"q":1}`), {Role: "tool", ToolCallID: "c1", Content: strings.Repeat("r", 2500)},
+				call("c2", "sql", `{"q":1}`), {Role: "tool", ToolCallID: "c2", Content: inline},
+			},
+			want: []int64{0, inlineNet},
+		},
+		{
+			name: "identical calls of equal size book the first",
+			history: []llm.ChatMessage{
+				call("c1", "sql", `{"q":1}`), {Role: "tool", ToolCallID: "c1", Content: inline},
+				call("c2", "sql", `{"q":1}`), {Role: "tool", ToolCallID: "c2", Content: inline},
+			},
+			want: []int64{inlineNet, 0},
+		},
+		{
+			name: "three identical calls book once at the largest, whatever its position",
+			history: []llm.ChatMessage{
+				call("c1", "sql", `{"q":1}`), {Role: "tool", ToolCallID: "c1", Content: strings.Repeat("r", 2500)},
+				call("c2", "sql", `{"q":1}`), {Role: "tool", ToolCallID: "c2", Content: inline},
+				call("c3", "sql", `{"q":1}`), {Role: "tool", ToolCallID: "c3", Content: strings.Repeat("r", 2100)},
+			},
+			want: []int64{0, inlineNet, 0},
+		},
+		{
+			name: "the same arguments in another key order are the same call",
+			history: []llm.ChatMessage{
+				call("c1", "sql", `{"q":1,"limit":5}`), {Role: "tool", ToolCallID: "c1", Content: inline},
+				call("c2", "sql", `{"limit": 5, "q": 1}`), {Role: "tool", ToolCallID: "c2", Content: inline},
+			},
+			want: []int64{inlineNet, 0},
+		},
+		{
+			name: "two tools with the same arguments book each result",
+			history: []llm.ChatMessage{
+				call("c1", "get_time", `{}`), {Role: "tool", ToolCallID: "c1", Content: inline},
+				call("c2", "list_files", `{}`), {Role: "tool", ToolCallID: "c2", Content: inline},
+			},
+			want: []int64{inlineNet, inlineNet},
+		},
+		{
+			name: "the same tool with other arguments books each result",
+			history: []llm.ChatMessage{
+				call("c1", "sql", `{"q":1}`), {Role: "tool", ToolCallID: "c1", Content: inline},
+				call("c2", "sql", `{"q":2}`), {Role: "tool", ToolCallID: "c2", Content: inline},
+			},
+			want: []int64{inlineNet, inlineNet},
+		},
+		{
+			name: "a reused call id takes the latest call before the result",
+			history: []llm.ChatMessage{
+				call("c1", "load_artifact", `{"filename":"a.md"}`), {Role: "tool", ToolCallID: "c1", Content: inline},
+				call("c1", "sql", `{"q":1}`), {Role: "tool", ToolCallID: "c1", Content: inline},
+			},
+			want: []int64{0, inlineNet},
+		},
+		{
+			name:    "a result with no recorded call books its size net of the placeholder",
+			history: []llm.ChatMessage{{Role: "tool", ToolCallID: "c1", Content: inline}, {Role: "tool", ToolCallID: "c2", Content: inline}},
+			want:    []int64{inlineNet, inlineNet},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []int64
+			history := slices.Concat(tc.history, keptResults())
+			history[len(history)-1].Timestamp = coldTestStart
+			for _, m := range stubToolResults(history, stubPolicy{clearOnColdCache: true, now: coldTestStart.Add(time.Hour)}) {
+				if m.Role == "tool" && !strings.HasPrefix(m.ToolCallID, "kept") {
+					got = append(got, m.WithheldBytes)
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("stubToolResults withheld bytes per result = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBuildMessagesForTask_BooksACallOnceWhenAnEarlierTaskAndTheReplacedCurrentTaskBothMadeIt(t *testing.T) {
+	result := strings.Repeat("r", 420_000)
+	laterCalls := func(task string) []session.Message {
+		var rows []session.Message
+		for n := range 3 {
+			id := fmt.Sprintf("%s-lookup-%d", task, n)
+			rows = append(rows,
+				session.Message{Role: "assistant", TaskID: task, ToolCalls: []session.ToolCall{{ID: id, Name: "lookup", Arguments: fmt.Sprintf(`{"n":%d}`, n)}}},
+				resultRow(task, id, "ok"))
+		}
+		return rows
+	}
+	rows := slices.Concat(
+		[]session.Message{userRow("earlier", "ask the worker"), callRow("earlier", "call-1"), resultRow("earlier", "call-1", result)},
+		laterCalls("earlier"),
+		[]session.Message{answerRow("earlier", "done"), userRow("current", "ask the worker again"), callRow("current", "call-2"), resultRow("current", "call-2", result)},
+		laterCalls("current"),
+	)
+	agent, _, _ := newTestAgent()
+	sess := &session.Session{SessionID: "s", Messages: rows}
+	turns := historyTurns{currentTaskID: "current", ownRows: ownRowsAfterQuestionStubbed}
+
+	messages, _ := agent.buildMessagesForTask(t.Context(), nil, sess, turns, "", gatewayContext{})
+
+	var got []int64
+	for _, m := range messages {
+		if isReplacedToolResult(m) {
+			got = append(got, m.WithheldBytes)
+		}
+	}
+	if want := []int64{int64(len(result)) - placeholderBytes, 0}; !slices.Equal(got, want) {
+		t.Errorf("withheld bytes per replaced result = %v, want %v: the earlier task's result books its size net of the placeholder and the current task's repeat of that call books nothing", got, want)
+	}
+}
+
+func TestWithheldBytesOf_CountsAReplacedResultOnlyWhileItsCallHasNoUnreplacedResult(t *testing.T) {
+	call := func(id, name, arguments string) llm.ChatMessage {
+		return llm.ChatMessage{Role: "assistant", ToolCalls: []llm.ToolCall{{ID: id, Name: name, Arguments: arguments}}}
+	}
+	replaced := func(id string, withheld int64) llm.ChatMessage {
+		return llm.ChatMessage{Role: "tool", ToolCallID: id, Content: stubbedToolResult, WithheldBytes: withheld}
+	}
+	unreplaced := func(id string, withheld int64) llm.ChatMessage {
+		return llm.ChatMessage{Role: "tool", ToolCallID: id, Content: "rows", WithheldBytes: withheld}
+	}
+	cases := []struct {
+		name   string
+		prompt []llm.ChatMessage
+		want   int64
+	}{
+		{
+			name:   "a replaced result counts while nothing fetched it again",
+			prompt: []llm.ChatMessage{call("c1", "sql", `{"q":1}`), replaced("c1", 20_070)},
+			want:   20_070,
+		},
+		{
+			name: "the same call fetched again counts only the new result's own bytes",
+			prompt: []llm.ChatMessage{
+				call("c1", "sql", `{"q":1}`), replaced("c1", 20_070),
+				call("c2", "sql", `{"q":1}`), unreplaced("c2", 19_212),
+			},
+			want: 19_212,
+		},
+		{
+			name: "the same call fetched again inline counts nothing",
+			prompt: []llm.ChatMessage{
+				call("c1", "sql", `{"q":1}`), replaced("c1", 20_070),
+				call("c2", "sql", `{"q":1}`), unreplaced("c2", 0),
+			},
+			want: 0,
+		},
+		{
+			name: "a new call with other arguments leaves the replaced result counted",
+			prompt: []llm.ChatMessage{
+				call("c1", "sql", `{"q":1}`), replaced("c1", 20_070),
+				call("c2", "sql", `{"q":2}`), unreplaced("c2", 19_212),
+			},
+			want: 39_282,
+		},
+		{
+			name: "another tool with the same arguments leaves the replaced result counted",
+			prompt: []llm.ChatMessage{
+				call("c1", "get_time", `{}`), replaced("c1", 20_070),
+				call("c2", "list_files", `{}`), unreplaced("c2", 19_212),
+			},
+			want: 39_282,
+		},
+		{
+			name: "results with no recorded call are never the same call",
+			prompt: []llm.ChatMessage{
+				replaced("c1", 20_070),
+				unreplaced("c2", 19_212),
+			},
+			want: 39_282,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := withheldBytesOf(tc.prompt); got != tc.want {
+				t.Errorf("withheldBytesOf = %d, want %d", got, tc.want)
+			}
+		})
+	}
 }
 
 func TestHandleTask_BooksNoAvoidedInputWhileCountingIsOff(t *testing.T) {
@@ -338,24 +569,30 @@ func TestHandleTask_BooksNoAvoidedInputWhileCountingIsOff(t *testing.T) {
 	}
 }
 
-func TestBuildMessages_ReplayedHistoryBooksNoWithheldBytes(t *testing.T) {
+func TestBuildMessages_ReplayedHistoryBooksWhatTheNotesKeepOutAndWhatTheKeptResultsCarry(t *testing.T) {
 	agent, _, _ := newTestAgent()
 	sess := &session.Session{SessionID: "sess-compacted", Messages: llmMessagesToSessionMessages([]llm.ChatMessage{
 		{Role: "user", Content: "q1"},
-		{Role: "tool", ToolCallID: "c1", Content: "ref 1", WithheldBytes: 7_000},
+		{Role: "tool", ToolCallID: "c1", Content: strings.Repeat("x", 500*kib), WithheldBytes: 7_000},
 		{Role: "assistant", Content: "a1"},
 		{Role: "user", Content: "q2"},
 		{Role: "tool", ToolCallID: "c2", Content: "ref 2", WithheldBytes: 3_000},
+		{Role: "assistant", Content: "a2"},
+		{Role: "user", Content: "q3"},
+		{Role: "tool", ToolCallID: "c3", Content: "ref 3", WithheldBytes: 1_000},
+		{Role: "assistant", Content: "a3"},
+		{Role: "user", Content: "q4"},
+		{Role: "tool", ToolCallID: "c4", Content: "ref 4", WithheldBytes: 500},
 	}, "task-1")}
-	messages, _ := agent.buildMessages(context.Background(), nil, sess, "q3", gatewayContext{})
-	if got := withheldBytesOf(messages); got != 0 {
-		t.Fatalf("withheld over the full history = %d, want 0", got)
+	messages, _ := agent.buildMessages(context.Background(), nil, sess, "q5", gatewayContext{})
+	if got := withheldBytesOf(messages); got != 523_336 {
+		t.Fatalf("withheld over the full history = %d, want 523336: the cleared c1 books its 500 KiB and 7000 withheld bytes net of the 164-byte note, the kept c2, c3 and c4 book their own", got)
 	}
 
 	setCompactionMetadata(sess, &CompactionMetadata{Summary: "earlier", CoveredThrough: 3})
-	messages, _ = agent.buildMessages(context.Background(), nil, sess, "q3", gatewayContext{})
-	if got := withheldBytesOf(messages); got != 0 {
-		t.Errorf("withheld after compaction = %d, want 0", got)
+	messages, _ = agent.buildMessages(context.Background(), nil, sess, "q5", gatewayContext{})
+	if got := withheldBytesOf(messages); got != 4_500 {
+		t.Errorf("withheld after compaction = %d, want 4500: only the results compaction left in the history", got)
 	}
 }
 

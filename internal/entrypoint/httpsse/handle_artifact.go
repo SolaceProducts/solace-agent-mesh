@@ -41,6 +41,8 @@ type artifactHandler struct {
 	projectRepo *store.ProjectRepo
 	allCache    *artifactCache
 	logger      *slog.Logger
+
+	shareRevoker artifactShareRevoker
 }
 
 type ArtifactUploadResponse struct {
@@ -302,8 +304,7 @@ func (h *artifactHandler) handleListVersions(w http.ResponseWriter, r *http.Requ
 func (h *artifactHandler) versionsOf(ctx context.Context, loc artifact.Locator) ([]int, *sessionFailure) {
 	versions, err := h.artSvc.Inner.ListVersions(ctx, loc)
 	if err != nil {
-		h.logger.Error("list versions error", "error", err)
-		return nil, failSession(http.StatusInternalServerError, "failed to list versions")
+		return nil, logFailure(h.logger, http.StatusInternalServerError, "failed to list versions", "list versions error", err)
 	}
 	if versions == nil {
 		return []int{}, nil
@@ -459,6 +460,12 @@ func (h *artifactHandler) removeArtifact(ctx context.Context, userID, sessionID,
 	}
 
 	loc := h.artSvc.Resolve("", userID, sessionID, filename)
+	if h.shareRevoker != nil {
+		if err := h.shareRevoker.revokeForArtifact(ctx, artifact.Locator{AppName: loc.AppName, UserID: userID, SessionID: sessionID, Filename: filename}); err != nil {
+			h.logger.Error("revoke artifact shares before delete", "error", err, "sessionID", sessionID)
+			return failSession(http.StatusInternalServerError, "failed to revoke the file's share links")
+		}
+	}
 	if err := h.artSvc.Inner.Delete(ctx, loc); err != nil {
 		h.logger.Error("delete artifact error", "error", err)
 		return failSession(http.StatusInternalServerError, "failed to delete artifact")
@@ -652,32 +659,14 @@ func (h *artifactHandler) openArtifactBody(ctx context.Context, ro artifact.Read
 	}
 
 	cfg := h.core.Config()
-	if cfg.EnableEmbedResolution && isText && !artifact.IsSAMConfigMIME(mimeType) &&
-		size > 0 && size <= int64(cfg.GatewayArtifactContentLimitBytes) {
+	if renderedOnServe(cfg, mimeType, size) {
 		defer func() { _ = rc.Close() }()
 		content, rerr := io.ReadAll(rc)
 		if rerr != nil {
 			h.logger.Error("read artifact error", "error", rerr)
 			return nil, failSession(http.StatusInternalServerError, "failed to read artifact")
 		}
-		rctx := &embed.ResolveContext{
-			Artifacts: h.artSvc,
-			AgentName: "",
-			UserID:    loc.UserID,
-			SessionID: loc.SessionID,
-			Config: embed.ResolveConfig{
-				MaxDepth:             12,
-				MaxArtifactSizeBytes: cfg.GatewayArtifactContentLimitBytes,
-				MaxTotalSizeBytes:    embed.DefaultMaxTotalSizeBytes,
-			},
-			Logger: h.logger,
-		}
-		if resolved, _, resErr := embed.ResolveEmbedsInString(ctx, string(content), embed.ModeA2AMessageToUser, rctx); resErr != nil {
-			h.logger.Warn("embed resolution failed for artifact; serving unresolved source",
-				"filename", loc.Filename, "error", resErr)
-		} else {
-			content = []byte(resolved)
-		}
+		content = renderArtifactEmbeds(ctx, content, loc, h.artSvc, cfg, h.logger)
 		return &artifactBody{mimeType: mimeType, reader: io.NopCloser(bytes.NewReader(content))}, nil
 	}
 
@@ -917,7 +906,7 @@ func (h *artifactHandler) projectScopeOf(ctx context.Context, projectID, userID 
 	if !artifact.SameOwner(project.UserID, userID) {
 		allowed := false
 		if svc := h.core.ProjectSharing(); svc != nil {
-			hasAccess, accessErr := svc.HasViewAccess(ctx, projectID, userID)
+			hasAccess, accessErr := hasSharedProjectAccess(ctx, svc, projectID, userID)
 			if accessErr != nil {
 				h.logger.Error("check shared access error", "error", accessErr)
 				return "", "", http.StatusInternalServerError, errors.New(errInternal)

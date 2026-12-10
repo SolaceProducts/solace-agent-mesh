@@ -265,7 +265,7 @@ func TestReplyQueue_RedeliveryIsBoundedOnlyWithApproverSetsOn(t *testing.T) {
 		want   broker.QueueOptions
 	}{
 		{name: "flag off provisions the queue as main does", flagOn: false, want: broker.QueueOptions{Named: true}},
-		{name: "flag on bounds redelivery at three", flagOn: true, want: broker.QueueOptions{Named: true, MaxRedelivery: 3}},
+		{name: "flag on bounds redelivery at five", flagOn: true, want: broker.QueueOptions{Named: true, MaxRedelivery: 5}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

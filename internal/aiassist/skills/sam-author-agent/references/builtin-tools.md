@@ -37,7 +37,7 @@ Generated from the tool registry, so these are the names the runtime accepts and
 
 Result fields matter most in a workflow tool node, where a downstream node binds to `{{<node-id>.output.<field>}}` and a field the tool cannot produce is reported as a warning by `sam config plan`, logged again when the workflow starts, and fails the node at run time. `**req**` marks a required argument; `*opt*` marks a result field only some successful runs produce, and referencing one on a run that omits it **fails the node**. Nothing guards it: `artifact_grep` reports `success` whether it matched or not, and `coalesce` propagates the error rather than falling through. Bind `{{<id>.output}}` as a whole map, or do not reference an optional field. In the workflow's own `output_mapping` the same miss is left verbatim and logged instead, so a completed run is not thrown away. Every tool node output also carries `status`, and carries `message` when the tool set one — neither is added if the tool already supplied that key, and several rows below declare one or both themselves, so treat `message` as optional in the sense above.
 
-Some tools are absent. Tools reached through a toolset, an MCP server, or a connector have no static schema to generate from. The table also leaves out the tools a built agent (Quick Build) cannot bind: the Builder and platform tools, and the analytics, Datadog and Activity Monitor tools. A hand-written agent can still list `select_voice`, `transcribe_audio` and `notify_user` under `tools:`. STR-backed tools such as `pdf_ops` and `ffmpeg` are listed with their parameters but declare no result fields. A few (`execute_python_code`, `convert_pdf_to_markdown` and the `volume_*` tools) have no parameters listed because no definition is compiled in to read them from; read those tools' own descriptions rather than inferring a parameter name from a neighbour.
+Some tools are absent. Tools reached through a toolset, an MCP server, or a connector have no static schema to generate from. The table also leaves out the tools a built agent (Quick Build) cannot bind: the Builder and platform tools, and the analytics, Datadog and Activity Monitor tools. A hand-written agent can still list `select_voice`, `transcribe_audio` and `notify_user` under `tools:`. STR-backed tools such as `pdf_ops` and `ffmpeg` are listed with their parameters but declare no result fields. A few (`execute_python_code`, `convert_pdf_to_markdown` and the `volume_*` tools) have no parameters listed because no definition is compiled in to read them from; read those tools' own descriptions rather than inferring a parameter name from a neighbour. The `volume_*` tools' parameter names are listed by hand under [Volume tools](#volume-tools-experimental) below.
 
 <!-- BEGIN GENERATED: builtin-tool-fields -->
 | Tool | `input:` parameter names | Result field names (`{{<id>.output.<field>}}`) |
@@ -93,6 +93,63 @@ Some tools are absent. Tools reached through a toolset, an MCP server, or a conn
 | `web_request` | `body` (string), `headers` (object), `method` (string), `output_artifact_filename` (string), `url` (string) **req** | `filename` (string), `original_content_type` (string), `processed_content_type` (string), `response_status_code` (integer), `size_bytes` (integer), `truncated` (boolean) *opt* |
 | `web_search_google` | `date_restrict` (string), `max_results` (integer), `query` (string) **req**, `safe_search` (string), `search_type` (string) | `formatted_results` (string), `num_results` (integer), `search_turn` (integer) |
 <!-- END GENERATED: builtin-tool-fields -->
+
+## Volume tools *(experimental)*
+
+The `volume_*` tools read and write a volume: a folder of files owned by the user the agent runs for, kept between tool calls. Volumes are off unless the deployment turns them on. While they are off, the Volume Tools toolset (`builtin_volume_tools`) is not offered in the toolsets picker and no tool call gets a volume.
+
+Every volume tool declares one volume parameter, `workspace`, mounted at `/workspace`, and takes paths relative to it. `volume_read`, `volume_list`, `volume_glob`, `volume_grep` and `volume_stat` mount it read-only; the others mount it read-write. A call with no volume bound fails with a "no workspace volume mount" error, so the toolset does nothing useful until `workspace` is bound to one of the agent's volume slots.
+
+| Tool | `input:` parameter names |
+|---|---|
+| `volume_read` | `path`, `start_line`, `end_line` |
+| `volume_list` | `path`, `recursive`, `glob`, `max_entries` |
+| `volume_glob` | `pattern`, `root`, `max_entries` |
+| `volume_grep` | `pattern`, `path`, `file_glob`, `case_sensitive`, `output_mode`, `head_limit`, `context_lines` |
+| `volume_stat` | `path` |
+| `volume_write` | `path`, `content`, `create_parents`, `overwrite` |
+| `volume_edit` | `path`, `old_string`, `new_string`, `replace_all` |
+| `volume_append` | `path`, `content` |
+| `volume_delete` | `path`, `recursive` |
+| `volume_move` | `from`, `to`, `create_parents`, `overwrite` |
+| `volume_mkdir` | `path`, `recursive` |
+
+Types and which parameters are required are in each tool's own description.
+
+### Volume slots
+
+An agent never names a volume in a binding. It declares volume slots under `volumes`, and each call resolves the bound slot to one of the calling user's volumes. Every slot needs a `name` unique within the agent and a `provision`:
+
+| `provision` | Resolves to | Keys |
+|---|---|---|
+| `auto_create` | A volume created for the user the first time a bound tool runs in a chat and reused for the rest of that chat. It expires once `ttl` has passed since its last use. | `ttl` (required, a duration such as `24h` or `30m`); `lifetime: run` gives one volume per workflow run instead, shared by every agent node of the run (outside a workflow run it behaves as per-chat) |
+| `static` | One existing volume. It resolves only when the user the agent runs for owns it, so it suits a personal agent, not a shared one. | `volume_id` (required) |
+| `prompt_user` | A volume the user picks from their own volumes when a bound tool first runs in a chat; the pick is reused for the rest of the chat. Only the Agent Mesh web UI can show the picker, so a task from another entrypoint fails at that slot. | `prompt_message` (optional text above the picker) |
+
+Any slot can also set `description` and `allow_exec` (whether tools may run programs stored on the volume, default `false`). Files in an `auto_create` volume last only as long as its `ttl`; files in a `static` or `prompt_user` volume carry over between chats.
+
+### Binding the Volume Tools toolset
+
+Quick Build and the Builder do not save `volumes` or volume bindings; set both with declarative configuration (`sam config apply`). Declare the slots under `additionalConfigurations.volumes` and bind `workspace` in the toolset's `toolsetConfigs` entry. A binding that names an undeclared slot is rejected. This agent gives each chat its own working folder, kept for a day after its last use:
+
+```yaml
+spec:
+  toolsets:
+    - builtin_volume_tools
+  toolsetConfigs:
+    - toolsetName: builtin_volume_tools
+      volumeBindings:
+        workspace: notes
+  additionalConfigurations:
+    volumes:
+      - name: notes
+        provision: auto_create
+        ttl: 24h
+```
+
+In a hand-written runtime config the same binding is `volume_bindings: {workspace: notes}` on the `tools:` entry, beside an agent-level `volumes:` list. Write the system prompt so the agent uses the tools explicitly (`volume_write` and `volume_append` to create or change files, `volume_read` to read them back, `volume_list`, `volume_glob` and `volume_grep` to explore).
+
+Depending on how the deployment stores volumes, a call's file changes may be saved only when the call succeeds. When a result says a volume change was not saved (for example two calls changed the same file, or the volume is full), the agent should tell the user or redo the change rather than assume the file was written.
 
 ## Marking a built-in tool side-effecting
 

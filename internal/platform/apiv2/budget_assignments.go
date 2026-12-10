@@ -160,7 +160,7 @@ func budgetAssignmentRoutes(deps *entplatform.RouteDeps) []Route {
 		{Method: http.MethodPost, Path: "/budgetAssignments", Gate: GateBudgetAssign, AllowAPIKey: true, Published: true, Stability: StabilityStable,
 			Deprecation: isSystemUserFieldDeprecation,
 			Doc: Doc{ID: "createBudgetAssignment", Summary: "Create a budget assignment",
-				Text: "Assigns a budget to a user, or to a person by their identity before they first sign in, and returns the assignment.", Tag: budgetAssignmentsTag},
+				Text: "Assigns a budget to a user, or to a person by their identity before they first sign in, and returns the assignment. The request fails with 409 when the budget's managedBy is set or the user is the one a managed budget is managed for.", Tag: budgetAssignmentsTag},
 			Handler: Handle(h.create, "Unable to create budget assignment")},
 		{Method: http.MethodGet, Path: budgetAssignmentPathByID, Scope: rbac.ScopeBudgetRead, AllowAPIKey: true, Published: true, Stability: StabilityStable,
 			Deprecation: isSystemUserFieldDeprecation,
@@ -170,15 +170,15 @@ func budgetAssignmentRoutes(deps *entplatform.RouteDeps) []Route {
 		{Method: http.MethodPatch, Path: budgetAssignmentPathByID, Gate: GateBudgetAssign, AllowAPIKey: true, Published: true, Stability: StabilityStable,
 			Deprecation: isSystemUserFieldDeprecation,
 			Doc: Doc{ID: "updateBudgetAssignment", Summary: "Update a budget assignment",
-				Text: "Moves the assignment to another budget at the subject's tier, re-records the identity its user is named by, or both, in one change. An empty body changes nothing and returns the assignment.", Tag: budgetAssignmentsTag},
+				Text: "Moves the assignment to another budget at the subject's tier, re-records the identity its user is named by, or both, in one change. An empty body changes nothing and returns the assignment. The request fails with 409 when it moves the assignment to a budget whose managedBy is set or moves the user a managed budget is managed for.", Tag: budgetAssignmentsTag},
 			Handler: Handle(h.update, "Unable to update budget assignment")},
 		{Method: http.MethodDelete, Path: budgetAssignmentPathByID, Gate: GateBudgetAssign, AllowAPIKey: true, Published: true, Stability: StabilityStable,
 			Doc: Doc{ID: "deleteBudgetAssignment", Summary: "Delete a budget assignment",
-				Text: "Deletes the assignment; the subject falls back to their tier's default budget.", Tag: budgetAssignmentsTag},
+				Text: "Deletes the assignment; the subject falls back to their tier's default budget. The request fails with 409 for the user a managed budget is managed for.", Tag: budgetAssignmentsTag},
 			Handler: Handle(h.delete, "Unable to delete budget assignment")},
 		{Method: http.MethodPut, Path: "/budgets/{id}/updateAssignments", Gate: GateBudgetAssign, Stability: StabilityDraft,
 			Doc: Doc{ID: "updateBudgetAssignments", Summary: "Update the assignments of a budget",
-				Text: "Adds users to the budget and removes users from it in one change, applied together or not at all, and reports what it did for each user.", Tag: budgetsTag},
+				Text: "Adds users to the budget and removes users from it in one change, applied together or not at all, and reports what it did for each user. The request fails with 409 when the budget's managedBy is set or it adds or removes the user a managed budget is managed for.", Tag: budgetsTag},
 			Handler: Handle(h.updateAssignments, "Unable to update budget assignments")},
 	}
 }
@@ -278,7 +278,7 @@ func toAssignmentIdentity(req BudgetAssignmentIdentityRequest) *entplatform.Budg
 }
 
 func (h *budgetAssignmentHandler) delete(ctx context.Context, req IDRequest) (struct{}, error) {
-	return struct{}{}, h.svc.Delete(ctx, req.ID, entplatform.UserIDFromContext(ctx))
+	return struct{}{}, explainBudgetConflict(h.svc.Delete(ctx, req.ID, entplatform.UserIDFromContext(ctx)), "Unable to delete budget assignment")
 }
 
 func (h *budgetAssignmentHandler) updateAssignments(ctx context.Context, req UpdateBudgetAssignmentsRequest) (BudgetAssignmentChanges, error) {

@@ -5,6 +5,8 @@
 
 import { describe, expect, it } from "vitest";
 
+import { detectVariables } from "@/utils/promptUtils";
+
 import { buildAskAiPrefill } from "./askAiPrefill";
 import { DASHBOARD_DATE_PRESETS, formatDay, presetRange } from "./dashboardFilters";
 
@@ -24,6 +26,13 @@ describe("buildAskAiPrefill", () => {
 
     it("names the subject when one is filtered", () => {
         expect(build({ subjectLabel: "Procurement Intake Router" })).toBe("Tell me about feedback given to Procurement Intake Router in the last 30 days");
+    });
+
+    it("never turns a subject named like a prompt variable into one", () => {
+        const prefill = build({ subjectLabel: "{{team}} Router" });
+
+        expect(prefill).toBe("Tell me about feedback given to { {team} } Router in the last 30 days");
+        expect(detectVariables(prefill)).toEqual([]);
     });
 
     it("phrases an explicit range as its dates, never as the word Custom", () => {

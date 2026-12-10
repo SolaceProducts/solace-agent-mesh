@@ -95,6 +95,8 @@ type IsolatedConfig struct {
 
 	PackageURL string
 
+	ServeAddr string
+
 	ImagePullSecret string
 	RuntimeClass    string
 	NodeSelector    map[string]string
@@ -153,7 +155,7 @@ func (c IsolatedConfig) validate() error {
 	case c.Namespace == "":
 		return fmt.Errorf("STR_JOB_NAMESPACE is empty and the pod namespace could not be read")
 	case c.PackageURL == "":
-		return fmt.Errorf("STR_JOB_PACKAGE_URL is required")
+		return fmt.Errorf("STR_JOB_PACKAGE_URL is unset and this pod has no address to serve tool files from")
 	case c.ToolsetsDir == "":
 		return fmt.Errorf("toolsets_dir is required so Job pods can fetch tool files")
 	}

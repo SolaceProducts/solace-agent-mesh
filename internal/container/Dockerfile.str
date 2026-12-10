@@ -140,7 +140,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 # busts the apt-layer cache and forces a fresh pull the next time a chromium CVE
 # is disclosed — replacing the base-image-date bump used when a newer Debian
 # snapshot is available.
-ARG CHROMIUM_MIN_VERSION=156.0.8078.47-1~deb12u1
+ARG CHROMIUM_MIN_VERSION=156.0.8078.129-1~deb12u1
 # jq (with libjq1) is a Prisma CVE surface patched the same way:
 # a version floor asserts the fixed build is present and busts the cached apt
 # layer, and a floor (not an exact `jq=<version>` pin) keeps the build working
@@ -176,7 +176,7 @@ ARG IMAGEMAGICK_MIN_VERSION=8:6.9.11.60+dfsg-1.6+deb12u12
 # their libraries from this list and the floor loop too.
 ARG OPENSSL_MIN_VERSION=3.0.22-1~deb12u1
 ARG PCRE2_MIN_VERSION=10.42-1+deb12u1
-ARG LIBDE265_MIN_VERSION=1.0.11-1+deb12u3
+ARG LIBDE265_MIN_VERSION=1.0.11-1+deb12u4
 ARG LIBSSH2_MIN_VERSION=1.10.0-3+deb12u1
 ARG JBIG2DEC_MIN_VERSION=0.19-3+deb12u1
 ARG XZ_MIN_VERSION=5.4.1-1+deb12u2
@@ -318,6 +318,37 @@ RUN echo "============================================================" && \
         libreoffice-calc-nogui && \
     rm -rf /var/lib/apt/lists/*
 
+# Remove when the base image ships pam >= 1.5.2-6+deb12u3 (CVE-2024-22365, CVE-2025-6020)
+ARG PAM_MIN_VERSION=1.5.2-6+deb12u3
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends --only-upgrade \
+        libpam-modules \
+        libpam-modules-bin \
+        libpam-runtime \
+        libpam0g \
+    && rm -rf /var/lib/apt/lists/* \
+    && for pkg in libpam-modules libpam-modules-bin libpam-runtime libpam0g; do \
+         dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$pkg")" ge "$PAM_MIN_VERSION" || exit 1; \
+       done
+
+# Remove when the base image ships zlib >= 1:1.2.13.dfsg-1+deb12u1 (CVE-2026-27171, CVE-2026-85091)
+ARG ZLIB_MIN_VERSION=1:1.2.13.dfsg-1+deb12u1
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends --only-upgrade zlib1g \
+    && rm -rf /var/lib/apt/lists/* \
+    && for pkg in zlib1g; do \
+         dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$pkg")" ge "$ZLIB_MIN_VERSION" || exit 1; \
+       done
+
+# Remove when the base image ships libzstd >= 1.5.4+dfsg2-5+deb12u1 (CVE-2026-124851)
+ARG LIBZSTD_MIN_VERSION=1.5.4+dfsg2-5+deb12u1
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends --only-upgrade libzstd1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && for pkg in libzstd1; do \
+         dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$pkg")" ge "$LIBZSTD_MIN_VERSION" || exit 1; \
+       done
+
 # uv — fast Python package manager for tool venv setup.
 COPY --from=uv /uv /usr/local/bin/uv
 
@@ -374,14 +405,16 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 # Non-root user matching the main image convention. /skill is the fixed bwrap
 # mount point for skill-bundled tools (--ro-bind <skillDir> /skill, see
-# internal/str/sandbox.go); it must pre-exist in the image because bwrap can't
+# internal/str/sandbox.go), and /workspace the one for the volume_fs tools'
+# workspace volume (--bind <volumeDir> /workspace); each must pre-exist in the image because bwrap can't
 # mkdir the destination once --ro-bind / / has remounted the root read-only
 # (and the pod sets readOnlyRootFilesystem). Bind-mounting over the existing
 # dir on a read-only fs is fine; only the mkdir needs a writable root. /skill
-# is left root-owned (not in the chown below): it only has to exist as a mount
-# point, and bwrap replaces its contents with the bound skill dir at launch.
+# and /workspace are left root-owned (not in the chown below): they only have
+# to exist as mount points, and bwrap replaces their contents with the bound
+# dir at launch.
 RUN groupadd -g 10002 solaceai && useradd -u 10001 -g solaceai -m solaceai && \
-    mkdir -p /opt/sam/tools /opt/sam/skills /opt/sam/builtin-skills /skill /etc/sam/configs/str && \
+    mkdir -p /opt/sam/tools /opt/sam/skills /opt/sam/builtin-skills /skill /workspace /etc/sam/configs/str && \
     chown -R solaceai:solaceai /opt/sam /etc/sam
 COPY --from=builder /src/configs/str/str.yaml /etc/sam/configs/str/str.yaml
 

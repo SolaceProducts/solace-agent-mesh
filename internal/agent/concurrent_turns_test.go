@@ -67,7 +67,7 @@ func TestArrangeSessionTurns_FinishedSiblingKeepsItsRealResult(t *testing.T) {
 	}
 	got := contents(repairedHistory(rows, historyTurns{currentTaskID: "c"}))
 	want := []string{
-		"user:delegate W01", "call:call-1", "result:call-1=" + stubbedToolResult, "assistant:W01 done",
+		"user:delegate W01", "call:call-1", "result:call-1=essay", "assistant:W01 done",
 		"user:what is 2+2", "assistant:4",
 	}
 	if !slices.Equal(got, want) {

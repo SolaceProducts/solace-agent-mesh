@@ -5,9 +5,12 @@
 
 export * from "./useArtifactRendering";
 export * from "./useChatAgents";
+export * from "./useChatSharing";
+export * from "./useChatSidePanelSizing";
 export * from "./useCitationClick";
 export * from "./useInlineTimelineActive";
 export * from "./useSessionActions";
+export * from "./useSessionRoute";
 export * from "./useStreamingTTS";
 export * from "./useTextToSpeech";
 export * from "./useTitleAnimation";

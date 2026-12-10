@@ -3,6 +3,8 @@
 // Use of this software is governed by the Business Source License (BUSL-1.1)
 // included in the LICENSE file.
 
+import type { ShareScope } from "./share";
+
 export interface Session {
     type?: "session";
     id: string;
@@ -23,4 +25,5 @@ export interface Session {
     scheduledTaskName?: string | null;
     lastViewedAt?: string | null;
     isEphemeralTest?: boolean;
+    shareScope?: ShareScope | null;
 }

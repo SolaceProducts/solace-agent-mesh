@@ -27,6 +27,11 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/maximhq/bifrost/core/providers/azure"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/SolaceProducts/solace-agent-mesh/internal/observability/tracing"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/observability/tracing/tracingtest"
 )
 
 type fakeAzureCredential struct {
@@ -555,12 +560,91 @@ func TestAzureWorkloadIdentity_SignsInForTheScopeOfTheEndpointHost(t *testing.T)
 			cred := &fakeAzureCredential{token: "entra-access-token"}
 			client := &BifrostClient{cfg: BifrostConfig{Provider: "azure", BaseURL: tc.endpoint}, azureCredential: cred}
 
-			if _, bfErr := client.bifrostContext(context.Background()); bfErr != nil {
-				t.Fatalf("bifrostContext: %v", bfErr.Error)
+			if _, bfErr := client.azureAccessToken(context.Background()); bfErr != nil {
+				t.Fatalf("azureAccessToken: %v", bfErr.Error)
 			}
 			if scopes, _ := cred.scopes.Load().([]string); !slices.Equal(scopes, []string{tc.wantScope}) {
 				t.Errorf("token scopes = %v, want [%s]", scopes, tc.wantScope)
 			}
 		})
+	}
+}
+
+func azureTracedCall(t *testing.T, id AzureWorkloadIdentity, cred azcore.TokenCredential, srv *httptest.Server) (*tracetest.InMemoryExporter, error) {
+	t.Helper()
+	exp := tracingtest.Install(t)
+	useAzureCredential(t, id, cred)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	client, err := NewBifrostClient(ctx, BifrostConfig{
+		Provider:              "azure",
+		Model:                 "gpt-4.1-mini",
+		BaseURL:               srv.URL,
+		MaxRetries:            new(0),
+		AzureWorkloadIdentity: &id,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Shutdown)
+
+	parentCtx, parent := tracing.Tracer().Start(ctx, "parent")
+	_, callErr := client.ChatCompletion(parentCtx, &ChatRequest{Messages: []ChatMessage{{Role: "user", Content: "Hi"}}, MaxTokens: 16})
+	parent.End()
+	return exp, callErr
+}
+
+func clientSpanCount(exp *tracetest.InMemoryExporter) int {
+	n := 0
+	for _, sp := range exp.GetSpans() {
+		if sp.SpanKind == trace.SpanKindClient {
+			n++
+		}
+	}
+	return n
+}
+
+func TestAzureWorkloadIdentity_SignInFailureRecordsNoClientSpan(t *testing.T) {
+	id := AzureWorkloadIdentity{ClientID: "client-nospan", TenantID: "tenant-nospan"}
+	cred := &fakeAzureCredential{err: errors.New("AADSTS70021: No matching federated identity record found")}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+
+	exp, err := azureTracedCall(t, id, cred, srv)
+
+	if err == nil || !strings.Contains(err.Error(), "AADSTS70021") {
+		t.Fatalf("error = %v, want the Entra sign-in failure", err)
+	}
+	if n := clientSpanCount(exp); n != 0 {
+		t.Errorf("CLIENT spans = %d, want 0: nothing was sent to the provider", n)
+	}
+}
+
+func TestAzureWorkloadIdentity_SignedInCallRecordsClientSpanWithToken(t *testing.T) {
+	id := AzureWorkloadIdentity{ClientID: "client-span", TenantID: "tenant-span"}
+	cred := &fakeAzureCredential{token: "entra-access-token"}
+	var authorization atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authorization.Store(r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"1","object":"chat.completion","model":"m",
+			"choices":[{"index":0,"message":{"role":"assistant","content":"ok"},
+			"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	exp, err := azureTracedCall(t, id, cred, srv)
+
+	if err != nil {
+		t.Fatalf("ChatCompletion: %v", err)
+	}
+	if n := clientSpanCount(exp); n != 1 {
+		t.Errorf("CLIENT spans = %d, want 1", n)
+	}
+	if got, _ := authorization.Load().(string); got != "Bearer entra-access-token" {
+		t.Errorf("Authorization = %q, want the Entra access token", got)
 	}
 }

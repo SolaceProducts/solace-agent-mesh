@@ -139,6 +139,7 @@ func NewHandler(w io.Writer, opts *slog.HandlerOptions, format string) slog.Hand
 				a = existing(groups, a)
 			}
 			a = MaskSecretAttr(groups, a)
+			a = MaskCustomerOutputAttr(groups, a)
 			if len(groups) == 0 {
 				switch a.Key {
 				case slog.MessageKey:
@@ -149,15 +150,15 @@ func NewHandler(w io.Writer, opts *slog.HandlerOptions, format string) slog.Hand
 			}
 			return a
 		}
-		return slog.NewJSONHandler(w, merged)
+		return withTraceContext(slog.NewJSONHandler(w, merged))
 	}
 	merged.ReplaceAttr = func(groups []string, a slog.Attr) slog.Attr {
 		if existing != nil {
 			a = existing(groups, a)
 		}
-		return MaskSecretAttr(groups, a)
+		return MaskCustomerOutputAttr(groups, MaskSecretAttr(groups, a))
 	}
-	return slog.NewTextHandler(w, merged)
+	return withTraceContext(slog.NewTextHandler(w, merged))
 }
 
 func newHandler(w io.Writer, opts *slog.HandlerOptions, format string) slog.Handler {

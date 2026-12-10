@@ -9,7 +9,9 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { UI_MODE, useUIModeContext } from "@/providers/contexts";
 import { AGENT_MODE_ROUTE_PREFIX } from "@/providers/UIModeProvider";
 
-import { useChatRoute } from "@/hooks";
+import { agentModeQuery } from "@/utils/chatRoutes";
+
+import { useChatRoute } from "@/providers/chat/useChatPaths";
 
 export const UIModeGuard = () => {
     const { mode, pinnedAgentName } = useUIModeContext();
@@ -21,11 +23,14 @@ export const UIModeGuard = () => {
     useEffect(() => {
         if (mode !== UI_MODE.agentMode) return;
 
-        const offSurface = !location.pathname.startsWith(AGENT_MODE_ROUTE_PREFIX);
-        const lostAgent = !!pinnedAgentName && !new URLSearchParams(location.search).get("agent");
-
-        if (offSurface || lostAgent) {
+        if (!location.pathname.startsWith(AGENT_MODE_ROUTE_PREFIX)) {
             navigate(chatRoute, { replace: true });
+            return;
+        }
+
+        const lostAgent = !!pinnedAgentName && !new URLSearchParams(location.search).get("agent");
+        if (lostAgent) {
+            navigate(`${location.pathname}${agentModeQuery(pinnedAgentName)}`, { replace: true });
         }
     }, [mode, pinnedAgentName, chatRoute, location.pathname, location.search, navigate]);
 

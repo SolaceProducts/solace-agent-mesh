@@ -66,6 +66,7 @@ func runSchema(t *testing.T, binary string, config map[string]any) schemaWire {
 }
 
 func TestBinarySchema_DefaultName(t *testing.T) {
+	t.Parallel()
 	binary := buildBinary(t)
 	wire := runSchema(t, binary, nil)
 	if _, ok := wire.Tools["search_query"]; !ok {
@@ -78,6 +79,7 @@ func TestBinarySchema_DefaultName(t *testing.T) {
 }
 
 func TestBinarySchema_ElasticsearchConfig_AdoptsPlatformName(t *testing.T) {
+	t.Parallel()
 	binary := buildBinary(t)
 	cfg := map[string]any{
 		"backend":           "elasticsearch",
@@ -101,6 +103,7 @@ func TestBinarySchema_ElasticsearchConfig_AdoptsPlatformName(t *testing.T) {
 }
 
 func TestBinarySchema_OpenSearchConfig_AdoptsPlatformName(t *testing.T) {
+	t.Parallel()
 	binary := buildBinary(t)
 	cfg := map[string]any{
 		"backend":           "opensearch",

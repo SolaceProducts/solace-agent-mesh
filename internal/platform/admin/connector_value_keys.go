@@ -117,6 +117,7 @@ func ValidateConnectorValueKeys(connType, subtype string, values any) error {
 
 var runtimeDefaultedFields = map[string][]string{
 	"mcp/remote":             {"connection_type", "auth_type", "auth_apikey_location", "auth_oauth_mode"},
+	"mcp/aws_context":        {"region"},
 	"api/openapi":            {"auth_type", "auth_apikey_location"},
 	"email/smtp":             {"smtp_tls", "smtp_auth_type"},
 	"document_db/dynamodb":   {"auth_type"},

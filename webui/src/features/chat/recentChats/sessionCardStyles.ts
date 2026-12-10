@@ -18,7 +18,7 @@ export const sessionCardStyles = cva(["group", "relative", "rounded-lg", "border
     defaultVariants: { active: false, size: "default" },
 });
 
-export const sessionTitleStyles = cva(["truncate", "text-sm", "transition-opacity", "duration-300"], {
+export const sessionTitleStyles = cva(["min-w-0", "truncate", "text-sm", "transition-opacity", "duration-300"], {
     variants: {
         active: {
             true: "font-bold text-(--primary-text-wMain)",

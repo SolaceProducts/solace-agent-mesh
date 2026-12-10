@@ -30,7 +30,7 @@ func TestCatalogCompleteness(t *testing.T) {
 	for _, c := range consts {
 		declared[c.value] = true
 		category, _, _ := strings.Cut(c.value, ":")
-		if category == "tool" || unassignableScopes[c.value] {
+		if category == "tool" {
 			if inCatalog[c.value] {
 				t.Errorf("scope %q (%s) must be excluded from the assignable catalog", c.value, c.name)
 			}
@@ -123,5 +123,28 @@ func TestFeedbackScopeDescriptionsAreGA(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestScopeTagsIgnoreTheCollectionSpellingAndInstance(t *testing.T) {
+	cases := []struct {
+		scope               string
+		sensitive, elevated bool
+	}{
+		{"analytics:_:read_content", true, false},
+		{"analytics:*:read_content", true, false},
+		{"agent:abc:read_trace", true, false},
+		{"agent:abc:read_feedback", false, false},
+		{"entrypoint:_:create", false, true},
+		{"entrypoint:*:create", false, true},
+		{"budget:*:create", false, false},
+	}
+	for _, c := range cases {
+		if got := SensitiveScope(c.scope); got != c.sensitive {
+			t.Errorf("SensitiveScope(%q) = %v, want %v", c.scope, got, c.sensitive)
+		}
+		if got := ElevatedScope(c.scope); got != c.elevated {
+			t.Errorf("ElevatedScope(%q) = %v, want %v", c.scope, got, c.elevated)
+		}
 	}
 }

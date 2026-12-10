@@ -182,7 +182,7 @@ func TestToolsetService_PatchConfig_WritesOutboxEvent(t *testing.T) {
 	}
 	schemaJSON := `[{"key":"api_key","type":"string","secret":true}]`
 	params := `{}`
-	f.svc.HandleToolInit(ctx, "ob_cfg__do", "desc", ToolInitMeta{Params: &params, ConfigSchema: &schemaJSON})
+	announceCurrent(ctx, t, f.svc, f.repo, "ob_cfg__do", "desc", ToolInitMeta{Params: &params, ConfigSchema: &schemaJSON})
 
 	if events, err := f.outbox.GetDispatchable(ctx, 100); err == nil && len(events) > 0 {
 		ids := make([]string, len(events))

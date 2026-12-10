@@ -16,12 +16,14 @@ import (
 	"testing"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/configapply/target"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/configapply/wire"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/apiv2"
 )
 
 type requestRecorder struct {
-	failGetPath string
+	failGetPath      string
+	refuseDeletePath string
 
 	mu    sync.Mutex
 	calls []string
@@ -35,6 +37,10 @@ func (r *requestRecorder) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	if req.Method == http.MethodGet && req.URL.Path == r.failGetPath {
 		http.Error(w, `{"message":"boom"}`, http.StatusInternalServerError)
+		return
+	}
+	if req.Method == http.MethodDelete && req.URL.Path == r.refuseDeletePath {
+		writeV2Error(w, http.StatusConflict, "The service account is in use by entrypoint \"support\".", nil)
 		return
 	}
 	if req.Method == http.MethodDelete {
@@ -233,9 +239,150 @@ func TestApplyPlan_AbortRecordsModelDeletesAsSkipped(t *testing.T) {
 	}
 }
 
+func TestApplyPlan_AbortRecordsSystemUserDeletesAsSkipped(t *testing.T) {
+	pruned := &systemUserPlan{Kind: "systemUser", Deletes: []systemUserOp{{Header: "nightly-evals", Name: "nightly-evals", ID: "su-1"}}}
+	beforeRBACPhase := abortingSyncPlan()
+	beforeRBACPhase.SystemUsers = pruned
+	cases := []struct {
+		name        string
+		failGetPath string
+		plan        *PlanResult
+		wantErr     string
+	}{
+		{"before the RBAC phase", platform.APIV2Prefix + skillsResource.path, beforeRBACPhase, "resolve skill placeholders"},
+		{"at the experiments", platform.APIV2Prefix + evalDatasetsResource.path, &PlanResult{
+			Datasets:    &datasetKindPlan{Kind: "dataset"},
+			SystemUsers: pruned,
+			Experiments: &experimentKindPlan{Kind: "experiment", Creates: []experimentOp{{Name: "nightly"}}},
+		}, "resolve experiment placeholders"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &requestRecorder{failGetPath: tc.failGetPath}
+			out := &ApplyResult{Plan: tc.plan}
+			err := applyPlan(t.Context(), newRecordingClient(t, rec), tc.plan, ApplyOptions{Prune: true}, out)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("applyPlan error = %v, want %q", err, tc.wantErr)
+			}
+			if slices.Contains(rec.recorded(), "DELETE "+platform.APIV2Prefix+serviceAccountsResource.path+"/su-1") {
+				t.Error("the system user was deleted after the abort")
+			}
+			var buf bytes.Buffer
+			renderSystemUserApply(&buf, out.SystemUsers, FormatOptions{NoColor: true})
+			if !strings.Contains(buf.String(), "skipped (apply stopped before deleting it)") {
+				t.Errorf("rendered outcome = %q, want the delete reported as not attempted", buf.String())
+			}
+			want := ApplyOpResult{Kind: "systemUser", Name: "nightly-evals", Status: "skipped", Action: "delete", Error: "apply stopped before service account deletes ran"}
+			if !slices.Contains(out.Results(), want) {
+				t.Errorf("results = %+v, want %+v", out.Results(), want)
+			}
+		})
+	}
+}
+
+func TestApplyPlan_NoDeployStillAttemptsSystemUserDeletesAndReportsARefusal(t *testing.T) {
+	deletePath := platform.APIV2Prefix + serviceAccountsResource.path + "/su-1"
+	rec := &requestRecorder{refuseDeletePath: deletePath}
+	plan := &PlanResult{
+		Workflows:   &workflowKindPlan{Kind: "workflow", Updates: []workflowOp{{Name: "triage", ID: "wf-1"}}},
+		SystemUsers: &systemUserPlan{Kind: "systemUser", Deletes: []systemUserOp{{Header: "nightly-evals", Name: "nightly-evals", ID: "su-1"}}},
+	}
+	out := &ApplyResult{Plan: plan}
+	if err := applyPlan(t.Context(), newRecordingClient(t, rec), plan, ApplyOptions{Prune: true, NoDeploy: true}, out); err != nil {
+		t.Fatalf("applyPlan: %v", err)
+	}
+	want := []string{
+		"PUT " + platform.APIV2Prefix + workflowsResource.path + "/wf-1",
+		"DELETE " + deletePath,
+	}
+	if got := rec.recorded(); !slices.Equal(got, want) {
+		t.Errorf("platform calls = %v, want %v", got, want)
+	}
+	var refused *ApplyOpResult
+	for _, r := range out.Results() {
+		if r.Kind == "systemUser" && r.Name == "nightly-evals" {
+			refused = &r
+		}
+	}
+	if refused == nil || refused.Status != "failed" || refused.Action != "delete" || !strings.Contains(refused.Error, "The service account is in use by entrypoint") {
+		t.Errorf("service account result = %+v, want a failed delete carrying the platform's refusal", refused)
+	}
+	var buf bytes.Buffer
+	renderSystemUserApply(&buf, out.SystemUsers, FormatOptions{NoColor: true})
+	if !strings.Contains(buf.String(), "delete failed") {
+		t.Errorf("rendered outcome = %q, want the refusal reported as a failed delete", buf.String())
+	}
+}
+
 func isV2ProbeOrPreflight(r *http.Request) bool {
 	if r.Method != http.MethodGet {
 		return false
 	}
-	return r.URL.Path == versionEndpoint || r.URL.Path == APIV2ProbePath && "?"+r.URL.RawQuery == APIV2ProbeQuery
+	return r.URL.Path == versionEndpoint || r.URL.Path == APIV2ProbePath && "?"+r.URL.RawQuery == APIV2ProbeQuery ||
+		r.URL.Path == platform.APIV2Prefix+serviceAccountsResource.path && r.URL.RawQuery == "pageSize=1"
+}
+
+func TestApplyPlan_SystemUserDeletedAfterExperimentsAndDeployments(t *testing.T) {
+	rec := &requestRecorder{}
+	c := newRecordingClient(t, rec)
+	plan := &PlanResult{
+		Workflows:   &workflowKindPlan{Kind: "workflow", Updates: []workflowOp{{Name: "triage", ID: "wf-1"}}},
+		SystemUsers: &systemUserPlan{Kind: "systemUser", Deletes: []systemUserOp{{Header: "nightly-evals", Name: "nightly-evals", ID: "su-1"}}},
+		Experiments: &experimentKindPlan{Kind: "experiment", Deletes: []experimentOp{{Name: "nightly", ID: "exp-1"}}},
+	}
+	out := &ApplyResult{Plan: plan}
+	if err := applyPlan(t.Context(), c, plan, ApplyOptions{Prune: true}, out); err != nil {
+		t.Fatalf("applyPlan: %v", err)
+	}
+	want := []string{
+		"PUT " + platform.APIV2Prefix + workflowsResource.path + "/wf-1",
+		"DELETE " + platform.APIV2Prefix + evalExperimentsResource.path + "/exp-1",
+		"POST " + platform.APIV2Prefix + workflowDeploymentsResource.path,
+		"DELETE " + platform.APIV2Prefix + serviceAccountsResource.path + "/su-1",
+	}
+	if got := rec.recorded(); !slices.Equal(got, want) {
+		t.Errorf("platform calls = %v, want %v", got, want)
+	}
+	if len(out.SystemUsers.Deleted) != 1 || len(out.SystemUsers.Failures) != 0 {
+		t.Errorf("system user outcome = %+v", out.SystemUsers)
+	}
+
+	miniIDP := &requestRecorder{}
+	plan.RBACWritesBlocked = true
+	out = &ApplyResult{Plan: plan}
+	if err := applyPlan(t.Context(), newRecordingClient(t, miniIDP), plan, ApplyOptions{Prune: true}, out); err != nil {
+		t.Fatalf("applyPlan against a mini IDP: %v", err)
+	}
+	if slices.Contains(miniIDP.recorded(), want[3]) {
+		t.Errorf("platform calls against a mini IDP = %v, want no system user delete", miniIDP.recorded())
+	}
+	if skipped := out.SystemUsers.Skipped; len(skipped) != 1 || skipped[0].Reason != skipReasonMiniIDP {
+		t.Errorf("system user outcome against a mini IDP = %+v, want one skipped as mini IDP", out.SystemUsers)
+	}
+}
+
+func TestApplyPlan_ServiceAccountCreatedBeforeTheEntrypointThatRunsAsIt(t *testing.T) {
+	rec := &requestRecorder{}
+	c := newRecordingClient(t, rec)
+	plan := &PlanResult{
+		SystemUsers: &systemUserPlan{Kind: "serviceAccount", Creates: []systemUserOp{{
+			Header: "support-bot", Name: "support-bot",
+			Create: wire.CreateSystemUserRequest{Name: "support-bot", RoleIDs: []string{"role-1"}},
+		}}},
+		Gateways: &gatewayKindPlan{Kind: "entrypoint", Creates: []gatewayOp{{
+			Name:   "support",
+			Create: wire.CreateEntrypointRequest{Name: "support", EntrypointType: "webhook", Values: map[string]any{"runAs": "support-bot"}},
+		}}},
+	}
+	out := &ApplyResult{Plan: plan}
+	if err := applyPlan(t.Context(), c, plan, ApplyOptions{NoDeploy: true}, out); err != nil {
+		t.Fatalf("applyPlan: %v", err)
+	}
+	want := []string{
+		"POST " + platform.APIV2Prefix + serviceAccountsResource.path,
+		"POST " + platform.APIV2Prefix + entrypointsResource.path,
+	}
+	if got := rec.recorded(); !slices.Equal(got, want) {
+		t.Errorf("platform calls = %v, want %v", got, want)
+	}
 }

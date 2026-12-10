@@ -30,13 +30,15 @@ func peerOnlyState() *TaskExecutionState {
 }
 
 var checkpointVersionByKindName = map[string]int{
-	"peer":          2,
-	"workflow":      2,
-	"hil_approval":  2,
-	"auth":          2,
-	"hil_ask":       3,
-	"remote_tool":   3,
-	"tool_approval": 3,
+	"peer":              2,
+	"workflow":          2,
+	"hil_approval":      2,
+	"auth":              2,
+	"hil_ask":           3,
+	"remote_tool":       3,
+	"tool_approval":     3,
+	"approver_approval": 4,
+	"volume_pick":       4,
 }
 
 func TestEveryPendingCallKindDeclaresTheCheckpointVersionItNeeds(t *testing.T) {
@@ -73,7 +75,7 @@ func TestCheckpointVersionOfAPausedApprovalRecordAndOfAnUnknownKind(t *testing.T
 		want      int
 	}{
 		{"a paused approval record beside a peer pause", PendingCallPeer, map[string]pausedApprovalCall{"tc-2": {requestID: "req-1", timeout: time.Minute}}, 3},
-		{"a pause of a kind this build does not know", highestPendingCallKind + 1, nil, 3},
+		{"a pause of a kind this build does not know", highestPendingCallKind + 1, nil, checkpointStateVersion},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

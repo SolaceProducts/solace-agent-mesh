@@ -88,14 +88,14 @@ func TestRedeliveredFailedTaskRunsAgainWithoutItsFailedAttemptInThePrompt(t *tes
 	user := a2a.UserProperties{ClientID: "c1", UserID: "u1"}
 	msg := concUserMessage("save a markdown file", "ctx-orphan")
 
-	if _, err := agent.handleTask(t.Context(), "task-fails", msg, user, taskDelivery{}); err != nil {
+	if _, _, err := agent.handleTask(t.Context(), "task-fails", msg, user, taskDelivery{}); err != nil {
 		t.Fatalf("first run: %v", err)
 	}
 	if failing.streams != 1 {
 		t.Fatalf("model calls after the first run = %d, want 1", failing.streams)
 	}
 
-	if _, err := agent.handleTask(t.Context(), "task-fails", msg, user, taskDelivery{redelivered: true}); err != nil {
+	if _, _, err := agent.handleTask(t.Context(), "task-fails", msg, user, taskDelivery{redelivered: true}); err != nil {
 		t.Fatalf("redelivered run: %v", err)
 	}
 	if failing.streams != 2 {

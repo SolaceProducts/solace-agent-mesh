@@ -43,7 +43,7 @@ func (h *userNotificationsHandler) handleSubscribe(w http.ResponseWriter, r *htt
 	writeSSEHeaders(w)
 
 	_, callerEmail := auth.UserIDFromContext(r.Context())
-	ch, remove := h.sseManager.AddUserNotificationQueueForKeys(userID, strings.ToLower(strings.TrimSpace(callerEmail)), callerPlatformUserID(r))
+	ch, remove := h.sseManager.AddUserNotificationQueueForKeys(userID, strings.ToLower(strings.TrimSpace(callerEmail)), callerPlatformUserID(r), shareRevocationsKey)
 	defer remove()
 
 	_, _ = fmt.Fprint(w, ": notification stream established\n\n")

@@ -11,6 +11,7 @@ import (
 )
 
 func TestMergeOperatorDecision_TuningOnlyBlockAppliesOverTheBody(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		body     DecisionProviderConfig
@@ -44,6 +45,7 @@ func TestMergeOperatorDecision_TuningOnlyBlockAppliesOverTheBody(t *testing.T) {
 }
 
 func TestMergeOperatorDecision_NamesAnInvalidOperatorBlockAsAppConfig(t *testing.T) {
+	t.Parallel()
 	_, err := MergeOperatorDecision(nil, map[string]any{"timeout_seconds": -1})
 	if err == nil || !strings.HasPrefix(err.Error(), "app_config decision:") {
 		t.Fatalf("err = %v, want it to start with %q", err, "app_config decision:")
@@ -51,6 +53,7 @@ func TestMergeOperatorDecision_NamesAnInvalidOperatorBlockAsAppConfig(t *testing
 }
 
 func TestMergeOperatorDecision_OperatorModelConflictsWithABodyAlias(t *testing.T) {
+	t.Parallel()
 	body := &DecisionProviderConfig{Provider: DecisionProviderTypeSafe, ModelAlias: "jev"}
 	_, err := MergeOperatorDecision(body, map[string]any{"model": "jev-1.13.0"})
 	if err == nil || !strings.Contains(err.Error(), `model_alias "jev"`) {
@@ -59,6 +62,7 @@ func TestMergeOperatorDecision_OperatorModelConflictsWithABodyAlias(t *testing.T
 }
 
 func TestMergeOperatorDecision_KeepsTheWorkflowsProvider(t *testing.T) {
+	t.Parallel()
 	openAIBody := func() *DecisionProviderConfig {
 		return &DecisionProviderConfig{Provider: DecisionProviderOpenAI, Model: "gpt-6-luna"}
 	}
@@ -134,6 +138,7 @@ func TestMergeOperatorDecision_KeepsTheWorkflowsProvider(t *testing.T) {
 }
 
 func TestMergeOperatorDecision_EndpointBlockReplacesTheBody(t *testing.T) {
+	t.Parallel()
 	body := &DecisionProviderConfig{Provider: DecisionProviderTypeSafe, ModelAlias: "jev"}
 	got, err := MergeOperatorDecision(body, map[string]any{"api_base": "https://jev.example"})
 	if err != nil {

@@ -26,8 +26,8 @@ state itself:
 
 | Collaborator | Module | Does |
 | --- | --- | --- |
-| `_TaskRunner` | `tasks.py` | The task registry, running the handler, per-task limits, concurrency, cancel, the final outcome, drain and abandon at shutdown, the keepalive. Reads SAM's stop from `StopState`. |
-| `_StopController` | `stop.py` | SAM's stop: `check`, `guard`, the listeners, the saved stop and its retry, the offline grace timer, and the reaction to a change (stop the running tasks through the runner, tell the mesh and the listeners). It holds a `StopState` (the pure state machine). |
+| `_TaskRunner` | `tasks.py` | The task registry, running the handler, per-task limits, concurrency, cancel, the final outcome, drain and abandon at shutdown, the keepalive. Reads Solace Agent Mesh's stop from `StopState`. |
+| `_StopController` | `stop.py` | Agent Mesh's stop: `check`, `guard`, the listeners, the saved stop and its retry, the offline grace timer, and the reaction to a change (stop the running tasks through the runner, tell the mesh and the listeners). It holds a `StopState` (the pure state machine). |
 | `_WakeHandler` | `serverless.py` | `handle_wake`, `announce` and `retire`, for an agent a runtime starts per request. |
 | `_MeshHost` | `agent.py` | The one object the transport is bound to (`TransportHost`): `on_task`, `on_cancel`, `on_control`, `on_connection`, `wants_events`, `on_link_failure`, `description`, `draining`, `stop_reason`. It hands each call to the collaborator that serves it. |
 
@@ -43,7 +43,7 @@ adapters use `ctx._run`; a handler uses `TaskContext`, which delegates to it.
 ## The `Transport` interface
 
 `sam_link_sdk/_model.py` (its step events are in `sam_link_sdk/events.py`). Internal: the agent link is the only transport, and the interface is not an extension point
-(a transport decides which tool scopes SAM granted each user). Its public part is the step events a handler reports
+(a transport decides which tool scopes Agent Mesh granted each user). Its public part is the step events a handler reports
 (`ModelStarted`, `ModelFinished`, `ModelFailed`, `ToolStarted`, `ToolFinished`, `ToolCall`, `Progress`). Semantic: it names tasks, events, prompts, peers, never topics or message properties. The
 data types mirror [link-protocol.md](link-protocol.md) one to one (`IncomingTask`, `StepEvent` kinds, `Prompt`,
 `PromptAnswer`, `TaskOutcome`, `PeerCall`, `PeerResult`, `PeerInfo`, `AgentDescription`).
@@ -54,20 +54,20 @@ A transport:
 - sends a task's step events, prompts and its final outcome;
 - carries peer calls and returns their result;
 - publishes the agent's description and removal, and reports the agent's peers;
-- reports SAM's stop and release (`on_control`), says whether it leaves the listing to SAM during a stop
-  (`_manages_listing`), and may name the key SAM's stop is saved under (`_stop_key`).
+- reports Agent Mesh's stop and release (`on_control`), says whether it leaves the listing to Agent Mesh during a stop
+  (`_manages_listing`), and may name the key Agent Mesh's stop is saved under (`_stop_key`).
 
 The interface's methods have underscore names: they are the seam between the core and the link, not something a user
 calls. A user builds `LinkTransport(LinkConfig(...))` and passes it to `MeshAgent`; that constructor and its `config`
 attribute are all `LinkTransport` offers.
 
-Each task carries the tool scopes SAM granted its user (`IncomingTask.granted_tool_scopes`), and no granted list
+Each task carries the tool scopes Agent Mesh granted its user (`IncomingTask.granted_tool_scopes`), and no granted list
 means none are granted, whatever the transport: a tool that requires scopes runs only when every one of them was
-granted. Who the user is beyond their id, and whether they may use the agent at all, is decided by SAM before the task
+granted. Who the user is beyond their id, and whether they may use the agent at all, is decided by Agent Mesh before the task
 is delivered.
 
-What is the transport's job and not the core's: everything about *how* SAM is told. On the agent link the entrypoint
-verifies users, checks scopes on the task, builds SAM's messages, approval screens, cards and spend records, and
+What is the transport's job and not the core's: everything about *how* Agent Mesh is told. On the agent link the entrypoint
+verifies users, checks scopes on the task, builds Agent Mesh's messages, approval screens, cards and spend records, and
 `LinkTransport` is a thin frame codec.
 
 What is the core's job: accepting a task, running the handler, limits, concurrency, stop semantics for local work,

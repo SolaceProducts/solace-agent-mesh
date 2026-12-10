@@ -288,7 +288,7 @@ func TestSSRF_SaveTimeMCPDiscoveryLogsTheRedactedCause(t *testing.T) {
 	svc := NewConnectorService(store.NewConnectorRepo(testOpenDB(t)), nil, "test-ns", slog.Default())
 	svc.SetMCPDiscoveryService(NewMCPDiscoveryService(slog.Default(), nil))
 
-	_, enriched, _ := svc.enrichMCPManifestIfNeeded(t.Context(), "mcp", map[string]any{
+	_, enriched, _ := svc.enrichMCPManifestIfNeeded(t.Context(), "mcp", "remote", map[string]any{
 		"server_url": "http://" + secretUser + ":" + secretPass + "@127.0.0.1:" + target.port + "/mcp?token=" + secretToken,
 	})
 

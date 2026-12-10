@@ -68,11 +68,12 @@ func (s *stubAuthenticator) cloneIdentity(token string) *auth.Identity {
 	scopes := append([]string(nil), s.identity.Scopes...)
 	roles := append([]string(nil), s.identity.Roles...)
 	return &auth.Identity{
-		UserID:    s.identity.UserID,
-		Roles:     roles,
-		Scopes:    scopes,
-		Claims:    s.identity.Claims,
-		AuthToken: token,
+		UserID:         s.identity.UserID,
+		PlatformUserID: s.identity.PlatformUserID,
+		Roles:          roles,
+		Scopes:         scopes,
+		Claims:         s.identity.Claims,
+		AuthToken:      token,
 	}
 }
 
@@ -227,7 +228,9 @@ func (r *recordingAuditLog) LogShareLevelChange(_ context.Context, _ auth.ShareL
 func (r *recordingAuditLog) LogShareRevoke(_ context.Context, _ auth.ShareRevokeEvent)           {}
 func (r *recordingAuditLog) LogTemplateDeleted(_ context.Context, _ auth.TemplateDeletedEvent)   {}
 func (r *recordingAuditLog) LogActivationChange(_ context.Context, _ auth.ActivationChangeEvent) {}
-func (r *recordingAuditLog) LogConsentChange(_ context.Context, _ auth.ConsentChangeEvent)       {}
+
+func (*recordingAuditLog) LogVolumeChange(_ context.Context, _ auth.VolumeChangeEvent)     {}
+func (r *recordingAuditLog) LogConsentChange(_ context.Context, _ auth.ConsentChangeEvent) {}
 
 func TestSetupTaskEmptyTokenInEnterpriseRejectsAndAudits(t *testing.T) {
 	agent, _, _ := newTestAgent()

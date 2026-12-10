@@ -145,8 +145,9 @@ func TestFullStack_SkillInitToControlProtocol(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
+	markSkillUploaded(ctx, t, env.SkillRepo, "fullstack-skill")
 
-	publishSkillInit(t, env.Broker, env.Namespace, remotetool.SkillInitParams{
+	publishCurrentSkillInit(t, env.Broker, env.Namespace, remotetool.SkillInitParams{
 		SkillName:     "fullstack-skill",
 		Description:   "End-to-end skill",
 		Tags:          []string{"e2e"},

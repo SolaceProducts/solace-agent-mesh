@@ -676,6 +676,34 @@ func (r *EvalRunRepo) ListRunGroupIDsByExperiment(ctx context.Context, experimen
 	return ids, total, nil
 }
 
+func (r *EvalRunRepo) ListRunIDsByRunGroups(ctx context.Context, runGroupIDs []string) (map[string][]string, error) {
+	ph, args, err := dbutil.InClause(runGroupIDs)
+	if err != nil {
+		return nil, fmt.Errorf("EvalRunRepo.ListRunIDsByRunGroups: %w", err)
+	}
+	byGroup := make(map[string][]string, len(runGroupIDs))
+	if ph == "" {
+		return byGroup, nil
+	}
+	rows, err := r.db.QueryContext(ctx,
+		fmt.Sprintf(`SELECT run_group_id, id FROM eval_runs WHERE run_group_id IN (%s)`, ph), args...)
+	if err != nil {
+		return nil, fmt.Errorf("EvalRunRepo.ListRunIDsByRunGroups query: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var group, id string
+		if err := rows.Scan(&group, &id); err != nil {
+			return nil, fmt.Errorf("EvalRunRepo.ListRunIDsByRunGroups scan: %w", err)
+		}
+		byGroup[group] = append(byGroup[group], id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("EvalRunRepo.ListRunIDsByRunGroups: %w", err)
+	}
+	return byGroup, nil
+}
+
 func (r *EvalRunRepo) ListRunStatesByRunGroups(ctx context.Context, experimentID string, runGroupIDs []string) ([]*EvalRun, error) {
 	ph, args, err := dbutil.InClause(runGroupIDs)
 	if err != nil {

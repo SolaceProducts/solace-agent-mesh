@@ -17,6 +17,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/idgen"
 	entplatform "github.com/SolaceProducts/solace-agent-mesh/internal/platform/admin"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/eventcatalog"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/runas"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/rbac"
 
@@ -57,7 +58,7 @@ func (a *eventCatalogAPI) addEntrypoint(name, entrypointType string) string {
 	}
 	created, err := a.deps.GatewaySvc.Create(a.t.Context(), entplatform.CreateGatewayRequest{
 		Name: name, Description: "Entrypoint an event catalog test needs.", Type: entrypointType, Values: values,
-	}, "alice@example.com")
+	}, runas.PlatformCaller("alice@example.com"))
 	if err != nil {
 		a.t.Fatalf("create %s entrypoint: %v", entrypointType, err)
 	}

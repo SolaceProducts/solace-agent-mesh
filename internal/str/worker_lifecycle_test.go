@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a/remotetool"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/runtime"
@@ -296,7 +295,8 @@ func TestStart_FailedBootFetchAllIsPending(t *testing.T) {
 		"worker healthy and ready once FetchAll succeeds")
 }
 
-func TestRuntime_PendingFetchKeepsLivenessAndFailsReadiness(t *testing.T) {
+func TestRuntime_ADownloadThatFailsAtStartHoldsReadinessUntilItSucceedsAndALaterFailureDoesNot(t *testing.T) {
+	t.Parallel()
 	brk := newTestBroker(t)
 	rt := runtime.NewRuntime(brk, nil, runtime.WithGracePeriod(2*time.Second))
 	w := NewWorker(rt.Services(), WorkerConfig{
@@ -308,27 +308,43 @@ func TestRuntime_PendingFetchKeepsLivenessAndFailsReadiness(t *testing.T) {
 	if err := rt.Init(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	mirror := newFlakyMirror(9999)
+	mirror := &downloadFailingMirror{failing: "outage_pkg"}
 	w.packageStore = mirror
 	if err := rt.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = rt.Stop(context.Background()) })
 
-	waitFor(t, rt.Ready, "runtime ready with nothing pending")
-
-	if err := brk.PublishGuaranteed(t.Context(), a2a.SyncNotifyTopic("test-ns", "tools"),
-		&broker.Message{Payload: []byte(`{"category":"tools","reason":"tool.uploaded","name":"outage_pkg"}`)},
-	); err != nil {
-		t.Fatal(err)
+	if !w.packageFetchPending("outage_pkg") || rt.Ready() {
+		t.Fatalf("after a start whose download of outage_pkg failed: pending %t, ready %t, want pending and not ready", w.packageFetchPending("outage_pkg"), rt.Ready())
 	}
-	waitFor(t, func() bool { return w.fetchesPending() }, "fetch pending after the object store failed")
 
+	refusedAtStart := mirror.refused.Load()
+	waitFor(t, func() bool {
+		w.signalReconcile(reconcileReasonPush)
+		return mirror.refused.Load() >= refusedAtStart+2
+	}, "two reconciles after start whose download of outage_pkg failed again")
+	if !w.packageFetchPending("outage_pkg") || rt.Ready() {
+		t.Fatalf("after reconciles past start whose download of outage_pkg failed again: pending %t, ready %t, want pending and not ready", w.packageFetchPending("outage_pkg"), rt.Ready())
+	}
+
+	mirror.restored.Store(true)
+	w.signalReconcile(reconcileReasonPush)
+	waitFor(t, func() bool { return rt.Ready() && w.downloadsCaughtUp.Load() }, "ready once a reconcile downloaded outage_pkg")
+
+	mirror.restored.Store(false)
+	waitFor(t, func() bool {
+		w.signalReconcile(reconcileReasonPush)
+		return w.packageFetchPending("outage_pkg")
+	}, "outage_pkg pending again after a later download failed")
+	if !rt.Ready() {
+		t.Error("not ready after a download failed on an STR that had caught up, want a running STR to stay ready")
+	}
+	if err := w.Health(); !errors.Is(err, runtime.ErrDegraded) {
+		t.Errorf("Health() = %v with outage_pkg pending, want ErrDegraded", err)
+	}
 	if err := rt.Health(); err != nil {
-		t.Errorf("runtime Health() = %v with a fetch pending, want healthy so liveness keeps STR", err)
-	}
-	if rt.Ready() {
-		t.Error("runtime Ready() with a fetch pending, want not ready")
+		t.Errorf("runtime Health() = %v with one download pending, want healthy so liveness keeps the STR", err)
 	}
 }
 

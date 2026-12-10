@@ -69,6 +69,10 @@ type spendLedgerDetailRow struct {
 	ResolvedEntrypointName *string `db:"resolved_entrypoint_name"`
 	AttemptCount           *int    `db:"attempt_count"`
 	CacheWritesReported    *bool   `db:"cache_writes_reported"`
+	InputImageTokens       *int64  `db:"input_image_tokens"`
+	InputAudioTokens       *int64  `db:"input_audio_tokens"`
+	OutputImageTokens      *int64  `db:"output_image_tokens"`
+	OutputAudioTokens      *int64  `db:"output_audio_tokens"`
 }
 
 func pricedLedgerEntry() SpendLedgerEntry {
@@ -599,6 +603,60 @@ func assertDetailsKeepWhetherCacheWritesWereReported(t *testing.T, db *DB) {
 	}
 }
 
+func TestSpendLedgerModalityTokensMigration_RoundTrip(t *testing.T) {
+	t.Parallel()
+	forEachPlatformDialectAt(t, "spend_ledger_details_modality_tokens", func(t *testing.T, db *DB, version int64) {
+		ctx := t.Context()
+		if err := dbutil.MigrateUpTo(ctx, db.migrateConfig(), version); err != nil {
+			t.Fatalf("migrate up to %d: %v", version, err)
+		}
+		assertDetailsKeepAReportedZeroApartFromAnUnreportedCount(t, db)
+
+		if err := dbutil.MigrateDownTo(ctx, db.migrateConfig(), version-1); err != nil {
+			t.Fatalf("migrate down: %v", err)
+		}
+		if !ledgerTableExists(t, db, "token_spend_ledger_details") {
+			t.Fatal("the details table did not survive the rollback of its added columns")
+		}
+
+		if err := dbutil.MigrateUpTo(ctx, db.migrateConfig(), version); err != nil {
+			t.Fatalf("re-apply after rollback: %v", err)
+		}
+		assertDetailsKeepAReportedZeroApartFromAnUnreportedCount(t, db)
+	})
+}
+
+func assertDetailsKeepAReportedZeroApartFromAnUnreportedCount(t *testing.T, db *DB) {
+	t.Helper()
+	type counts struct {
+		InputImage  *int64 `db:"input_image_tokens"`
+		InputAudio  *int64 `db:"input_audio_tokens"`
+		OutputImage *int64 `db:"output_image_tokens"`
+		OutputAudio *int64 `db:"output_audio_tokens"`
+	}
+	for _, want := range []counts{
+		{InputImage: new(int64(258)), InputAudio: new(int64(0)), OutputImage: new(int64(0)), OutputAudio: new(int64(0))},
+		{},
+	} {
+		entry := pricedLedgerEntry()
+		insertAtShippedLedgerSchema(t, db, entry)
+		if _, err := db.ExecContext(t.Context(),
+			`INSERT INTO token_spend_ledger_details (id, input_image_tokens, input_audio_tokens, output_image_tokens, output_audio_tokens)
+			 VALUES (?, ?, ?, ?, ?)`, entry.ID, want.InputImage, want.InputAudio, want.OutputImage, want.OutputAudio); err != nil {
+			t.Fatalf("insert into the migrated details table: %v", err)
+		}
+		got, err := dbutil.QueryRow[counts](t.Context(), db,
+			`SELECT input_image_tokens, input_audio_tokens, output_image_tokens, output_audio_tokens
+			 FROM token_spend_ledger_details WHERE id = ?`, entry.ID)
+		if err != nil || got == nil || !reflect.DeepEqual(*got, want) {
+			t.Errorf("%s: modality counts stored as %+v, %v; want %+v", db.Dialect(), got, err, want)
+		}
+	}
+	if _, err := db.ExecContext(t.Context(), `DELETE FROM token_spend_ledger`); err != nil {
+		t.Fatalf("clear ledger: %v", err)
+	}
+}
+
 func TestSpendLedgerSentModelMigration_KeepsAShippedRowsModel(t *testing.T) {
 	t.Parallel()
 	forEachPlatformDialectAt(t, "spend_ledger_details_attempt_count_and_sent_model", func(t *testing.T, db *DB, version int64) {
@@ -762,6 +820,8 @@ func fullLedgerDetail(id string) SpendLedgerDetail {
 		ResolvedWorkflowName: new("workflow-x"), ResolvedRootName: new("root-x"),
 		ResolvedEntrypointName: new("entrypoint-x"), AttemptCount: new(2),
 		CacheWritesReported: new(false),
+		InputImageTokens:    new(int64(258)), InputAudioTokens: new(int64(0)),
+		OutputImageTokens: new(int64(1290)), OutputAudioTokens: new(int64(31)),
 	}
 }
 

@@ -85,6 +85,10 @@ func detailFor(e spend.Event, m Model, names resolvedNames) store.SpendLedgerDet
 	if e.AttemptCount > 0 {
 		d.AttemptCount = &e.AttemptCount
 	}
+	if m := e.ModalityTokens; m != nil {
+		d.InputImageTokens, d.InputAudioTokens = m.InputImage, m.InputAudio
+		d.OutputImageTokens, d.OutputAudioTokens = m.OutputImage, m.OutputAudio
+	}
 	if table, ok := rootTable(e.RootKind); ok {
 		d.ResolvedRootName = names.of(nameKey{table, e.RootID})
 	}

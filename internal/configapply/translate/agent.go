@@ -11,6 +11,7 @@ type AgentHooks struct {
 	ValidateToolset     func(name string) error
 	LookupSkillName     func(id string) (string, error)
 	LookupConnectorName func(id string) (string, error)
+	NameModelRefs       func(refs []string) []string
 }
 
 type AgentV2Hooks = AgentHooks

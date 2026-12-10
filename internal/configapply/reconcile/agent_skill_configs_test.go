@@ -23,9 +23,11 @@ import (
 )
 
 type agentPlatform struct {
-	agents   []wire.AgentResponse
-	failList bool
-	failGet  bool
+	agents       []wire.AgentResponse
+	failList     bool
+	failGet      bool
+	models       []wire.ModelResponse
+	modelsStatus int
 
 	mu      sync.Mutex
 	fetched []string
@@ -42,6 +44,13 @@ func (p *agentPlatform) client(t *testing.T) *Client {
 	})
 	mux.HandleFunc("GET "+platform.APIV2Prefix+toolsetsResource.path, func(w http.ResponseWriter, _ *http.Request) {
 		writeV2Page(w, []wire.ToolsetResponse{})
+	})
+	mux.HandleFunc("GET "+platform.APIV2Prefix+modelsResource.path, func(w http.ResponseWriter, _ *http.Request) {
+		if p.modelsStatus != 0 {
+			writeV2Error(w, p.modelsStatus, "models cannot be listed", nil)
+			return
+		}
+		writeV2Page(w, append([]wire.ModelResponse{}, p.models...))
 	})
 	mux.HandleFunc("GET "+platform.APIV2Prefix+agentsResource.path, func(w http.ResponseWriter, _ *http.Request) {
 		if p.failList {

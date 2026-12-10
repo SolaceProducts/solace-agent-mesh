@@ -34,9 +34,10 @@ const (
 )
 
 type BudgetService struct {
-	repo    *store.BudgetsRepo
-	changed *BudgetsChangedSignal
-	logger  *slog.Logger
+	repo     *store.BudgetsRepo
+	changed  *BudgetsChangedSignal
+	managers budgetManagers
+	logger   *slog.Logger
 }
 
 func NewBudgetService(repo *store.BudgetsRepo, changed *BudgetsChangedSignal, logger *slog.Logger) *BudgetService {
@@ -84,6 +85,9 @@ func (s *BudgetService) Get(ctx context.Context, id string) (*BudgetResponse, er
 		return nil, err
 	}
 	resp := toBudgetResponse(b)
+	if err := s.managers.annotate(ctx, &resp); err != nil {
+		return nil, err
+	}
 	return &resp, nil
 }
 
@@ -118,8 +122,13 @@ func (s *BudgetService) List(ctx context.Context, q BudgetListQuery) (*Paginated
 		return nil, fmt.Errorf("list budgets: %w", err)
 	}
 	data := make([]BudgetResponse, len(budgets))
+	refs := make([]*BudgetResponse, len(budgets))
 	for i, b := range budgets {
 		data[i] = toBudgetResponse(b)
+		refs[i] = &data[i]
+	}
+	if err := s.managers.annotate(ctx, refs...); err != nil {
+		return nil, err
 	}
 	return &PaginatedResponse[BudgetResponse]{
 		Data: data,
@@ -131,6 +140,9 @@ func (s *BudgetService) Update(ctx context.Context, id string, req UpdateBudgetR
 	cur, err := s.load(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if refusal := s.managers.refuse(ctx, cur); refusal != nil {
+		return nil, refusal
 	}
 
 	var v budgetValidation
@@ -189,6 +201,9 @@ func (s *BudgetService) Delete(ctx context.Context, id, actor string) error {
 	if err != nil {
 		return err
 	}
+	if refusal := s.managers.refuse(ctx, b); refusal != nil {
+		return refusal
+	}
 	deleted, err := s.repo.Delete(ctx, b.ID)
 	switch {
 	case err == nil:
@@ -227,6 +242,9 @@ func (s *BudgetService) SetDefault(ctx context.Context, id, actor string) (*Budg
 	b, err := s.load(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if refusal := s.managers.refuse(ctx, b); refusal != nil {
+		return nil, refusal
 	}
 
 	now := time.Now().UnixMilli()

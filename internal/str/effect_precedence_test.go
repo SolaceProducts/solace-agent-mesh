@@ -267,9 +267,9 @@ func TestPackageManifestEffect_ASchemaReadOnlyCannotLoosenADeclaredSideEffecting
 	writeEffectStub(t, exePath, map[string]string{"lookup": remotetool.EffectReadOnly})
 	writePackageManifestYAML(t, pkgDir, packageLookupManifestHead+"side_effecting\n")
 	p := NewPackageProcessor(toolsDir, testLogger())
-	tools, errs := p.processPackage(t.Context(), pkgDir, "orders")
-	if len(errs) > 0 || len(tools) != 1 {
-		t.Fatalf("processPackage = %d tools, errors %v; want 1 tool", len(tools), errs)
+	tools, errs, loadErr := p.processPackage(t.Context(), pkgDir, "orders")
+	if loadErr != nil || len(errs) > 0 || len(tools) != 1 {
+		t.Fatalf("processPackage = %d tools, errors %v, load error %v; want 1 tool", len(tools), errs, loadErr)
 	}
 	if err := p.writeMergedManifest(tools); err != nil {
 		t.Fatalf("writeMergedManifest: %v", err)
@@ -342,9 +342,9 @@ func TestPackageProcessing_EffectIsTheStricterOfManifestAndSchema(t *testing.T) 
 			writePackageManifestYAML(t, pkgDir, manifest)
 			var logged bytes.Buffer
 			p := NewPackageProcessor(toolsDir, captureLogger(&logged))
-			tools, errs := p.processPackage(t.Context(), pkgDir, "orders")
-			if len(errs) > 0 || len(tools) != 1 {
-				t.Fatalf("processPackage = %d tools, errors %v; want 1 tool", len(tools), errs)
+			tools, errs, loadErr := p.processPackage(t.Context(), pkgDir, "orders")
+			if loadErr != nil || len(errs) > 0 || len(tools) != 1 {
+				t.Fatalf("processPackage = %d tools, errors %v, load error %v; want 1 tool", len(tools), errs, loadErr)
 			}
 			if tools[0].effect != tc.want {
 				t.Errorf("manifest %q, schema %q: processed effect = %q, want %q", tc.declared, tc.schema, tools[0].effect, tc.want)
@@ -363,7 +363,7 @@ func TestPackageProcessing_AnInvalidManifestEffectOnAToolTheSchemaDoesNotListIsS
 	writeEffectStub(t, filepath.Join(venvBinPath(t, pkgDir), "lookup"), map[string]string{"other": remotetool.EffectReadOnly})
 	writePackageManifestYAML(t, pkgDir, packageLookupManifestHead+"readonly\n")
 	p := NewPackageProcessor(toolsDir, testLogger())
-	tools, errs := p.processPackage(t.Context(), pkgDir, "orders")
+	tools, errs, loadErr := p.processPackage(t.Context(), pkgDir, "orders")
 	var lookup *processedTool
 	for i := range tools {
 		if tools[i].name == "lookup" {
@@ -371,7 +371,7 @@ func TestPackageProcessing_AnInvalidManifestEffectOnAToolTheSchemaDoesNotListIsS
 		}
 	}
 	if lookup == nil {
-		t.Fatalf("processPackage = %d tools, errors %v; want the manifest-only lookup tool", len(tools), errs)
+		t.Fatalf("processPackage = %d tools, errors %v, load error %v; want the manifest-only lookup tool", len(tools), errs, loadErr)
 	}
 	if lookup.effect != remotetool.EffectSideEffecting {
 		t.Fatalf("manifest-only tool with effect %q: processed effect = %q, want side_effecting", "readonly", lookup.effect)
@@ -405,9 +405,9 @@ tools:
     effect: side_effecting
 `)
 	var logged bytes.Buffer
-	tools, errs := NewPackageProcessor(toolsDir, captureLogger(&logged)).processPackage(t.Context(), pkgDir, "orders")
+	tools, errs, loadErr := NewPackageProcessor(toolsDir, captureLogger(&logged)).processPackage(t.Context(), pkgDir, "orders")
 	if len(tools) != 2 {
-		t.Fatalf("processPackage = %d tools, errors %v; want a and b", len(tools), errs)
+		t.Fatalf("processPackage = %d tools, errors %v, load error %v; want a and b", len(tools), errs, loadErr)
 	}
 	for name, effect := range processedEffects(tools) {
 		if effect != remotetool.EffectSideEffecting {
@@ -425,7 +425,7 @@ func TestPackageProcessing_AMissingManifestIsNotAnError(t *testing.T) {
 	pkgDir := filepath.Join(toolsDir, "orders")
 	writeEffectStub(t, filepath.Join(venvBinPath(t, pkgDir), "lookup"), map[string]string{"a": remotetool.EffectReadOnly})
 	var logged bytes.Buffer
-	tools, _ := NewPackageProcessor(toolsDir, captureLogger(&logged)).processPackage(t.Context(), pkgDir, "orders")
+	tools, _, _ := NewPackageProcessor(toolsDir, captureLogger(&logged)).processPackage(t.Context(), pkgDir, "orders")
 	if len(tools) != 1 || tools[0].effect != "" {
 		t.Fatalf("processPackage = %+v, want one schema-only tool with no declared effect", tools)
 	}
@@ -472,7 +472,7 @@ func TestEffectWarnsLogLengthsAndNeverTheRawValue(t *testing.T) {
 		writeEffectStub(t, filepath.Join(venvBinPath(t, pkgDir), "lookup"), map[string]string{"lookup": remotetool.EffectReadOnly})
 		writePackageManifestYAML(t, pkgDir, packageLookupManifestHead+rawManifest+"\n")
 		var logged bytes.Buffer
-		NewPackageProcessor(toolsDir, slog.New(slog.NewJSONHandler(&logged, nil))).processPackage(t.Context(), pkgDir, "orders")
+		_, _, _ = NewPackageProcessor(toolsDir, slog.New(slog.NewJSONHandler(&logged, nil))).processPackage(t.Context(), pkgDir, "orders")
 		record := recordWithMessage(logRecords(t, &logged), "tool effect disagreement: the package manifest effect")
 		if record == nil {
 			t.Fatalf("no warning for the invalid manifest effect; log: %s", logged.String())
@@ -514,7 +514,7 @@ func TestEffectWarnsLogLengthsAndNeverTheRawValue(t *testing.T) {
 		writeEffectStub(t, filepath.Join(venvBinPath(t, pkgDir), "lookup"), map[string]string{"lookup": remotetool.EffectReadOnly})
 		writePackageManifestYAML(t, pkgDir, packageLookupManifestHead+"["+rawManifest+"]\n")
 		var logged bytes.Buffer
-		NewPackageProcessor(toolsDir, slog.New(slog.NewJSONHandler(&logged, nil))).processPackage(t.Context(), pkgDir, "orders")
+		_, _, _ = NewPackageProcessor(toolsDir, slog.New(slog.NewJSONHandler(&logged, nil))).processPackage(t.Context(), pkgDir, "orders")
 		record := recordWithMessage(logRecords(t, &logged), "package manifest could not be decoded")
 		if record == nil {
 			t.Fatalf("no warning for the undecodable manifest; log: %s", logged.String())
@@ -652,9 +652,9 @@ func TestPackageProcessing_ATransientProbeFailureIsNotBakedIntoTheMergedManifest
 	writeProbeScript(t, exe, "#!/bin/sh\nexit 1\n")
 	writePackageManifestYAML(t, pkgDir, packageLookupManifestHead+"read_only\n    parameters:\n      - name: q\n        type: string\n")
 	p := NewPackageProcessor(toolsDir, testLogger())
-	tools, errs := p.processPackage(t.Context(), pkgDir, "orders")
+	tools, errs, loadErr := p.processPackage(t.Context(), pkgDir, "orders")
 	if got := processedEffects(tools)["lookup"]; got != remotetool.EffectReadOnly {
-		t.Fatalf("processed effects = %v (errors %v), want lookup to keep its declared read_only: the downgrade belongs to the load that sees the probe fail", processedEffects(tools), errs)
+		t.Fatalf("processed effects = %v (errors %v, load error %v), want lookup to keep its declared read_only: the downgrade belongs to the load that sees the probe fail", processedEffects(tools), errs, loadErr)
 	}
 	if err := p.writeMergedManifest(tools); err != nil {
 		t.Fatalf("writeMergedManifest: %v", err)

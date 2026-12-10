@@ -13,6 +13,7 @@ import (
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a/remotetool"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/agentmemory"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/auth"
 )
@@ -67,6 +68,22 @@ func RequiredScopesOf(t Tool) []string {
 		return st.RequiredScopes()
 	}
 	return nil
+}
+
+type AgentMemoryTool interface {
+	IsAgentMemoryTool() bool
+}
+
+type AgentMemoryToolWrapper interface {
+	WrapsAgentMemoryTool() bool
+}
+
+func IsAgentMemoryTool(t Tool) bool {
+	if m, ok := t.(AgentMemoryTool); ok && m.IsAgentMemoryTool() {
+		return true
+	}
+	w, ok := t.(AgentMemoryToolWrapper)
+	return ok && w.WrapsAgentMemoryTool()
 }
 
 type ResultSchemaProvider interface {
@@ -130,6 +147,10 @@ type AuthSignalBuilder interface {
 	BuildAuthSignal(ctx context.Context, toolCtx *Context) (*a2a.AuthenticationRequiredData, error)
 }
 
+type ConnectFlowStarter interface {
+	BeginConnectFlow(ctx context.Context, toolCtx *Context) (*a2a.AuthenticationRequiredData, error)
+}
+
 type StoredCredential struct {
 	Connected bool
 	ExpiresAt time.Time
@@ -173,6 +194,17 @@ type VolumeBinding struct {
 	ReadOnly  bool
 
 	AllowExec bool
+
+	QuotaBytesLeft *int64
+	Generation     string
+	OwnerUserID    string
+}
+
+type VolumeSaved struct {
+	VolumeID   string
+	Generation string
+	Manifest   int64
+	TotalBytes int64
 }
 
 type NetworkBinding struct {
@@ -189,6 +221,10 @@ type VolumeParamInfo struct {
 
 type VolumeParamProvider interface {
 	VolumeParams() []VolumeParamInfo
+}
+
+type VolumeSyncReporter interface {
+	VolumeSyncUnsupported() string
 }
 
 type JSONSchema struct {
@@ -254,6 +290,8 @@ func (AudioPart) isMultimodalPart() {}
 type InternalLLMCallMultimodalOpts struct {
 	Model string
 
+	ModelConfigIfBound string
+
 	Temperature *float64
 }
 
@@ -288,6 +326,8 @@ type Context struct {
 
 	ParentTaskID string
 
+	WorkflowRunID string
+
 	ClientID string
 
 	TraceID string
@@ -315,6 +355,14 @@ type Context struct {
 	InternalLLMCallWithModel func(ctx context.Context, model, systemPrompt, userPrompt string, temperature float64) (string, error)
 
 	InternalLLMCallMultimodal func(ctx context.Context, systemPrompt string, parts []MultimodalPart, opts InternalLLMCallMultimodalOpts) (string, error)
+
+	InternalGenerateImage func(ctx context.Context, modelConfig string, req ImageGenerationRequest) (*GeneratedImages, error)
+
+	InternalEditImage func(ctx context.Context, modelConfig string, req ImageEditRequest) (*GeneratedImages, error)
+
+	InternalTranscribe func(ctx context.Context, modelConfig string, req TranscriptionRequest) (*Transcription, error)
+
+	CheckSpendBudget func() error
 
 	NotifyArtifactSaved func(ctx context.Context, info ArtifactSavedInfo)
 
@@ -353,11 +401,17 @@ type Context struct {
 
 	VolumeBindings []VolumeBinding
 
+	RecordVolumeSaved func(ctx context.Context, saved VolumeSaved)
+
 	NetworkBindings []NetworkBinding
 
 	CallerVolumeIDs []string
 
 	ProjectID string
+
+	AgentMemory *agentmemory.Handle
+
+	PastConversations func(ctx context.Context, h *agentmemory.Handle) ([]agentmemory.Passage, bool)
 
 	ControlQuerier ControlQuerier
 

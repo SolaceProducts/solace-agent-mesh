@@ -15,6 +15,7 @@ func ranNodeOutputs(state *WorkflowExecutionState) {
 }
 
 func TestExecuteSwitchNode_UnresolvedCaseDoesNotSelectBranch(t *testing.T) {
+	t.Parallel()
 	for name, cond := range map[string]string{
 		"equality":   `'{{find_user.output.mcp_structured_content}}' == '{}'`,
 		"inequality": `'{{find_user.output.mcp_structured_content}}' != '{}'`,
@@ -55,6 +56,7 @@ func TestExecuteSwitchNode_UnresolvedCaseDoesNotSelectBranch(t *testing.T) {
 }
 
 func TestEvaluateWhenClause_UnresolvedSkipsRatherThanFails(t *testing.T) {
+	t.Parallel()
 	node := &NodeConfig{
 		ID:   "consumer",
 		Type: "agent",
@@ -89,6 +91,7 @@ func TestEvaluateWhenClause_UnresolvedSkipsRatherThanFails(t *testing.T) {
 }
 
 func TestEvaluateWhenClause_UnquotedStaleDoesNotFailTheRun(t *testing.T) {
+	t.Parallel()
 	const unquoted = `{{find_user.output.hits}} > 0`
 
 	allNodes := []*NodeConfig{
@@ -121,6 +124,7 @@ func TestEvaluateWhenClause_UnquotedStaleDoesNotFailTheRun(t *testing.T) {
 }
 
 func TestEvaluateWhenClause_PresentFieldStillGates(t *testing.T) {
+	t.Parallel()
 	allNodes := []*NodeConfig{
 		{ID: "find_user", Type: "tool", ToolName: "search"},
 		{ID: "consumer", Type: "agent"},
@@ -143,6 +147,7 @@ func TestEvaluateWhenClause_PresentFieldStillGates(t *testing.T) {
 }
 
 func TestEvaluateWhenClause_UnsuppliedInputSkips(t *testing.T) {
+	t.Parallel()
 	const when = `'{{workflow.input.call_id}}' != '' or '{{workflow.input.text}}' != ''`
 
 	allNodes := []*NodeConfig{{ID: "fetch", Type: "tool", ToolName: "get_call_segments", When: when}}

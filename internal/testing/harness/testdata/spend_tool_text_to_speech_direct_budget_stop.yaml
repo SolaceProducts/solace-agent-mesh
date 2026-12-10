@@ -1,0 +1,37 @@
+test_case_id: "spend_tool_text_to_speech_direct_budget_stop_001"
+description: "The mesh budget is spent while SpeechToolAgent's first call is in flight, so the STR refuses text_to_speech's speech call before the tool can fall back to Gemini with its own key."
+tags: ["spend", "budget", "speech_tools"]
+skip_intermediate_events: true
+
+gateway_input:
+  target_agent_name: "SpeechToolAgent"
+  user_identity: "spend_user@example.com"
+  tool_configs:
+    text_to_speech:
+      model: "gemini-2.5-flash-preview-tts"
+  prompt:
+    parts:
+      - text: "Say hello"
+
+llm_interactions:
+  - static_response:
+      choices:
+        - message:
+            role: "assistant"
+            tool_calls:
+              - id: "call_text_to_speech"
+                type: "function"
+                function:
+                  name: "text_to_speech"
+                  arguments: '{"text": "Hello"}'
+      usage: {prompt_tokens: 100, completion_tokens: 11, total_tokens: 111}
+  - static_response:
+      choices:
+        - message:
+            role: "assistant"
+            content: "This answer must never be produced."
+      usage: {prompt_tokens: 200, completion_tokens: 22, total_tokens: 222}
+
+expected_gateway_output:
+  - type: "error"
+    error_message_contains: "usage budget is used up until"

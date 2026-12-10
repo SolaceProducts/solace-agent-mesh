@@ -26,6 +26,18 @@ const (
 	SurfaceGoogleChat = "google_chat"
 )
 
+var chatPlatformNames = map[string]string{
+	SurfaceSlack:      "Slack",
+	SurfaceTeams:      "Microsoft Teams",
+	SurfaceGoogleChat: "Google Chat",
+	SurfaceWhatsApp:   "WhatsApp",
+}
+
+func ChatPlatformName(surface string) (string, bool) {
+	name, ok := chatPlatformNames[surface]
+	return name, ok
+}
+
 var RelayedSurfaces = []string{SurfaceSlack, SurfaceTeams, SurfaceEmail, SurfaceWhatsApp, SurfaceGoogleChat}
 
 var SubmitterSurfaces = append([]string{SurfaceWebUI, SurfaceCLI, SurfaceAPI}, RelayedSurfaces...)

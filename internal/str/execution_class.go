@@ -58,6 +58,14 @@ func validClassName(class string) bool {
 	return class != ""
 }
 
+func volumesFeatureEnabled() bool {
+	r := features.NewRegistry()
+	if err := features.LoadFlags(r); err != nil {
+		return false
+	}
+	return r.IsEnabled(features.KeyVolumes)
+}
+
 func isolatedToolExecutionEnabled() bool {
 	r := features.NewRegistry()
 	if err := features.LoadFlags(r); err != nil {

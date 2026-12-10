@@ -41,6 +41,7 @@ type Service struct {
 	Usage     *store.SpendUsageRepo
 	Budgets   Budgets
 	Workflows *store.WorkflowRepo
+	Ledger    TaskCostReader
 	Logger    *slog.Logger
 	Now       func() time.Time
 

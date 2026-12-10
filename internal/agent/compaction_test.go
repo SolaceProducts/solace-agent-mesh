@@ -110,7 +110,7 @@ func TestPerformCompaction_SingleUserTurnReturnsSentinel(t *testing.T) {
 		{Role: "user", Content: "a single, very large user turn that overflows the window"},
 		{Role: "assistant", Content: "reply"},
 	}}
-	_, err := a.performCompaction(t.Context(), sess, CompactionConfig{Enabled: true, CompactionPercentage: 0.5}, nil)
+	_, err := a.performCompaction(t.Context(), sess, CompactionConfig{Enabled: true, CompactionPercentage: 0.5}, nil, nil)
 	if !errors.Is(err, ErrConversationTooShortToCompact) {
 		t.Fatalf("performCompaction err = %v, want ErrConversationTooShortToCompact", err)
 	}
@@ -412,7 +412,7 @@ func TestPerformCompaction_SingleUserTurnToolLoopCompacts(t *testing.T) {
 		{Role: "assistant", Content: "Final answer based on research"},
 	}}
 
-	res, err := a.performCompaction(t.Context(), sess, CompactionConfig{Enabled: true, CompactionPercentage: 0.5}, nil)
+	res, err := a.performCompaction(t.Context(), sess, CompactionConfig{Enabled: true, CompactionPercentage: 0.5}, nil, nil)
 	if err != nil {
 		t.Fatalf("performCompaction: %v", err)
 	}

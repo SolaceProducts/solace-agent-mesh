@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -49,7 +50,7 @@ func (d *ToolDescriber) describeConnector(ctx context.Context, ref DescribeToolR
 	case err != nil:
 		return nil, fmt.Errorf("describe tools: %w", err)
 	}
-	if ConnectorTypeHidden(d.flags, conn.Type) {
+	if ConnectorSubtypeHidden(d.flags, conn.Type, derefStr(conn.Subtype)) {
 		return []DescribedTool{unavailableConnectorTool(ref, conn, reasonTypeDisabled)}, nil
 	}
 	cc, err := connectorConfigFromRow(conn)
@@ -76,7 +77,7 @@ func (d *ToolDescriber) connectorNotFound(ctx context.Context, ref DescribeToolR
 	if err != nil {
 		return nil, fmt.Errorf("describe tools: %w", err)
 	}
-	if similar != nil && !ConnectorTypeHidden(d.flags, similar.Type) {
+	if similar != nil && !ConnectorSubtypeHidden(d.flags, similar.Type, derefStr(similar.Subtype)) {
 		return []DescribedTool{notFoundTool(ref, reasonConnectorNotFound, []string{similar.Name})}, nil
 	}
 	suggestions, err := d.connectorNameSuggestions(ctx, ref.Connector)
@@ -244,6 +245,10 @@ func (d *ToolDescriber) describeAPIConnector(ctx context.Context, ref DescribeTo
 
 func (d *ToolDescriber) describeMCPConnector(_ context.Context, ref DescribeToolRef, conn *store.Connector, cc ConnectorConfig) ([]DescribedTool, error) {
 	entry := buildConnectorTools(cc)[0]
+	if isAWSContextConnector(conn.Type, derefStr(conn.Subtype)) {
+		entry = maps.Clone(entry)
+		entry["manifest"] = awsContextDescribeManifest(cc.Values)
+	}
 	cfg, parseErr := parseMCPEntry(entry)
 
 	registered, err := mcpConnectorTools(conn, cc.Values, entry)
@@ -282,7 +287,7 @@ func (d *ToolDescriber) describeMCPConnector(_ context.Context, ref DescribeTool
 			out = append(out, markUnavailable(described, reasonToolNameClash))
 			continue
 		}
-		if schema, ok := manifest[tool.server]; ok {
+		if schema, ok := manifest[tool.server]; ok && !awsContextSchemaUnknown(conn, tool.server) {
 			described.Description = truncateDescription(schema.Description)
 			described.Parameters = schemaMap(schema.InputSchema)
 			described.Result = schemaMap(schema.OutputSchema)
@@ -291,6 +296,9 @@ func (d *ToolDescriber) describeMCPConnector(_ context.Context, ref DescribeTool
 		}
 		if described.Result == nil {
 			described.Notes = append(described.Notes, reasonResultUndeclared)
+		}
+		if connectorIsAgentOnly(conn.Type, derefStr(conn.Subtype)) {
+			described.ToolNode = ToolNodeVerdict{Reason: reasonAgentNodeOnly}
 		}
 		out = append(out, described)
 	}

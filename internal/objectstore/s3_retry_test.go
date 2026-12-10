@@ -9,7 +9,28 @@ import (
 	"testing"
 
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/smithy-go/logging"
 )
+
+func TestS3ClientsDoNotLogToStderr(t *testing.T) {
+	t.Setenv("OBJECT_STORAGE_BUCKET_NAME", "b")
+	t.Setenv("AWS_ACCESS_KEY_ID", "k")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "s")
+
+	fromEnv, err := newS3FromEnv()
+	if err != nil {
+		t.Fatalf("newS3FromEnv: %v", err)
+	}
+	fromConfig, err := newS3FromConfig(map[string]any{"bucket_name": "b"})
+	if err != nil {
+		t.Fatalf("newS3FromConfig: %v", err)
+	}
+	for name, c := range map[string]*Client{"env": fromEnv, "config": fromConfig} {
+		if _, ok := c.s3Client.Options().Logger.(logging.Nop); !ok {
+			t.Errorf("%s: logger = %T, want logging.Nop", name, c.s3Client.Options().Logger)
+		}
+	}
+}
 
 func TestS3LegacyRetryerKeepsConfiguredAttempts(t *testing.T) {
 	t.Setenv("S3_RETRY_MAX_ATTEMPTS", "")

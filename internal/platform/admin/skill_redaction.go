@@ -166,7 +166,11 @@ func (s *SkillService) storedSkillManifests(ctx context.Context, skillName strin
 	if s.resourceStore == nil {
 		return nil, nil
 	}
-	rc, err := getRuntimeZIP(ctx, s.resourceStore, skillRuntimeKey(s.namespace, skillName))
+	key, err := s.currentZipKey(ctx, skillName)
+	if err != nil {
+		return nil, err
+	}
+	rc, err := getRuntimeZIP(ctx, s.resourceStore, key)
 	if err != nil {
 		if objectstore.IsNotFound(err) {
 			return nil, nil

@@ -20,6 +20,8 @@ const mockWorkflows = vi.fn((_options?: { enabled?: boolean }): QueryStub => ({ 
 const mockCards = vi.fn((): QueryStub => ({ data: [] }));
 vi.mock("@/api/workflows", () => ({ useWorkflowsQuery: (options?: { enabled?: boolean }) => mockWorkflows(options) }));
 vi.mock("@/api/agent-cards", () => ({ useAgentCards: () => mockCards() }));
+const usage = vi.hoisted(() => ({ visible: true }));
+vi.mock("@/hooks", async importActual => ({ ...(await importActual<typeof import("@/hooks")>()), useUsageDashboardEnabled: () => usage.visible }));
 
 import { DatasetExamplesTable } from "./components/DatasetExamplesTable";
 import { EvaluatorTile } from "./components/EvaluatorTile";
@@ -224,6 +226,17 @@ describe("WorkflowTrialDetails", () => {
         expect(screen.getByText("0.0142")).toBeInTheDocument();
         expect(screen.getByTestId("unattributedTokens")).toHaveTextContent("42");
         expect(screen.getByText("152")).toBeInTheDocument();
+    });
+
+    test("leaves the cost out for a user who can't see usage, but keeps the tokens", () => {
+        usage.visible = false;
+        try {
+            render(<WorkflowTrialDetails result={trial({ cost: "0.0123", tokenBreakdown: { incomplete: false, byNode: [], byModel: {} } })} />);
+            expect(screen.getByText(/Tokens:/)).toBeInTheDocument();
+            expect(screen.queryByText(/Cost:/)).toBeNull();
+        } finally {
+            usage.visible = true;
+        }
     });
 
     test("says the token total is a lower bound when the count is incomplete", () => {

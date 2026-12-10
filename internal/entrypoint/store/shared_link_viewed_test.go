@@ -258,27 +258,6 @@ func TestSharedLinkUserRepo_OwnerWriteRemarksUnreadDespiteEarlierTimestamp(t *te
 	})
 }
 
-func TestSharedLinkUserRepo_RefreshOwnSnapshotStaysRead(t *testing.T) {
-	_, _, userRepo := setupShareWithUsers(t)
-	ctx := context.Background()
-
-	addUsers(t, userRepo, "share-users", []SharedLinkUser{
-		{UserEmail: "recipient@example.com", AccessLevel: "resource_viewer", AddedAt: 1000, AddedByUserID: "owner"},
-	})
-
-	ok, err := userRepo.RefreshOwnSnapshot(ctx, "share-users", "recipient@example.com", 3000)
-	if err != nil {
-		t.Fatalf("RefreshOwnSnapshot: %v", err)
-	}
-	if !ok {
-		t.Fatal("RefreshOwnSnapshot must report the grant exists")
-	}
-	if unreadOf(t, userRepo, "share-users", "recipient@example.com") {
-		t.Fatalf("catching up must leave the share read, got viewedAt=%s",
-			viewedAtOf(t, userRepo, "share-users", "recipient@example.com"))
-	}
-}
-
 func TestSharedLinkUserRepo_MarkViewedIgnoresSoftDeletedShare(t *testing.T) {
 	_, linkRepo, userRepo := setupShareWithUsers(t)
 	ctx := context.Background()

@@ -68,6 +68,7 @@ var sampleOverrides = map[string]any{
 	"mcp_intelligent_processing": map[string]any{"enabled": true},
 	"volumes":                    []any{map[string]any{"name": "data", "path": "/data"}},
 	"hil":                        map[string]any{"require_approval": true},
+	"agent_memory":               map[string]any{"enabled": true},
 }
 
 func sampleFor(key string, prop map[string]any) any {

@@ -3,8 +3,6 @@
 // Use of this software is governed by the Business Source License (BUSL-1.1)
 // included in the LICENSE file.
 
-import { OpenFeatureTestProvider } from "@openfeature/react-sdk";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -12,17 +10,15 @@ import { describe, expect, test, vi } from "vitest";
 
 import type { GatewaySchema } from "@/types";
 
-import { GatewayEdit } from "./GatewayEdit";
+import { StoryProvider } from "@/testing/providers/StoryProvider";
 
-const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+import { GatewayEdit } from "./GatewayEdit";
 
 function withProviders(ui: ReactNode) {
     return (
-        <OpenFeatureTestProvider flagValueMap={{}}>
-            <MemoryRouter>
-                <QueryClientProvider client={client}>{ui}</QueryClientProvider>
-            </MemoryRouter>
-        </OpenFeatureTestProvider>
+        <MemoryRouter>
+            <StoryProvider>{ui}</StoryProvider>
+        </MemoryRouter>
     );
 }
 

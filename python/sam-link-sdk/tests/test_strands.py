@@ -23,6 +23,7 @@ from sam_link_sdk.delegation import AgentCard
 from sam_link_sdk.events import ModelStarted, Thinking, ToolCall, ToolFinished, ToolStarted
 from sam_link_sdk.memory import ConversationMemory
 from sam_link_sdk.strands import ask_user_tool, mesh_agent_tools, run_agent, tool_infos, with_approval
+from sam_link_sdk.strands.steps import _ReplyObservation
 from sam_link_sdk.strands.stop import StopHooks
 
 from .adapter_task import adapter_task, steps
@@ -50,6 +51,28 @@ def text(value):
 
 def usage(i, o, cached=0):
     return {"inputTokens": i, "outputTokens": o, "totalTokens": i + o, "cacheReadInputTokens": cached}
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        {"contentBlockDelta": {"delta": {"text": "private response"}}},
+        {"contentBlockStart": {"start": {"toolUse": {"name": "private tool", "toolUseId": "private id"}}}},
+    ],
+)
+def test_failed_reply_observation_keeps_only_output_presence_completion_and_numeric_usage(output):
+    observed = _ReplyObservation()
+    observed.observe({"contentBlockDelta": {"delta": {"reasoningContent": {"text": "private reasoning"}}}})
+    observed.observe({"contentBlockDelta": {"delta": {"text": "  "}}})
+    assert not observed.has_output
+
+    observed.observe(output)
+    observed.observe({"contentBlockDelta": {"delta": {"toolUse": {"input": "private arguments"}}}})
+    observed.observe({"messageStop": {"stopReason": "end_turn"}})
+    observed.observe(
+        {"metadata": {"usage": {"inputTokens": None, "outputTokens": "private field", "totalTokens": 11, "other": 7}}}
+    )
+    assert vars(observed) == {"complete": True, "has_output": True, "usage": {"inputTokens": None, "totalTokens": 11}}
 
 
 class ScriptedModel(Model):

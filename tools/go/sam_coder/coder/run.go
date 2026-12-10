@@ -55,6 +55,7 @@ type Options struct {
 	ShellAllow      []string
 	NoExec          bool
 	MaxTokens       int
+	ContextWindow   int
 	History         []sdk.ChatMessage
 	ReasoningEffort string
 	Deadline        time.Time
@@ -64,27 +65,30 @@ type Options struct {
 	Status          func(string)
 	Record          func(Event)
 	NotesFile       string
+	CountTokens     func(sdk.ChatUsage) int
 }
 
 type Outcome struct {
-	Report       string
-	StopReason   string
-	Result       any
-	Steps        int
-	ToolCalls    int
-	ToolsUsed    map[string]int
-	Usage        sdk.ChatUsage
-	ModelTime    time.Duration
-	ToolTime     map[string]time.Duration
-	Model        string
-	Err          string
-	Changes      *ChangeSet
-	DiffErr      string
-	Plan         string
-	PlanCheck    *PlanCheck
-	Verify       *ShellResult
-	VerifyRounds int
-	History      []sdk.ChatMessage
+	Report        string
+	StopReason    string
+	Result        any
+	Steps         int
+	ToolCalls     int
+	ToolsUsed     map[string]int
+	Usage         sdk.ChatUsage
+	ModelTime     time.Duration
+	ToolTime      map[string]time.Duration
+	Model         string
+	Err           string
+	Changes       *ChangeSet
+	DiffErr       string
+	Plan          string
+	PlanCheck     *PlanCheck
+	Verify        *ShellResult
+	VerifyRounds  int
+	History       []sdk.ChatMessage
+	Compactions   int
+	CutOffReplies int
 }
 
 func (o *Outcome) Answered() bool {
@@ -177,6 +181,8 @@ func Run(ctx context.Context, o Options) (*Outcome, error) {
 		notes:         newNotesKeeper(root, o.NotesFile),
 		history:       o.History,
 		maxTokens:     o.MaxTokens,
+		contextWindow: o.ContextWindow,
+		countTokens:   o.CountTokens,
 		reasoning:     o.ReasoningEffort,
 		deadline:      o.Deadline,
 	}
@@ -231,7 +237,7 @@ func verifyAndRetry(ctx context.Context, o Options, ws *workspace, cfg loopConfi
 		}
 		cfg.status("running verify command")
 		started := time.Now()
-		r := runShell(ctx, ws.root, o.VerifyCommand, verifyTimeoutSeconds, ws.env)
+		r := runShellUnsaved(ctx, ws.root, o.VerifyCommand, verifyTimeoutSeconds, ws.env)
 		out.ToolTime[verifyToolTime] += time.Since(started)
 		r.Output = lastLines(r.Output, 80)
 		out.Verify = &r
@@ -240,7 +246,7 @@ func verifyAndRetry(ctx context.Context, o Options, ws *workspace, cfg loopConfi
 			return
 		}
 		if o.MaxTokens > 0 {
-			if cfg.maxTokens = o.MaxTokens - tokensUsed(out.Usage); cfg.maxTokens <= 0 {
+			if cfg.maxTokens = o.MaxTokens - cfg.used(out.Usage); cfg.maxTokens <= 0 {
 				return
 			}
 		}
@@ -266,6 +272,8 @@ func merge(out, next *Outcome) {
 		out.ToolsUsed[name] += n
 	}
 	addUsage(&out.Usage, next.Usage)
+	out.Compactions += next.Compactions
+	out.CutOffReplies += next.CutOffReplies
 	out.ModelTime += next.ModelTime
 	for name, d := range next.ToolTime {
 		out.ToolTime[name] += d
@@ -285,6 +293,7 @@ func finish(lo loopOutcome, spec *resultSpec) *Outcome {
 		Steps: lo.Steps, ToolCalls: lo.ToolCalls, ToolsUsed: lo.ToolsUsed,
 		Usage: lo.Usage, ModelTime: lo.ModelTime, ToolTime: lo.ToolTime,
 		Model: lo.Model, Err: lo.Err, History: lo.History,
+		Compactions: lo.Compactions, CutOffReplies: lo.CutOffReplies,
 	}
 	if spec == nil && out.Answered() {
 		out.Plan = lo.Report

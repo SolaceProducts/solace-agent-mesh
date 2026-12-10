@@ -17,6 +17,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint"
 	gwauth "github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/auth"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/idgen"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/observability/tracing"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/taxonomy"
 )
 
@@ -122,7 +123,8 @@ func (a *WebhookAdapter) serve(route *RouteConfig, w http.ResponseWriter, r *htt
 	taskID := idgen.New()
 
 	source := triggerSource(r, route, body)
-	if err := a.core.SubmitTask(ctx, targetName, taskID, message, caller, entrypoint.FromEvent(), entrypoint.WithTriggerSource(source)); err != nil {
+	if err := a.core.SubmitTask(ctx, targetName, taskID, message, caller, entrypoint.FromEvent(), entrypoint.WithTriggerSource(source),
+		entrypoint.WithInboundTraceContext(r.Header.Get(tracing.PropTraceParent), r.Header.Get(tracing.PropTraceState))); err != nil {
 		if retryAt, ok := budget.RetryAt(err); ok {
 			budget.SetRetryAfter(w, retryAt, time.Now())
 			errorID := writeJSONError(w, http.StatusTooManyRequests, entrypoint.BudgetRefusalText(err))

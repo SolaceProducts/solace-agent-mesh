@@ -21,6 +21,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SolaceProducts/solace-agent-mesh/internal/pkce"
+
 	"github.com/SolaceProducts/solace-agent-mesh/internal/atrest"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/auth/toolauth"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/idgen"
@@ -140,7 +142,7 @@ func New(cfg Config) *Handler {
 	}
 
 	if cfg.EnableAuth && len(cfg.AllowedRedirectURIs) == 0 {
-		logger.Warn("MCP OAuth: no allowed_redirect_uris configured — any client redirect_uri will be accepted; combined with the unauthenticated /oauth/register endpoint this enables a DCR-redirect phishing chain. Configure mcp_auth.allowed_redirect_uris with the URIs your MCP clients use.")
+		logger.Info("MCP OAuth: allowed_redirect_uris is empty — only http or https redirect URIs with a loopback host (127.0.0.1, localhost, ::1) are accepted")
 	}
 
 	if cfg.StateRedirectionEnabled {
@@ -207,10 +209,10 @@ func (h *Handler) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !h.redirectURIAllowed(redirectURI) {
-		h.logger.Warn("MCP OAuth: redirect_uri rejected — not on allowlist",
+		h.logger.Warn("MCP OAuth: redirect_uri rejected — not allowed",
 			"redirectURI", redirectURI)
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request",
-			"redirect_uri is not on the entrypoint's allowlist")
+			"redirect_uri is not allowed: add it to the entrypoint's allowed redirect URIs (with an empty list, only loopback redirect URIs are allowed)")
 		return
 	}
 
@@ -753,8 +755,7 @@ func (h *Handler) verifyPKCE(codeChallenge, codeVerifier string) error {
 }
 
 func ComputeS256Challenge(verifier string) string {
-	hash := sha256.Sum256([]byte(verifier))
-	return base64.RawURLEncoding.EncodeToString(hash[:])
+	return pkce.S256Challenge(verifier)
 }
 
 func generateSecureToken(nbytes int) string {
@@ -844,12 +845,12 @@ func ParseConfig(m map[string]any) Config {
 }
 
 func (h *Handler) redirectURIAllowed(clientURI string) bool {
-	if len(h.cfg.AllowedRedirectURIs) == 0 {
-		return true
-	}
 	cu, err := url.Parse(clientURI)
 	if err != nil {
 		return false
+	}
+	if len(h.cfg.AllowedRedirectURIs) == 0 {
+		return (cu.Scheme == "http" || cu.Scheme == "https") && isLoopbackHost(cu.Hostname())
 	}
 	for _, pattern := range h.cfg.AllowedRedirectURIs {
 		if redirectURIMatch(pattern, clientURI, cu) {

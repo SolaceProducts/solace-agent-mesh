@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/httpsse/chatv2"
+
 	"github.com/google/uuid"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
@@ -48,15 +50,18 @@ func init() {
 }
 
 type HTTPSSEAdapter struct {
-	core           *entrypoint.GatewayCore
-	sseManager     *SSEManager
-	eventLog       eventlog.TaskEventLog
-	streamPub      taskStreamPublisher
-	resolvedTasks  sync.Map
-	logger         *slog.Logger
-	mux            *http.ServeMux
-	handler        http.Handler
-	onHandlerReady func(http.Handler)
+	originAllowed func(origin string) bool
+
+	chatOriginAllowed func(origin string) bool
+	core              *entrypoint.GatewayCore
+	sseManager        *SSEManager
+	eventLog          eventlog.TaskEventLog
+	streamPub         taskStreamPublisher
+	resolvedTasks     sync.Map
+	logger            *slog.Logger
+	mux               *http.ServeMux
+	handler           http.Handler
+	onHandlerReady    func(http.Handler)
 
 	routes []RouteRegistration
 
@@ -212,8 +217,9 @@ func (a *HTTPSSEAdapter) Init(ctx context.Context, core *entrypoint.GatewayCore)
 	a.wireRoute(mux, RouteRegistration{Method: "GET", Path: "/api/v1/agentCards", IsPublic: publicReasonCapabilityFiltered}, agentCardH.handleList)
 	a.mountChatV2(mux, agentCardH.chatV2Routes())
 
-	peopleH := &peopleHandler{core: core, maxQLen: 50, maxLim: 25}
+	peopleH := &peopleHandler{core: core, maxQLen: chatv2.MaxPeopleSearchLength, maxLim: chatv2.MaxPeoplePageSize}
 	a.wireRoute(mux, RouteRegistration{Method: "GET", Path: "/api/v1/people/search", IsPublic: publicReasonGetNoScopeDeclared}, peopleH.handleSearch)
+	a.mountChatV2(mux, peopleH.chatV2Routes())
 
 	oauthCbH := &oauthCallbackHandler{core: core, logger: a.logger}
 	a.wireRoute(mux, RouteRegistration{Method: "GET", Path: "/api/v1/auth/tool/callback", IsPublic: publicReasonAuthSkip}, oauthCbH.handleCallback)
@@ -250,20 +256,16 @@ func (a *HTTPSSEAdapter) Init(ctx context.Context, core *entrypoint.GatewayCore)
 		a.mountChatV2(mux, artifactH.chatV2Routes())
 	}
 
-	volReg := core.Services().FeatureRegistry()
-	volumesEnabled := volReg != nil && volReg.IsEnabled("volumes")
-	if volSvc := core.Services().Volumes(); volSvc != nil && volumesEnabled {
-		volH := &volumeHandler{core: core, volSvc: volSvc, logger: a.logger}
-		a.wireRoute(mux, RouteRegistration{Method: "POST", Path: "/api/v1/volumes", IsPublic: publicReasonAuthenticatedOnly}, volH.handleCreate)
-		a.wireRoute(mux, RouteRegistration{Method: "GET", Path: "/api/v1/volumes", IsPublic: publicReasonOwnerScoped}, volH.handleList)
-		a.wireRoute(mux, RouteRegistration{Method: "GET", Path: "/api/v1/volumes/{id}", IsPublic: publicReasonOwnerScoped}, volH.handleGet)
-		a.wireRoute(mux, RouteRegistration{Method: "DELETE", Path: "/api/v1/volumes/{id}", IsPublic: publicReasonAuthenticatedOnly}, volH.handleDelete)
-		a.wireRoute(mux, RouteRegistration{Method: "GET", Path: "/api/v1/user/volumes/usage", IsPublic: publicReasonOwnerScoped}, volH.handleUserUsage)
+	if volumesAvailable(core) {
+		a.registerVolumeRoutes(mux, &volumeHandler{core: core, volSvc: core.Services().Volumes(), audit: core.Services().AuditLogger(), logger: a.logger})
 		a.logger.Debug("volume management endpoints enabled")
 	}
 
 	a.registerDBBackedRoutes(mux, core, sessRepo, artifactH, msgHandler, authProvider.ProviderType())
 
+	if chatErr := a.enableChatLogin(authProvider, core, cfg); chatErr != nil {
+		return chatErr
+	}
 	authProvider.RegisterRoutes(mux)
 
 	a.mux = mux
@@ -272,6 +274,10 @@ func (a *HTTPSSEAdapter) Init(ctx context.Context, core *entrypoint.GatewayCore)
 	if err != nil {
 		return fmt.Errorf("invalid cors_allowed_origin_regex %q: %w", cfg.CORSAllowedOriginRegex, err)
 	}
+
+	httputil.WarnIfAllowsEveryOrigin(a.logger, cfg.CORSAllowedOrigins)
+	a.originAllowed = httputil.OriginMatcher(cfg.CORSAllowedOrigins, corsRegex)
+	a.chatOriginAllowed = httputil.OriginMatcher(cfg.ChatCORSAllowedOrigins, nil)
 
 	gatewayName := core.GatewayID()
 	onMaxBytesReject := func(r *http.Request, status int) {
@@ -287,7 +293,7 @@ func (a *HTTPSSEAdapter) Init(ctx context.Context, core *entrypoint.GatewayCore)
 	authChain := httputil.Chain(authProvider.Middleware(), buildIdentityMiddleware(core, a.logger))
 	middlewares := []func(http.Handler) http.Handler{
 		httputil.RequestIDMiddleware,
-		httputil.CORSMiddleware(cfg.CORSAllowedOrigins, corsRegex),
+		chatCORS(cfg, corsRegex),
 		httputil.MaxBytesMiddleware(int64(cfg.GatewayMaxUploadSizeBytes), onMaxBytesReject),
 		reportRefusedSubmits(core, a.logger, authChain),
 	}
@@ -438,9 +444,9 @@ func (a *HTTPSSEAdapter) registerDBBackedRoutes(mux *http.ServeMux, core *entryp
 	sessH := &sessionHandler{
 		core: core, sessRepo: sessRepo, chatRepo: chatRepo, taskRepo: taskRepo,
 		projectRepo: projectRepo, sseRepo: sseRepo, scheduledRepo: scheduledRepo,
-		sessKeyRepo: sessKeyRepo,
-		countCache:  runtime.NewMapCache(),
-		logger:      a.logger,
+		sessKeyRepo: sessKeyRepo, linkRepo: store.NewSharedLinkRepo(db),
+		countCache: runtime.NewMapCache(),
+		logger:     a.logger,
 	}
 	if titleModel := titleModelAlias(core.Config()); titleModel != "" && spend.Enabled(core.Services()) {
 		a.logger.Info("session titles use a dedicated title model; their spend is recorded unpriced", "titleModel", titleModel)
@@ -485,6 +491,7 @@ func (a *HTTPSSEAdapter) registerDBBackedRoutes(mux *http.ServeMux, core *entryp
 	feedbackH := &feedbackHandler{core: core, feedbackRepo: feedbackRepo, taskRepo: taskRepo, sessRepo: sessRepo, eventRepo: eventRepo, logger: a.logger, publishTimeout: feedbackPublishTimeout, nameResolver: core.AgentRegistry().DisplayNameResolver()}
 	core.WarnIfFeedbackUnloggable("webui", a.logger)
 	a.wireRoute(mux, RouteRegistration{Method: "POST", Path: "/api/v1/feedback", IsPublic: publicReasonAuthenticatedOnly}, feedbackH.handleSubmit)
+	a.mountChatV2(mux, feedbackH.chatV2Routes())
 	a.wireRoute(mux, RouteRegistration{Method: "GET", Path: "/api/v1/feedback", IsPublic: publicReasonOwnerScoped}, feedbackH.handleList)
 	a.wireRoute(mux, RouteRegistration{Method: "GET", Path: "/api/v1/feedback/all", IsPublic: publicReasonFeedbackReadScoped}, feedbackH.handleListCrossUser)
 	feedbackRollupH := &feedbackRollupHandler{
@@ -513,6 +520,10 @@ func (a *HTTPSSEAdapter) registerDBBackedRoutes(mux *http.ServeMux, core *entryp
 		a.wireRoute(mux, RouteRegistration{Method: "GET", Path: "/api/v1/activity/workflows/breakdown", IsPublic: publicReasonActivityScoped}, activityH.handleWorkflowBreakdown)
 	}
 
+	if reg := core.Services().FeatureRegistry(); reg != nil && reg.IsEnabled(features.KeyAgentMemory) {
+		a.registerMemoryRoutes(mux, &memoryHandler{core: core, projectRepo: projectRepo, logger: a.logger})
+	}
+
 	projectUserRepo := store.NewProjectUserRepo(db)
 	projIndexer := &projectIndexer{
 		artSvc:     core.Services().Artifacts(),
@@ -535,6 +546,8 @@ func (a *HTTPSSEAdapter) registerDBBackedRoutes(mux *http.ServeMux, core *entryp
 	a.wireRoute(mux, RouteRegistration{Method: "PATCH", Path: "/api/v1/projects/{id}/pin", IsPublic: publicReasonAuthenticatedOnly}, projectH.handlePin)
 	a.wireRoute(mux, RouteRegistration{Method: "GET", Path: "/api/v1/projects/{id}/export", IsPublic: publicReasonOwnerScoped}, projectH.handleExport)
 	a.wireRoute(mux, RouteRegistration{Method: "GET", Path: "/api/v1/projects/{id}/artifacts", IsPublic: publicReasonShareScoped}, projectH.handleListArtifacts)
+	a.mountChatV2(mux, projectH.chatV2Routes())
+	a.mountChatV2(mux, (&operationHandler{core: core, reader: operationReader{eventLog: a.eventLog}}).chatV2Routes())
 
 	shareH := &projectShareHandler{core: core, projectRepo: projectRepo, logger: a.logger}
 	a.wireRoute(mux, RouteRegistration{Method: "GET", Path: pathProjectShares, IsPublic: publicReasonShareScoped}, requireUserAccount(msgProjectSharingNeedsUserAccount, shareH.handleGetShares))
@@ -558,6 +571,7 @@ func (a *HTTPSSEAdapter) registerDBBackedRoutes(mux *http.ServeMux, core *entryp
 		a.wireRoute(mux, RouteRegistration{Method: "POST", Path: "/api/v1/projects/{id}/artifacts", IsPublic: publicReasonAuthenticatedOnly, AllowNonJSON: allowNonJSONMultipart}, projArtH.handleAdd)
 		a.wireRoute(mux, RouteRegistration{Method: "PATCH", Path: "/api/v1/projects/{id}/artifacts/{filename}", IsPublic: publicReasonAuthenticatedOnly}, projArtH.handleUpdateMetadata)
 		a.wireRoute(mux, RouteRegistration{Method: "DELETE", Path: "/api/v1/projects/{id}/artifacts/{filename}", IsPublic: publicReasonAuthenticatedOnly}, projArtH.handleDelete)
+		a.mountChatV2(mux, projArtH.chatV2Routes(projectH))
 	}
 
 	shareLinkH := &shareLinkHandler{
@@ -579,6 +593,12 @@ func (a *HTTPSSEAdapter) registerDBBackedRoutes(mux *http.ServeMux, core *entryp
 	a.wireRoute(mux, RouteRegistration{Method: "DELETE", Path: "/api/v1/share/{id}/users", IsPublic: publicReasonAuthenticatedOnly}, shareLinkH.handleRemoveUsers)
 	a.wireRoute(mux, RouteRegistration{Method: "DELETE", Path: pathShareLink, IsPublic: publicReasonAuthenticatedOnly}, shareLinkH.handleDelete)
 	a.wireRoute(mux, RouteRegistration{Method: "POST", Path: pathShareLink, IsPublic: publicReasonAuthenticatedOnly}, shareLinkH.handleCreate)
+	if shareH := a.registerArtifactShareRoutes(mux, core, db); shareH != nil {
+		sessH.shareRevoker = shareH
+		if artifactH != nil {
+			artifactH.shareRevoker = shareH
+		}
+	}
 	a.wireRoute(mux, RouteRegistration{Method: "GET", Path: "/api/v1/auth/me", IsPublic: publicReasonOwnerScoped}, handleAuthMe)
 
 	groupRepo := store.NewPromptGroupRepo(db)
@@ -612,17 +632,20 @@ func (a *HTTPSSEAdapter) registerDBBackedRoutes(mux *http.ServeMux, core *entryp
 	a.wireRoute(mux, RouteRegistration{Method: "DELETE", Path: pathPromptGroup, IsPublic: publicReasonAuthenticatedOnly}, promptGroupH.handleDelete)
 	a.wireRoute(mux, RouteRegistration{Method: "PATCH", Path: "/api/v1/prompts/groups/{id}/pin", IsPublic: publicReasonAuthenticatedOnly}, promptGroupH.handlePin)
 	a.wireRoute(mux, RouteRegistration{Method: "GET", Path: "/api/v1/prompts/groups/{id}/export", IsPublic: publicReasonShareScoped}, promptGroupH.handleExport)
+	a.mountChatV2(mux, promptGroupH.chatV2Routes())
 	a.wireRoute(mux, RouteRegistration{Method: "GET", Path: pathPromptShares, IsPublic: publicReasonOwnerScoped}, promptShareH.handleGetShares)
 	a.wireRoute(mux, RouteRegistration{Method: "POST", Path: pathPromptShares, IsPublic: publicReasonOwnerScoped}, promptShareH.handleCreateShares)
 	a.wireRoute(mux, RouteRegistration{Method: "PUT", Path: pathPromptShares, IsPublic: publicReasonOwnerScoped}, promptShareH.handleReplaceShares)
 	a.wireRoute(mux, RouteRegistration{Method: "PATCH", Path: pathPromptShareItem, IsPublic: publicReasonOwnerScoped}, promptShareH.handleUpdateShare)
 	a.wireRoute(mux, RouteRegistration{Method: "DELETE", Path: pathPromptShareItem, IsPublic: publicReasonOwnerScoped}, promptShareH.handleDeleteShare)
+	a.mountChatV2(mux, promptShareH.chatV2Routes())
 
 	a.wireRoute(mux, RouteRegistration{Method: "GET", Path: "/api/v1/prompts/groups/{id}/prompts", IsPublic: publicReasonShareScoped}, promptH.handleListVersions)
 	a.wireRoute(mux, RouteRegistration{Method: "POST", Path: "/api/v1/prompts/groups/{id}/prompts", IsPublic: publicReasonAuthenticatedOnly}, promptH.handleCreateVersion)
 
 	a.wireRoute(mux, RouteRegistration{Method: "PATCH", Path: "/api/v1/prompts/", IsPublic: publicReasonAuthenticatedOnly}, promptH.handlePromptPatch)
 	a.wireRoute(mux, RouteRegistration{Method: "DELETE", Path: "/api/v1/prompts/{id}", IsPublic: publicReasonAuthenticatedOnly}, promptH.handleDelete)
+	a.mountChatV2(mux, promptH.chatV2Routes())
 
 	if schedService := core.ScheduledTasks(); schedService != nil {
 		schedRepo := store.NewScheduledTaskRepo(db)
@@ -659,6 +682,7 @@ func (a *HTTPSSEAdapter) registerDBBackedRoutes(mux *http.ServeMux, core *entryp
 			a.wireRoute(mux, RouteRegistration{Method: "POST", Path: "/api/v1/scheduledTasks/builder/chat", IsPublic: publicReasonAuthenticatedOnly}, requireUserAccount(msgScheduledTasksNeedUserAccount, builderH.handleChat))
 			a.wireRoute(mux, RouteRegistration{Method: "GET", Path: "/api/v1/scheduledTasks/builder/greeting", IsPublic: publicReasonNoUserData}, builderH.handleGreeting)
 			a.wireRoute(mux, RouteRegistration{Method: "POST", Path: "/api/v1/scheduledTasks/builder/validate-conflict", IsPublic: publicReasonAuthenticatedOnly}, builderH.handleValidateConflict)
+			a.mountChatV2(mux, builderH.chatV2Routes())
 			a.logger.Info("task builder assistant endpoints enabled")
 		} else if !gatewayHasLLM(core) {
 			a.logger.Warn("task builder assistant endpoints disabled: no LLM configured for this gateway; add a model: block to the gateway YAML or configure the general model to enable them",
@@ -675,6 +699,7 @@ func (a *HTTPSSEAdapter) registerDBBackedRoutes(mux *http.ServeMux, core *entryp
 
 		a.scheduledArtifactHandler = http.HandlerFunc(schedH.handleGetScheduledArtifact)
 		a.mountChatV2(mux, schedH.chatV2Routes())
+		a.mountChatV2(mux, schedH.chatV2TaskRoutes())
 		a.routes = append(a.routes, RouteRegistration{
 			Method:   "GET",
 			Path:     "/api/v1/artifacts/scheduled/{id}/{filename}",

@@ -21,6 +21,8 @@ type ProxyOpts struct {
 
 	StaticFS fs.FS
 
+	SinglePod bool
+
 	Timeouts *entrypoint.ServerTimeouts
 }
 
@@ -29,7 +31,11 @@ func NewGatewayProxy(opts ProxyOpts, logger *slog.Logger) *entrypoint.GatewayPro
 	if opts.TLS != nil {
 		p.SetTLS(opts.TLS, opts.TLSAddr)
 	}
-	if opts.StaticFS != nil {
+	switch {
+	case opts.StaticFS == nil:
+	case opts.SinglePod:
+		p.SetSinglePodStaticFS(opts.StaticFS)
+	default:
 		p.SetStaticFS(opts.StaticFS)
 	}
 	if opts.Timeouts != nil {

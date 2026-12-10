@@ -229,6 +229,7 @@ func assertSentImageEntry(t *testing.T, entry any, name string, size int, versio
 }
 
 func TestDecisionNodeSendsItsImagesToOpenAI(t *testing.T) {
+	t.Parallel()
 	photo := pngImage(t, 4, 4)
 	jev := &fakeJev{respond: openAIDepartmentAnswer("billing", 0.9)}
 	run := newDecisionRun(t, openAIImageWorkflow(`["{{workflow.input.photo}}"]`, ""), jev, true,
@@ -256,6 +257,7 @@ func TestDecisionNodeSendsItsImagesToOpenAI(t *testing.T) {
 }
 
 func TestDecisionNodeExpandsAListOfImageReferences(t *testing.T) {
+	t.Parallel()
 	jev := &fakeJev{respond: openAIDepartmentAnswer("billing", 0.9)}
 	files := map[string][]byte{"front.png": pngImage(t, 2, 2), "back.png": pngImage(t, 3, 3), "receipt.png": pngImage(t, 5, 5)}
 	run := newDecisionRun(t, openAIImageWorkflow(`["{{workflow.input.photos}}", "artifact://receipt.png:0"]`, ""), jev, true,
@@ -277,6 +279,7 @@ func TestDecisionNodeExpandsAListOfImageReferences(t *testing.T) {
 }
 
 func TestDecisionNodeSkipsAnImageReferenceThatResolvesToNothing(t *testing.T) {
+	t.Parallel()
 	jev := &fakeJev{respond: openAIDepartmentAnswer("billing", 0.9)}
 	run := newDecisionRun(t, openAIImageWorkflow(`["{{workflow.input.photo}}"]`, ""), jev, true)
 	run.execute(t)
@@ -291,6 +294,7 @@ func TestDecisionNodeSkipsAnImageReferenceThatResolvesToNothing(t *testing.T) {
 }
 
 func TestDecisionNodeImageFromANodeThatHasNotRunFailsTheNode(t *testing.T) {
+	t.Parallel()
 	doc := escalatingOpenAIImageWorkflow(`["{{inspect.output.created_artifact}}"]`, "") +
 		"  - {id: inspect, type: tool, tool_name: inspect_tool, depends_on: [triage]}\n"
 	run := newDecisionRun(t, doc, &fakeJev{respond: openAIDepartmentAnswer("billing", 0.9)}, true, withArtifacts(t, nil))
@@ -327,6 +331,7 @@ func (l *lockedWriter) assertSays(t *testing.T, wants ...string) {
 }
 
 func TestDecisionNodeSkipsAnImageFromASkippedBranch(t *testing.T) {
+	t.Parallel()
 	photo := pngImage(t, 4, 4)
 	doc := strings.Replace(escalatingOpenAIImageWorkflow(`["photo.png", "{{maybe.output.created_artifact}}"]`, ""),
 		"    route_on: department\n", "    depends_on: [gate, maybe]\n    route_on: department\n", 1) +
@@ -349,6 +354,7 @@ func TestDecisionNodeSkipsAnImageFromASkippedBranch(t *testing.T) {
 }
 
 func TestDecisionNodeImageFromAFailedNodeFailsTheNode(t *testing.T) {
+	t.Parallel()
 	doc := "fail_fast: false\n" + strings.Replace(escalatingOpenAIImageWorkflow(`["{{shot.output.created_artifact}}"]`, ""),
 		"    route_on: department\n", "    depends_on: [mid, other]\n    route_on: department\n", 1) +
 		"  - {id: shot, type: tool, tool_name: shot_tool}\n" +
@@ -371,6 +377,7 @@ func TestDecisionNodeImageFromAFailedNodeFailsTheNode(t *testing.T) {
 }
 
 func TestDecisionNodeImageFromABranchNoSwitchChoseFailsTheNode(t *testing.T) {
+	t.Parallel()
 	doc := strings.Replace(escalatingOpenAIImageWorkflow(`["{{shot.output.created_artifact}}"]`, ""),
 		"    route_on: department\n", "    depends_on: [route, shot]\n    route_on: department\n", 1) + `
   - {id: probe, type: tool, tool_name: probe_tool}
@@ -393,6 +400,7 @@ func TestDecisionNodeImageFromABranchNoSwitchChoseFailsTheNode(t *testing.T) {
 }
 
 func TestDecisionNodeImageFromATargetOfAnUnevaluatedSwitchCaseFails(t *testing.T) {
+	t.Parallel()
 	doc := strings.Replace(escalatingOpenAIImageWorkflow(`["{{shot.output.created_artifact}}"]`, ""),
 		"    route_on: department\n", "    depends_on: [route, shot]\n    route_on: department\n", 1) + `
   - {id: probe, type: tool, tool_name: probe_tool}
@@ -418,6 +426,7 @@ func TestDecisionNodeImageFromATargetOfAnUnevaluatedSwitchCaseFails(t *testing.T
 }
 
 func TestDecisionNodeImageFromANodeWhoseWhenCouldNotBeEvaluatedFails(t *testing.T) {
+	t.Parallel()
 	doc := strings.Replace(escalatingOpenAIImageWorkflow(`["{{shot.output.created_artifact}}"]`, ""),
 		"    route_on: department\n", "    depends_on: [probe, shot]\n    route_on: department\n", 1) + `
   - {id: probe, type: tool, tool_name: probe_tool}
@@ -434,6 +443,7 @@ func TestDecisionNodeImageFromANodeWhoseWhenCouldNotBeEvaluatedFails(t *testing.
 }
 
 func TestDecisionNodeImageFromASkipWithNoRecordedCauseFails(t *testing.T) {
+	t.Parallel()
 	doc := strings.Replace(escalatingOpenAIImageWorkflow(`["{{shot.output.created_artifact}}"]`, ""),
 		"    route_on: department\n", "    depends_on: [probe, shot]\n    route_on: department\n", 1) + `
   - {id: probe, type: tool, tool_name: probe_tool}
@@ -451,6 +461,7 @@ func TestDecisionNodeImageFromASkipWithNoRecordedCauseFails(t *testing.T) {
 }
 
 func TestDecisionNodeImageFromAnUpstreamFailedNodeFails(t *testing.T) {
+	t.Parallel()
 	doc := "fail_fast: false\n" + strings.Replace(escalatingOpenAIImageWorkflow(`["{{mid.output.created_artifact}}"]`, ""),
 		"    route_on: department\n", "    depends_on: [mid, other]\n    route_on: department\n", 1) +
 		"  - {id: shot, type: tool, tool_name: shot_tool}\n" +
@@ -468,6 +479,7 @@ func TestDecisionNodeImageFromAnUpstreamFailedNodeFails(t *testing.T) {
 }
 
 func TestDecisionNodeSkipsAnImageFromANodeThatCompletedWithoutOutput(t *testing.T) {
+	t.Parallel()
 	photo := pngImage(t, 4, 4)
 	doc := strings.Replace(escalatingOpenAIImageWorkflow(`["photo.png", "{{shot.output.created_artifact}}", "{{shot.output.photo}}"]`, ""),
 		"    route_on: department\n", "    depends_on: [shot]\n    route_on: department\n", 1) +
@@ -500,6 +512,7 @@ func TestDecisionNodeSkipsAnImageFromANodeThatCompletedWithoutOutput(t *testing.
 }
 
 func TestDecisionNodeImageFromATargetOfAnErroredSwitchCaseFails(t *testing.T) {
+	t.Parallel()
 	doc := strings.Replace(escalatingOpenAIImageWorkflow(`["{{shot.output.created_artifact}}"]`, ""),
 		"    route_on: department\n", "    depends_on: [route, shot]\n    route_on: department\n", 1) + `
   - {id: probe, type: tool, tool_name: probe_tool}
@@ -522,6 +535,7 @@ func TestDecisionNodeImageFromATargetOfAnErroredSwitchCaseFails(t *testing.T) {
 }
 
 func TestDecisionNodeSkipsAnImageFromABranchAnEarlierDecisionPruned(t *testing.T) {
+	t.Parallel()
 	photo := pngImage(t, 4, 4)
 	doc := openAIImageWorkflow(`["photo.png"]`, "") + `
   - id: review
@@ -551,6 +565,7 @@ func TestDecisionNodeSkipsAnImageFromABranchAnEarlierDecisionPruned(t *testing.T
 }
 
 func TestDecisionNodeLogsTheBlankListElementsItDrops(t *testing.T) {
+	t.Parallel()
 	photo := pngImage(t, 4, 4)
 	jev := &fakeJev{respond: openAIDepartmentAnswer("billing", 0.9)}
 	run := newDecisionRun(t, openAIImageWorkflow(`["{{workflow.input.photos}}"]`, ""), jev, true,
@@ -566,6 +581,7 @@ func TestDecisionNodeLogsTheBlankListElementsItDrops(t *testing.T) {
 }
 
 func TestMapItemDecisionSkipsAnImageFromAPrunedBranch(t *testing.T) {
+	t.Parallel()
 	pages := map[string][]byte{"p1.png": pngImage(t, 2, 2), "p2.png": pngImage(t, 3, 3)}
 	doc := `
 decision: {provider: openai, api_key: test-key, model: gpt-6-luna}
@@ -604,6 +620,7 @@ nodes:
 }
 
 func TestDecisionNodeImageEntryEmbeddingATemplate(t *testing.T) {
+	t.Parallel()
 	t.Run("an absent input inside the text is skipped", func(t *testing.T) {
 		jev := &fakeJev{respond: openAIDepartmentAnswer("billing", 0.9)}
 		run := newDecisionRun(t, openAIImageWorkflow(`["artifact://{{workflow.input.photo}}"]`, ""), jev, true, withArtifacts(t, nil))
@@ -645,6 +662,7 @@ func TestDecisionNodeImageEntryEmbeddingATemplate(t *testing.T) {
 }
 
 func TestDecisionNodeLogsAnImageEntryThatResolvesToNothing(t *testing.T) {
+	t.Parallel()
 	jev := &fakeJev{respond: openAIDepartmentAnswer("billing", 0.9)}
 	run := newDecisionRun(t, openAIImageWorkflow(`["{{workflow.input.photo}}"]`, ""), jev, true)
 	logs := run.debugLogs()
@@ -657,6 +675,7 @@ func TestDecisionNodeLogsAnImageEntryThatResolvesToNothing(t *testing.T) {
 }
 
 func TestDecisionNodeImageTemplateErrorFailsTheNode(t *testing.T) {
+	t.Parallel()
 	doc := strings.Replace(escalatingOpenAIImageWorkflow(`["{{inspect.output.created_artifact}}"]`, ""),
 		"    route_on: department\n", "    depends_on: [inspect]\n    route_on: department\n", 1) +
 		"  - {id: inspect, type: tool, tool_name: inspect_tool}\n"
@@ -671,6 +690,7 @@ func TestDecisionNodeImageTemplateErrorFailsTheNode(t *testing.T) {
 }
 
 func TestDecisionNodeSendsTheImageAToolNodeSavedInTheSameRun(t *testing.T) {
+	t.Parallel()
 	for _, scope := range []string{artifact.ScopeNamespace, "agent"} {
 		t.Run(scope, func(t *testing.T) {
 			photo := pngImage(t, 6, 6)
@@ -702,6 +722,7 @@ func TestDecisionNodeSendsTheImageAToolNodeSavedInTheSameRun(t *testing.T) {
 }
 
 func TestDecisionNodeImageInputErrorsFailTheNode(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		files   map[string][]byte
 		foreign map[string][]byte
@@ -756,6 +777,7 @@ func TestDecisionNodeImageInputErrorsFailTheNode(t *testing.T) {
 }
 
 func TestDecisionNodeImageCaps(t *testing.T) {
+	t.Parallel()
 	a, b := pngImage(t, 4, 4), pngImage(t, 5, 5)
 	files := map[string][]byte{"a.png": a, "b.png": b}
 	both := `["{{workflow.input.a}}", "{{workflow.input.b}}"]`
@@ -819,6 +841,7 @@ func TestDecisionNodeImageCaps(t *testing.T) {
 }
 
 func TestDecisionNodeImageTooLargeToDownscaleEscalates(t *testing.T) {
+	t.Parallel()
 	run := newDecisionRun(t, escalatingOpenAIImageWorkflow(`["{{workflow.input.photo}}"]`, ""),
 		&fakeJev{respond: openAIDepartmentAnswer("billing", 0.9)}, true,
 		withArtifacts(t, map[string][]byte{"huge.png": pngHeaderOnly(30000, 30000)}))
@@ -830,6 +853,7 @@ func TestDecisionNodeImageTooLargeToDownscaleEscalates(t *testing.T) {
 }
 
 func TestDecisionNodeEscalatesWhenLoadingImagesOutlivesTheNodeBudget(t *testing.T) {
+	t.Parallel()
 	store := &instrumentedStore{Service: memory.New(), loadDelay: 10 * time.Second}
 	run := newDecisionRun(t, budgetedImageWorkflow(budgetTestTimeout, `["{{workflow.input.photo}}"]`),
 		&fakeJev{respond: openAIDepartmentAnswer("billing", 0.9)}, true,
@@ -849,6 +873,7 @@ func budgetedImageWorkflow(timeout, images string) string {
 }
 
 func TestDecisionNodeImageLoadingAndTheProviderCallShareTheNodeBudget(t *testing.T) {
+	t.Parallel()
 	store := &instrumentedStore{Service: memory.New(), loadDelay: 900 * time.Millisecond}
 	jev := &fakeJev{delay: 900 * time.Millisecond, respond: openAIDepartmentAnswer("billing", 0.9)}
 	run := newDecisionRun(t, budgetedImageWorkflow(budgetTestTimeout, `["{{workflow.input.photo}}"]`), jev, true,
@@ -870,6 +895,7 @@ func TestDecisionNodeImageLoadingAndTheProviderCallShareTheNodeBudget(t *testing
 }
 
 func TestLoadDecisionImagesChecksTheBudgetBeforeEachRead(t *testing.T) {
+	t.Parallel()
 	store := &instrumentedStore{Service: memory.New()}
 	run := newDecisionRun(t, openAIImageWorkflow(`["{{workflow.input.photo}}"]`, ""),
 		&fakeJev{respond: openAIDepartmentAnswer("billing", 0.9)}, true, withArtifactStore(t, store, nil))
@@ -886,6 +912,7 @@ func TestLoadDecisionImagesChecksTheBudgetBeforeEachRead(t *testing.T) {
 }
 
 func TestDecisionNodeImageLoadingStopsWhenTheBudgetRunsOut(t *testing.T) {
+	t.Parallel()
 	two := `["{{workflow.input.a}}", "{{workflow.input.b}}"]`
 	cases := map[string]struct {
 		timeout   string
@@ -935,6 +962,7 @@ func TestDecisionNodeImageLoadingStopsWhenTheBudgetRunsOut(t *testing.T) {
 }
 
 func TestDecisionNodeDownscalesAnOversizedImage(t *testing.T) {
+	t.Parallel()
 	jev := &fakeJev{respond: openAIDepartmentAnswer("billing", 0.9)}
 	run := newDecisionRun(t, openAIImageWorkflow(`[wide.png]`, ""), jev, true,
 		withArtifacts(t, map[string][]byte{"wide.png": pngImage(t, 9000, 10)}))
@@ -995,6 +1023,7 @@ func imageSentIn(t *testing.T, i int, raw string, files map[string][]byte) strin
 }
 
 func TestDecisionNodeRunsEachMapItemWithItsOwnImage(t *testing.T) {
+	t.Parallel()
 	pages := map[string][]byte{"p1.png": pngImage(t, 2, 2), "p2.png": pngImage(t, 3, 3), "p3.png": pngImage(t, 4, 4)}
 	for _, limit := range []int{1, 2} {
 		t.Run(fmt.Sprintf("concurrency_limit %d", limit), func(t *testing.T) {
@@ -1035,6 +1064,7 @@ nodes:
 }
 
 func TestLoopBodyDecisionNodeSendsEachIterationsImage(t *testing.T) {
+	t.Parallel()
 	doc := `
 decision: {provider: openai, api_key: test-key, model: gpt-6-luna}
 output_mapping: {r: "{{poll.output}}"}
@@ -1079,6 +1109,7 @@ nodes:
 const textOnlyDecisionBlock = "decision:\n  api_key: test-key\n  model: acme/decider-4b\n"
 
 func TestAliasedTypeSafeDecisionModelRefusesImagesAtRunTime(t *testing.T) {
+	t.Parallel()
 	jev := &fakeJev{respond: departmentAnswer("billing", 0.9)}
 	doc := strings.Replace(escalatingOpenAIImageWorkflow(`[a.png]`, ""),
 		"decision:\n  provider: openai\n  api_key: test-key\n  model: gpt-6-luna\n", "decision:\n  model_alias: jev\n", 1)
@@ -1100,6 +1131,7 @@ func TestAliasedTypeSafeDecisionModelRefusesImagesAtRunTime(t *testing.T) {
 }
 
 func TestAliasedOpenAIDecisionModelSendsImages(t *testing.T) {
+	t.Parallel()
 	jev := &fakeJev{respond: openAIDepartmentAnswer("billing", 0.9)}
 	doc := strings.Replace(openAIImageWorkflow(`[a.png]`, ""),
 		"decision:\n  provider: openai\n  api_key: test-key\n  model: gpt-6-luna\n", "decision:\n  model_alias: luna\n", 1)
@@ -1119,6 +1151,7 @@ func TestAliasedOpenAIDecisionModelSendsImages(t *testing.T) {
 }
 
 func TestTypeSafeInlineBlockRefusesImagesAtLoad(t *testing.T) {
+	t.Parallel()
 	doc := strings.Replace(openAIImageWorkflow(`[a.png]`, ""),
 		"decision:\n  provider: openai\n  api_key: test-key\n  model: gpt-6-luna\n", textOnlyDecisionBlock, 1)
 	cfg, err := parseYAMLWorkflow(t, doc)
@@ -1140,6 +1173,7 @@ func TestTypeSafeInlineBlockRefusesImagesAtLoad(t *testing.T) {
 }
 
 func TestTypeSafeInlineBlockAcceptsImagesForAModelThatReadsThem(t *testing.T) {
+	t.Parallel()
 	doc := strings.Replace(openAIImageWorkflow(`[a.png]`, ""),
 		"decision:\n  provider: openai\n  api_key: test-key\n  model: gpt-6-luna\n", inlineTypeSafeBlock, 1)
 	cfg, err := parseYAMLWorkflow(t, doc)
@@ -1167,6 +1201,7 @@ func TestTypeSafeInlineBlockAcceptsImagesForAModelThatReadsThem(t *testing.T) {
 }
 
 func TestInlineJevBlockSendsImagesAsAssets(t *testing.T) {
+	t.Parallel()
 	jev := &fakeJev{respond: departmentAnswer("billing", 0.9)}
 	doc := strings.Replace(openAIImageWorkflow(`[a.png]`, ""),
 		"decision:\n  provider: openai\n  api_key: test-key\n  model: gpt-6-luna\n", inlineTypeSafeBlock, 1)
@@ -1197,6 +1232,7 @@ func TestInlineJevBlockSendsImagesAsAssets(t *testing.T) {
 }
 
 func TestWorkflowWithImagesOnATextOnlyDecisionModelDoesNotStart(t *testing.T) {
+	t.Parallel()
 	initWith := func(t *testing.T, doc string, operator map[string]any) error {
 		t.Helper()
 		cfg, err := parseYAMLWorkflow(t, doc)
@@ -1239,6 +1275,7 @@ func TestWorkflowWithImagesOnATextOnlyDecisionModelDoesNotStart(t *testing.T) {
 }
 
 func TestCheckLoadableRefusesImagesOnTypeSafe(t *testing.T) {
+	t.Parallel()
 	appConfig := map[string]any{
 		"decision":       map[string]any{"api_key": "${KEY}", "model": "acme/decider-4b"},
 		"output_mapping": map[string]any{"r": "{{triage.output}}"},
@@ -1261,6 +1298,7 @@ func TestCheckLoadableRefusesImagesOnTypeSafe(t *testing.T) {
 }
 
 func TestCheckDecisionImagesRefusesMoreLiteralImagesThanMaxImages(t *testing.T) {
+	t.Parallel()
 	node := func(images ...string) []*NodeConfig {
 		return []*NodeConfig{{ID: "triage", Type: "decision", Images: images}}
 	}
@@ -1299,6 +1337,7 @@ func TestCheckDecisionImagesRefusesMoreLiteralImagesThanMaxImages(t *testing.T) 
 }
 
 func TestUnproducibleNodeReferences_ReportsImageEntries(t *testing.T) {
+	t.Parallel()
 	tools := toolSetWith(t, webRequestResultTool())
 	decisionNode := func(images ...string) []*NodeConfig {
 		return []*NodeConfig{
@@ -1320,6 +1359,7 @@ func TestUnproducibleNodeReferences_ReportsImageEntries(t *testing.T) {
 }
 
 func TestParseDecisionImages(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		raw     any
 		want    []string
@@ -1348,6 +1388,7 @@ func TestParseDecisionImages(t *testing.T) {
 }
 
 func TestImageRefsOf(t *testing.T) {
+	t.Parallel()
 	if refs, _, err := artifactRefsOf([]any{"a.png", nil, "", []any{"b.png"}}); err == nil {
 		t.Errorf("a nested list = %v, want an error", refs)
 	}
@@ -1361,6 +1402,7 @@ func TestImageRefsOf(t *testing.T) {
 }
 
 func TestParseDecisionProviderImageCaps(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		raw     map[string]any
 		wantErr string
@@ -1390,6 +1432,7 @@ func TestParseDecisionProviderImageCaps(t *testing.T) {
 }
 
 func TestOperatorBlockTunesTheImageCaps(t *testing.T) {
+	t.Parallel()
 	body := &DecisionProviderConfig{Provider: DecisionProviderOpenAI, APIKey: "k", MaxImages: 2, MaxImageBytes: 100}
 	merged, err := MergeOperatorDecision(body, map[string]any{"provider": "openai", "max_images": 4})
 	if err != nil {
@@ -1401,6 +1444,7 @@ func TestOperatorBlockTunesTheImageCaps(t *testing.T) {
 }
 
 func TestOwnedArtifactLocatorRefusesAnotherUsersArtifact(t *testing.T) {
+	t.Parallel()
 	art := &artifact.ScopedService{Inner: memory.New()}
 	_, err := ownedArtifactLocator(art, artifact.Locator{AppName: "wf", UserID: "mallory", SessionID: "s", Filename: "f.png"}, "alice")
 	if !errors.Is(err, errForeignUserArtifact) {

@@ -107,6 +107,7 @@ type ModelDependentResponse struct {
 	Type             string `json:"type"`
 	DeploymentStatus string `json:"deploymentStatus"`
 	MayStillRun      bool   `json:"-"`
+	OwnedByLiveAgent bool   `json:"-"`
 }
 
 type ProviderModelsRequest struct {

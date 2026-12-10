@@ -86,6 +86,18 @@ func (h *ModelDependentsHandler) GetDependents(ctx context.Context, alias string
 	if err != nil {
 		return nil, err
 	}
+	filter, err := agentFilterFor(ctx, h.agentRepo.DB(), agentViewerOf(ctx))
+	if err != nil {
+		return nil, fmt.Errorf("find the agents that belong to Live Agents: %w", err)
+	}
+	agents = dropHiddenAgents(filter, agents, func(a ModelDependentResponse) string { return a.ID })
+	ownAgentIDs, err := withheldAgentVisibility.Owned(ctx, h.agentRepo.DB())
+	if err != nil {
+		return nil, fmt.Errorf("find the agents that belong to Live Agents: %w", err)
+	}
+	for i := range agents {
+		agents[i].OwnedByLiveAgent = slices.Contains(ownAgentIDs, agents[i].ID)
+	}
 	workflows, err := h.workflowDependents(ctx, alias, idToAlias)
 	if err != nil {
 		return nil, err
@@ -311,6 +323,11 @@ func (h *ModelDependentsHandler) getDependentsUsing(ctx context.Context, alias s
 		return nil, fmt.Errorf("get deployment statuses: %w", err)
 	}
 
+	toolUsers, err := h.toolModelAliasUsers(ctx, alias)
+	if err != nil {
+		return nil, err
+	}
+
 	var dependents []ModelDependentResponse
 	for _, agent := range agents {
 		if agent.Type == AgentTypeA2AProxy || agent.Type == AgentTypeLink {
@@ -318,7 +335,7 @@ func (h *ModelDependentsHandler) getDependentsUsing(ctx context.Context, alias s
 		}
 
 		provider := resolveModelProviderAlias(agent, idToAlias)
-		if provider == alias {
+		if provider == alias || toolUsers.usedByAgent(agent.ID) {
 			status := statuses[agent.ID]
 			if status == "" {
 				status = DisplayStatusNotDeployed
@@ -336,6 +353,13 @@ func (h *ModelDependentsHandler) getDependentsUsing(ctx context.Context, alias s
 		dependents = []ModelDependentResponse{}
 	}
 	return dependents, nil
+}
+
+func (h *ModelDependentsHandler) toolModelAliasUsers(ctx context.Context, alias string) (toolModelAliasUsers, error) {
+	if h.modelConfigRepo == nil {
+		return toolModelAliasUsers{}, nil
+	}
+	return findToolModelAliasUsers(ctx, store.NewToolConfigRefRepo(h.modelConfigRepo.DB()), alias, h.logger)
 }
 
 func resolveModelProvider(agent *store.Agent) string {

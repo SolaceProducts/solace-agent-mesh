@@ -60,3 +60,10 @@ export const Desktop: Story = {
         expect(await within(canvasElement).findByText(/User budgets are available in production deployments/)).toBeInTheDocument();
     },
 };
+
+export const OnFreeModels: Story = {
+    args: { userBudgetsSupported: false, freeModelsInUse: true },
+    play: async ({ canvasElement }) => {
+        expect(await within(canvasElement).findByText("Budgets do not include usage of the free models.")).toBeInTheDocument();
+    },
+};

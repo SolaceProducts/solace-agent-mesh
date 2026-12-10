@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import { CAPABILITIES, type Capability } from "@/providers/contexts/UserContext";
 
+import { ArtifactPage } from "@/features/artifactPage";
 import { BudgetUsagePageContainer, FeedbackGate, UsageGate } from "@/features/observability";
 import { BudgetsGate, BudgetsPageContainer } from "@/features/systemSettings";
 
@@ -23,6 +24,8 @@ vi.mock("@openfeature/react-sdk", async importOriginal => ({
     ...(await importOriginal<typeof import("@openfeature/react-sdk")>()),
     useWhenProviderReady: mockWhenProviderReady,
 }));
+
+vi.mock("./withheld", () => ({ withheldRoutes: [{ path: "contributed", element: "Contributed page" }], useWithheldNavItems: () => [] }));
 
 beforeEach(() => {
     mockWhenProviderReady.mockReturnValue(true);
@@ -192,5 +195,22 @@ describe("signals and usage surfaces", () => {
 
             expect((feedback.element as { type?: unknown } | undefined)?.type).toBe(FeedbackGate);
         }
+    });
+});
+
+describe("withheld extension routes", () => {
+    test("mount in the app shell beside the shared pages", () => {
+        expect(surface(buildRoutes(), "contributed").element).toBe("Contributed page");
+    });
+});
+
+describe("artifact full page route", () => {
+    test("mounts beside the shared pages, outside the app shell, with an error boundary", () => {
+        const routes = buildRoutes();
+        const page = routes.find(route => route.path === "/artifact/:sessionId/:filename");
+
+        expect((page?.element as { type?: unknown } | undefined)?.type).toBe(ArtifactPage);
+        expect(page?.errorElement).toBeTruthy();
+        expect(routes.find(route => route.path === "/")?.children?.[0]?.children?.some(route => route.path?.startsWith("artifact/"))).toBe(false);
     });
 });

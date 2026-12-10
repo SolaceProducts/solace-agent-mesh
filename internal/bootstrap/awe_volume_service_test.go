@@ -174,3 +174,32 @@ func TestResolveVolumeServiceConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestVolumeServiceArtifactConfigPairsTheBucketWithTheSelectedVolumeServiceBlock(t *testing.T) {
+	t.Parallel()
+	bucketA := map[string]any{"type": "s3", "bucket_name": "bucket-a"}
+	bucketB := map[string]any{"type": "s3", "bucket_name": "bucket-b"}
+	rootBucket := map[string]any{"type": "s3", "bucket_name": "root-bucket"}
+	objectVolumes := map[string]any{"type": "objectstore"}
+	artifactsOnly := samapp.AppEntry{Name: "a", AppConfig: map[string]any{"artifact_service": bucketA}}
+	volumesOnB := samapp.AppEntry{Name: "b", AppConfig: map[string]any{"artifact_service": bucketB, "volume_service": objectVolumes}}
+
+	tests := []struct {
+		name    string
+		rootCfg map[string]any
+		apps    []samapp.AppEntry
+		want    map[string]any
+	}{
+		{name: "the app whose volume_service block is used supplies its own bucket", rootCfg: map[string]any{"artifact_service": rootBucket}, apps: []samapp.AppEntry{artifactsOnly, volumesOnB}, want: bucketB},
+		{name: "the root volume_service block uses the root bucket", rootCfg: map[string]any{"volume_service": objectVolumes, "artifact_service": rootBucket}, apps: []samapp.AppEntry{artifactsOnly}, want: rootBucket},
+		{name: "the root volume_service block without a root bucket uses the first app's bucket", rootCfg: map[string]any{"volume_service": objectVolumes}, apps: []samapp.AppEntry{artifactsOnly}, want: bucketA},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := volumeServiceArtifactConfig(tc.rootCfg, tc.apps); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("volumeServiceArtifactConfig = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

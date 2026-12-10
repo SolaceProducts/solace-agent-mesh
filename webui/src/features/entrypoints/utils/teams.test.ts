@@ -5,7 +5,11 @@
 
 import { afterEach, describe, expect, test, vi } from "vitest";
 
-import { buildEndpointUrl, formatTeamsWebhookUrl, resolveGatewayBaseUrl } from "./teams";
+import { api } from "@/api/client";
+
+import { googleChatExternalBase } from "../googleChat/endpoint";
+
+import { buildEndpointUrl, formatTeamsWebhookUrl, gatewayOrigin, resolveEntrypointEndpointUrl, resolveGatewayBaseUrl } from "./teams";
 
 describe("resolveGatewayBaseUrl", () => {
     test("prepends window.location.origin to path-only URLs", () => {
@@ -78,5 +82,44 @@ describe("formatTeamsWebhookUrl", () => {
 
     test("passes an absolute base URL through unchanged", () => {
         expect(formatTeamsWebhookUrl("https://gw-abc.example.com")).toBe("https://gw-abc.example.com/api/messages");
+    });
+});
+
+describe("gateway URLs in the desktop app", () => {
+    const loopbackGateway = "http://127.0.0.1:8800";
+
+    afterEach(() => {
+        vi.unstubAllGlobals();
+        api.configure("", "");
+    });
+
+    function runInDesktopWebview() {
+        vi.stubGlobal("runtime", { BrowserOpenURL: vi.fn() });
+        vi.stubGlobal("location", { ...window.location, origin: "wails://wails.localhost" });
+        api.configure(loopbackGateway, loopbackGateway);
+    }
+
+    test("resolves a path-only webhook URL against the loopback gateway instead of the webview origin", () => {
+        runInDesktopWebview();
+
+        expect(resolveEntrypointEndpointUrl("webhook", { url: "/gw/orders", webhookUrl: "/gw/orders/webhook", apiPaths: [] })).toBe(`${loopbackGateway}/gw/orders/webhook`);
+    });
+
+    test("resolves a path-only gateway base URL against the loopback gateway", () => {
+        runInDesktopWebview();
+
+        expect(resolveGatewayBaseUrl("/gw/orders")).toBe(`${loopbackGateway}/gw/orders`);
+    });
+
+    test("falls back to the loopback gateway for the Google Chat endpoint base", () => {
+        runInDesktopWebview();
+
+        expect(googleChatExternalBase(undefined)).toBe(loopbackGateway);
+    });
+
+    test("keeps the page origin when the desktop API base is not configured yet", () => {
+        vi.stubGlobal("runtime", { BrowserOpenURL: vi.fn() });
+
+        expect(gatewayOrigin()).toBe(window.location.origin);
     });
 });

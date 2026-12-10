@@ -303,12 +303,28 @@ func reportDiscovery(deps *entplatform.RouteDeps, next http.Handler) http.Handle
 		rec := httptest.NewRecorder()
 		next.ServeHTTP(rec, r)
 		if strings.Contains(r.URL.Path, "/toolsets") {
-			deps.ToolsetSvc.HandleToolInit(r.Context(), markerToolset+"__lookup", "Look up an order.", entplatform.ToolInitMeta{Params: &params, ConfigSchema: &schema})
+			deps.ToolsetSvc.HandleToolInit(r.Context(), markerToolset+"__lookup", "Look up an order.", entplatform.ToolInitMeta{
+				Params: &params, ConfigSchema: &schema,
+				ContentHash: uploadedToolsetHash(r.Context(), deps.ToolsetSvc, markerToolset), Bundle: markerToolset, PackageComplete: true,
+			})
 		}
 		maps.Copy(w.Header(), rec.Header())
 		w.WriteHeader(rec.Code)
 		_, _ = w.Write(rec.Body.Bytes())
 	})
+}
+
+func uploadedToolsetHash(ctx context.Context, toolsets *entplatform.ToolsetService, name string) string {
+	page, err := toolsets.ListPaginated(ctx, 1, 100, "", nil)
+	if err != nil || page == nil {
+		return ""
+	}
+	for _, ts := range page.Data {
+		if ts.Name == name {
+			return ts.ContentHash
+		}
+	}
+	return ""
 }
 
 func polledSkillID(path string) (string, bool) {
@@ -325,7 +341,7 @@ func reportPendingSkill(ctx context.Context, skills *entplatform.SkillService, i
 	if err != nil || sk == nil || sk.DiscoveryStatus != "pending" {
 		return
 	}
-	init := remotetool.SkillInitParams{SkillName: sk.Name, Description: sk.Description}
+	init := remotetool.SkillInitParams{SkillName: sk.Name, Description: sk.Description, ContentHash: sk.ContentHash}
 	if sk.Name == markerToolSkill {
 		init.BundledTools = []remotetool.SkillBundledTool{{
 			ToolName:     "convert",

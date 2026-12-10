@@ -486,3 +486,17 @@ func TestExecute_RejectedTokenAnotherWriterReplaced(t *testing.T) {
 		})
 	}
 }
+
+type memoryMarkedTool struct{ mockTool }
+
+func (*memoryMarkedTool) IsAgentMemoryTool() bool { return true }
+
+func TestWrappedTool_KeepsTheAgentMemoryMarker(t *testing.T) {
+	t.Parallel()
+	if !tool.IsAgentMemoryTool(Wrap(&memoryMarkedTool{}, &toolauth.AuthHandler{}, nil)) {
+		t.Error("a memory tool wrapped for auth is no longer recognised as a memory tool")
+	}
+	if tool.IsAgentMemoryTool(Wrap(&mockTool{}, &toolauth.AuthHandler{}, nil)) {
+		t.Error("an ordinary tool wrapped for auth is recognised as a memory tool")
+	}
+}

@@ -27,11 +27,12 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/tooltip";
 import type { EvalRunGroupSummary, EvalRunStatus, EvalTargetType } from "@/types/eval";
 
 import { EmptyState, Header, MessageBanner, PageLayout, PaginationControls } from "@/common";
-import { useIsWorkflowEvalsEnabled } from "@/hooks";
+import { useIsWorkflowEvalsEnabled, useUsageDashboardEnabled } from "@/hooks";
 
-import { EvalFlowExplainer, EvalStatusBadge, ExperimentQuickStartBanner, RunExperimentsDialog, TargetTypeIcon, WatchlistSection } from "./components";
+import { EvalFlowExplainer, EvalStatusBadge, ExperimentQuickStartBanner, ReportCostCell, RunExperimentsDialog, TargetTypeIcon, WatchlistSection } from "./components";
 import { EVAL_ROUTES } from "./constants";
 import { useEvalReportAgents, useEvalReportsList } from "./hooks";
+import { hasActiveRun } from "./utils";
 
 const ALL_AGENTS_OPTION = "__all__";
 const ALL_TYPES_OPTION = "__all_types__";
@@ -54,6 +55,7 @@ interface RunGroupRowProps {
     readonly onNameClick: () => void;
     readonly agentLookup: (brokerName: string) => string;
     readonly showTargetType: boolean;
+    readonly showCost: boolean;
 }
 
 function reportTargetLabel(summary: EvalRunGroupSummary, agentLookup: (name: string) => string): string {
@@ -61,7 +63,7 @@ function reportTargetLabel(summary: EvalRunGroupSummary, agentLookup: (name: str
     return summary.targetType === "workflow" ? summary.targetAgent : agentLookup(summary.targetAgent);
 }
 
-function RunGroupRow({ summary, onNameClick, agentLookup, showTargetType }: RunGroupRowProps) {
+function RunGroupRow({ summary, onNameClick, agentLookup, showTargetType, showCost }: RunGroupRowProps) {
     const displayName = summary.runName?.trim() || summary.experimentName;
     const agentDisplay = reportTargetLabel(summary, agentLookup);
     return (
@@ -90,6 +92,11 @@ function RunGroupRow({ summary, onNameClick, agentLookup, showTargetType }: RunG
             </TableCell>
             <TableCell className="text-sm text-(--secondary-text-wMain)">{formatDurationSeconds(summary.durationSeconds)}</TableCell>
             <TableCell className="text-sm text-(--secondary-text-wMain)">{summary.completedAt ? formatTimestamp(summary.completedAt) : "—"}</TableCell>
+            {showCost && (
+                <TableCell className="text-sm text-(--primary-text-wMain)">
+                    <ReportCostCell cost={summary.cost} active={hasActiveRun([summary])} completedAt={summary.completedAt} />
+                </TableCell>
+            )}
         </TableRow>
     );
 }
@@ -185,6 +192,7 @@ export function EvalOverviewPage() {
     });
     const agentsQuery = useEvalReportAgents();
     const workflowEvalsEnabled = useIsWorkflowEvalsEnabled();
+    const showCost = useUsageDashboardEnabled();
     const targetsOfType = [...new Set((agentsQuery.data ?? []).filter(t => targetType === ALL_TYPES_OPTION || t.targetType === targetType).map(t => t.name))];
     const sampleExperimentQuery = useSampleExperiment();
 
@@ -329,16 +337,17 @@ export function EvalOverviewPage() {
                             <Table>
                                 <TableHeader>
                                     <TableRow>
-                                        <TableHead className="w-64 pl-4 font-semibold">Name</TableHead>
+                                        <TableHead className="pl-4 font-semibold">Name</TableHead>
                                         <TableHead className="w-48 font-semibold">{workflowEvalsEnabled ? "Target" : "Agent"}</TableHead>
                                         <TableHead className="w-36 font-semibold">Status</TableHead>
                                         <TableHead className="w-28 font-semibold">Duration</TableHead>
-                                        <TableHead className="font-semibold">Completed On</TableHead>
+                                        <TableHead className="w-52 font-semibold">Completed On</TableHead>
+                                        {showCost && <TableHead className="w-36 font-semibold">Cost</TableHead>}
                                     </TableRow>
                                 </TableHeader>
                                 <TableBody className="[&_tr:last-child]:border-b!">
                                     {summaries.map(s => (
-                                        <RunGroupRow key={s.runGroupId} summary={s} onNameClick={() => onRunGroupClick(s.runGroupId)} agentLookup={agentLookup} showTargetType={workflowEvalsEnabled} />
+                                        <RunGroupRow key={s.runGroupId} summary={s} onNameClick={() => onRunGroupClick(s.runGroupId)} agentLookup={agentLookup} showTargetType={workflowEvalsEnabled} showCost={showCost} />
                                     ))}
                                 </TableBody>
                             </Table>

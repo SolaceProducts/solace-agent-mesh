@@ -296,6 +296,9 @@ func (a *Agent) acceptsPeer(card a2a.AgentCard) bool {
 	if a2a.IsEphemeralCard(card) {
 		return false
 	}
+	if refusedAsPeer(card) {
+		return false
+	}
 	return a.isPeerAllowed(card)
 }
 
@@ -374,6 +377,8 @@ type peerAgentTool struct {
 }
 
 func (t *peerAgentTool) Name() string { return "peer_" + t.peerName }
+
+func (t *peerAgentTool) ToolKind() tool.Kind { return tool.KindPeerAgent }
 
 func (t *peerAgentTool) Description() string {
 	name := displayNameFromCard(t.card)
@@ -538,7 +543,7 @@ func (t *peerAgentTool) Execute(ctx context.Context, args map[string]any, toolCt
 		extraMetadata["invoked_with_artifacts"] = rawArtifacts
 	}
 
-	if vids := t.agent.resolvedVolumeIDsForSession(toolCtx.SessionID); len(vids) > 0 {
+	if vids := t.agent.resolvedVolumeIDsForSession(toolCtx.SessionID, toolCtx.UserID); len(vids) > 0 {
 		extraMetadata["volume_context"] = vids
 	}
 

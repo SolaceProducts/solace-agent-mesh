@@ -1,0 +1,61 @@
+test_case_id: "spend_tool_describe_audio_001"
+description: "TestAgent calls describe_audio, whose audio call runs on the agent's model and is booked to the tool."
+tags: ["spend", "image_tools"]
+skip_intermediate_events: true
+
+setup_artifacts:
+  - filename: "test_audio.wav"
+    content_base64: "UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA="
+    mime_type: "audio/wav"
+
+gateway_input:
+  target_agent_name: "TestAgent"
+  user_identity: "spend_user@example.com"
+  prompt:
+    parts:
+      - text: "Describe the audio file test_audio.wav"
+
+llm_interactions:
+  - static_response:
+      choices:
+        - message:
+            role: "assistant"
+            tool_calls:
+              - id: "call_describe_audio"
+                type: "function"
+                function:
+                  name: "describe_audio"
+                  arguments: '{"input_audio": "test_audio.wav"}'
+      usage: {prompt_tokens: 100, completion_tokens: 11, total_tokens: 111}
+
+  - static_response:
+      choices:
+        - message:
+            role: "assistant"
+            content: "Silence."
+      usage: {prompt_tokens: 200, completion_tokens: 22, total_tokens: 222}
+
+  - static_response:
+      choices:
+        - message:
+            role: "assistant"
+            content: "The audio file is silent."
+      usage: {prompt_tokens: 300, completion_tokens: 33, total_tokens: 333}
+
+expected_gateway_output:
+  - type: "final_response"
+    kind: task
+    id: '*'
+    contextId: session_spend_tool_describe_audio_001
+    status:
+      state: "completed"
+      message:
+        kind: message
+        messageId: '*'
+        role: agent
+        parts:
+          - type: "text"
+            text_contains:
+              - "silent"
+
+expected_artifacts: []

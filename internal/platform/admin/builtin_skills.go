@@ -21,7 +21,7 @@ import (
 
 const builtinSkillNamePrefix = "sam-"
 
-const builtinSkillHashMetadata = "sam-builtin-hash"
+const builtinSkillHashMetadata = "sambuiltinhash"
 
 var builtinSkillResponses = []SkillDetailResponse{
 	buildBuiltinSkillResponse(

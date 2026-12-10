@@ -191,7 +191,7 @@ func TestBuiltinToolsetSecrets_Validation(t *testing.T) {
 		bind(researchToolset, "web_search_google", map[string]any{"google_cse_id": 7}),
 	}
 	for _, b := range accepted {
-		if err := validateToolsetConfigBindings(t.Context(), []ToolsetConfigBinding{b}, []string{b.ToolsetName}, nil, repo); err != nil {
+		if err := validateToolsetConfigBindings(t.Context(), []ToolsetConfigBinding{b}, []string{b.ToolsetName}, nil, repo, nil); err != nil {
 			t.Errorf("binding %+v refused: %v", b.ConfigValues, err)
 		}
 	}
@@ -202,7 +202,7 @@ func TestBuiltinToolsetSecrets_Validation(t *testing.T) {
 		"observability_datadog.datadog_get_errors.app_key",
 	}
 	checks := map[string]error{
-		"write path": validateToolsetConfigBindings(t.Context(), []ToolsetConfigBinding{twoBadSecrets}, []string{datadogToolset}, nil, repo),
+		"write path": validateToolsetConfigBindings(t.Context(), []ToolsetConfigBinding{twoBadSecrets}, []string{datadogToolset}, nil, repo, nil),
 		"dry run":    ValidateBuiltinToolsetConfigBindings([]ToolsetConfigBinding{twoBadSecrets}, nil),
 	}
 	for name, err := range checks {

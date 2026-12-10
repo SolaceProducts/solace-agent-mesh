@@ -56,6 +56,7 @@ func startBlackholeServer(t *testing.T) string {
 }
 
 func TestDynamicSchema_UnresponsiveClusterReportsClusterStatus(t *testing.T) {
+	t.Parallel()
 	for _, backend := range []string{"elasticsearch", "opensearch"} {
 		t.Run(backend, func(t *testing.T) {
 			t.Parallel()

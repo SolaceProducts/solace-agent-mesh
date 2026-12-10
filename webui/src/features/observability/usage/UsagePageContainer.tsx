@@ -25,11 +25,14 @@ import { Button } from "@/ui/button";
 import { BUDGETS_ROUTE } from "@/features/systemSettings/routes";
 import { USER_MANAGEMENT_ROUTES } from "@/features/userManagement";
 
-import { useBudgetsEnabled, useIsUserBudgetsSupported, useIsUserManagementEnabled } from "@/hooks";
+import { useBudgetsEnabled, useIsServiceAccountsEnabled, useIsUserBudgetsSupported, useIsUserManagementEnabled } from "@/hooks";
+import { useActivityMonitorChat } from "@/hooks/useActivityMonitorChat";
 
 import { formatRangeLabel } from "../dashboardFilters";
 import { DateRangeFilter } from "../DateRangeFilter";
 
+import { AskAiButton } from "../AskAiButton";
+import { buildUsageAskAiPrefill, type UsageAskAiFocus } from "./askAiPrefill";
 import { MeshBudgetBanner } from "./MeshBudgetBanner";
 import { UnpricedCallsBanner } from "./UnpricedCallsBanner";
 import { UsageByType } from "./UsageByType";
@@ -75,6 +78,7 @@ export function UsagePageContainer() {
     const { userHasCapability, CAPABILITIES } = useUserContext();
     const canSetModelPrices = userHasCapability(CAPABILITIES.readModelConfig) && userHasCapability(CAPABILITIES.updateModelConfig);
     const canManageUsers = useIsUserManagementEnabled();
+    const systemUsersTabEnabled = useIsServiceAccountsEnabled();
     const canSeeBudgets = useBudgetsEnabled();
     const [refreshError, setRefreshError] = useState<Error | null>(null);
     const refresh = useCallback(() => {
@@ -85,6 +89,8 @@ export function UsagePageContainer() {
             if (!isCancelledError(error)) setRefreshError(error);
         });
     }, [serializedDetail, setDetail, queryClient]);
+    const { startChat } = useActivityMonitorChat();
+    const askAi = startChat ? (focus: UsageAskAiFocus) => startChat(buildUsageAskAiPrefill(range, focus)) : undefined;
     const summary = summaryQuery.data;
     useListsFollowSummary(summary?.dataAsOf);
 
@@ -124,6 +130,7 @@ export function UsagePageContainer() {
                                     Period
                                 </span>
                                 <DateRangeFilter labelledBy={periodLabelId} value={range} onChange={setRange} presets={USAGE_PERIOD_PRESETS} minDate={floor} maxDate={today} maxSpanDays={USAGE_HISTORY_DAYS} />
+                                {askAi && <AskAiButton onClick={() => askAi(kind)} />}
                             </div>
                         }
                         today={today}
@@ -153,7 +160,8 @@ export function UsagePageContainer() {
                     periodLabel={formatRangeLabel(range, USAGE_PERIOD_PRESETS)}
                     today={today}
                     onClose={() => setDetail(null)}
-                    onGoToUsers={canManageUsers ? () => navigate(USER_MANAGEMENT_ROUTES.users) : undefined}
+                    onGoToUsers={canManageUsers ? isSystemUser => navigate(isSystemUser && systemUsersTabEnabled ? USER_MANAGEMENT_ROUTES.systemUsers : USER_MANAGEMENT_ROUTES.users) : undefined}
+                    onAskAi={askAi}
                 />
             </div>
             <ErrorDialog

@@ -54,7 +54,7 @@ func TestConnectorService_SaveTimeDiscovery_PresentsTheClientCert(t *testing.T) 
 	server := startTLSMCPServer(t, pki, true)
 
 	cs := &ConnectorService{logger: discardLogger(), mcpSvc: NewMCPDiscoveryService(discardLogger(), nil)}
-	out, ok, _ := cs.enrichMCPManifestIfNeeded(t.Context(), "mcp", map[string]any{
+	out, ok, _ := cs.enrichMCPManifestIfNeeded(t.Context(), "mcp", "remote", map[string]any{
 		"server_url":      server.URL,
 		"connection_type": "streamable-http",
 		"ssl_config": map[string]any{

@@ -69,12 +69,13 @@ func (r *agentRoster) changeTo(next map[string]*AgentConfig) rosterChange {
 }
 
 func (a *AgentConfig) sameAs(other *AgentConfig) bool {
-	return reflect.DeepEqual(a.peersInOrder(), other.peersInOrder())
+	return reflect.DeepEqual(a.listsInOrder(), other.listsInOrder())
 }
 
-func (a *AgentConfig) peersInOrder() AgentConfig {
+func (a *AgentConfig) listsInOrder() AgentConfig {
 	ordered := *a
 	ordered.Peers = slices.Sorted(slices.Values(a.Peers))
+	ordered.AllowedToolScopes = slices.Sorted(slices.Values(a.AllowedToolScopes))
 	return ordered
 }
 
@@ -236,6 +237,7 @@ func (s *agentState) end(leaving departure) (settled standDownTally, unanswered 
 	s.router.CancelAllWithPropagation(s.ns())
 	s.work.closeAndWait()
 	s.stopPromptTimers()
+	s.reportScopeRefusalsLeftUnrecorded()
 	return settled, s.giveUpItsUnpublishedAnswers()
 }
 

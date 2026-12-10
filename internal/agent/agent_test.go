@@ -20,6 +20,7 @@ import (
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent/session"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/agentmemory"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact/memory"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/auth"
@@ -47,11 +48,26 @@ func newEnterpriseAgentHarness(t *testing.T) *Agent {
 }
 
 type mockLLM struct {
-	responses   []*llm.ChatResponse
-	calls       []llm.ChatRequest
-	mu          sync.Mutex
-	callIndex   int
-	preCallHook func(callIndex int)
+	responses      []*llm.ChatResponse
+	calls          []llm.ChatRequest
+	mu             sync.Mutex
+	callIndex      int
+	preCallHook    func(callIndex int)
+	generations    []llm.ImageGenerationRequest
+	edits          []llm.ImageEditRequest
+	transcriptions []llm.TranscriptionRequest
+}
+
+func (m *mockLLM) setPreCallHook(hook func(callIndex int)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.preCallHook = hook
+}
+
+func beforeEachModelCall(hook func(agent *Agent, callIndex int)) func(*Agent) {
+	return func(agent *Agent) {
+		agent.svc.LLM("").(*mockLLM).setPreCallHook(func(callIndex int) { hook(agent, callIndex) })
+	}
 }
 
 func newMockLLM(responses ...*llm.ChatResponse) *mockLLM {
@@ -289,6 +305,38 @@ func (s *memSessionStore) RemoveRunningTask(ctx context.Context, taskID, ownerID
 	return s.durable.RemoveRunningTask(ctx, taskID, ownerID)
 }
 
+func (s *memSessionStore) RecordTaskCancel(ctx context.Context, cancel session.TaskCancel) error {
+	return s.durable.RecordTaskCancel(ctx, cancel)
+}
+
+func (s *memSessionStore) ListTaskCancels(ctx context.Context, since time.Time) ([]session.TaskCancel, error) {
+	return s.durable.ListTaskCancels(ctx, since)
+}
+
+func (s *memSessionStore) TaskCancelled(ctx context.Context, taskID string) (bool, error) {
+	return s.durable.TaskCancelled(ctx, taskID)
+}
+
+func (s *memSessionStore) DeleteEndedTaskSessions(ctx context.Context, after session.SessionCursor, idleBefore time.Time, pageSize int) (session.SessionCursor, int, error) {
+	return s.durable.DeleteEndedTaskSessions(ctx, after, idleBefore, pageSize)
+}
+
+func (s *memSessionStore) PurgeTaskCancels(ctx context.Context, before time.Time) (int, error) {
+	return s.durable.PurgeTaskCancels(ctx, before)
+}
+
+func (s *memSessionStore) RecordTaskRestart(ctx context.Context, taskID, appName string, at time.Time) (int, error) {
+	return s.durable.RecordTaskRestart(ctx, taskID, appName, at)
+}
+
+func (s *memSessionStore) ClearTaskRestarts(ctx context.Context, taskID string) error {
+	return s.durable.ClearTaskRestarts(ctx, taskID)
+}
+
+func (s *memSessionStore) PurgeTaskRestarts(ctx context.Context, before time.Time) (int, error) {
+	return s.durable.PurgeTaskRestarts(ctx, before)
+}
+
 func (s *memSessionStore) ListRunningTasks(ctx context.Context, appName, userID, sessionID string, liveAfter time.Time) ([]string, error) {
 	return s.durable.ListRunningTasks(ctx, appName, userID, sessionID, liveAfter)
 }
@@ -362,6 +410,7 @@ type mockServices struct {
 	auditLog               auth.AuditLogger
 	metrics                runtime.Metrics
 	credSvc                auth.CredentialService
+	agentMemory            *agentmemory.Service
 }
 
 func newMockServices(llmClient llm.Client, store session.Store) *mockServices {
@@ -393,6 +442,8 @@ func (s *mockServices) Sessions() session.Store {
 type sharedDatabase struct{ *session.MemoryStore }
 
 func (sharedDatabase) OutlivesProcess() bool { return true }
+
+func (s *mockServices) AgentMemory() *agentmemory.Service { return s.agentMemory }
 
 func (s *mockServices) LLM(model string) llm.Client {
 	if c, ok := s.llmMap[model]; ok {
@@ -3950,7 +4001,7 @@ func TestGetOrCreateSession_NilStoreReturnsError(t *testing.T) {
 	a, _, _ := newTestAgent()
 	a.svc = newMockServices(newMockLLM(), nil)
 
-	if _, err := a.getOrCreateSession(t.Context(), "user", "ctx-1", ""); err == nil {
+	if _, err := a.getOrCreateSession(t.Context(), "user", "ctx-1", "", false); err == nil {
 		t.Fatal("expected error when session store is nil; got nil (would have nil-panicked)")
 	}
 }
@@ -3992,7 +4043,7 @@ func TestGetOrCreateSession_ConcurrentFirstMessagesConverge(t *testing.T) {
 			var wg sync.WaitGroup
 			for i := range callers {
 				wg.Go(func() {
-					sess, err := a.getOrCreateSession(t.Context(), "user", "ctx-1", taskID)
+					sess, err := a.getOrCreateSession(t.Context(), "user", "ctx-1", taskID, true)
 					errs[i] = err
 					if sess != nil {
 						ids[i] = sess.SessionID

@@ -20,6 +20,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/config"
+	"github.com/google/go-cmp/cmp"
 )
 
 func TestParseManifestEntry_ExecutionClass(t *testing.T) {
@@ -202,9 +203,14 @@ func TestBuildIsolatedJob(t *testing.T) {
 	if dig(t, volumes[2].(map[string]any), "secret", "secretName") != "str-iso-abc" {
 		t.Errorf("args volume = %v", volumes[2])
 	}
-	env := container["env"].([]any)[0].(map[string]any)
-	if env["name"] != "TOOL_URL" || env["value"] != "http://str:8090/isolated/tools/pkg/render" {
-		t.Errorf("env = %v", env)
+	wantEnv := []any{
+		map[string]any{"name": "TOOL_URL", "value": "http://str:8090/isolated/tools/pkg/render"},
+		map[string]any{"name": "HOME", "value": "/work/home"},
+		map[string]any{"name": "TMPDIR", "value": "/tmp"},
+		map[string]any{"name": "_SAM_SANDBOX_LIGHT", "value": "1"},
+	}
+	if diff := cmp.Diff(wantEnv, container["env"]); diff != "" {
+		t.Errorf("buildIsolatedJob container env mismatch (-want +got), and it must never set SAM_RUNNER_ARGS_EPHEMERAL because runner_args.json is a read-only Secret mount:\n%s", diff)
 	}
 }
 

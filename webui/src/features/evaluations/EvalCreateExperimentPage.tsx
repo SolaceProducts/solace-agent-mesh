@@ -26,7 +26,7 @@ import type { EvalExperiment, EvalTargetType, ExperimentModelConfig } from "@/ty
 
 import { type AgentOption, findAgentOption, useAgentOptions } from "@/features/entrypoints/hooks";
 
-import { Header, PageLayout } from "@/common";
+import { Header, LoadingBlocker, PageLayout } from "@/common";
 import { useIsWorkflowEvalsEnabled } from "@/hooks";
 
 import {
@@ -42,13 +42,14 @@ import {
     ExampleProblemsAlert,
     exampleProblemsForError,
     type ExampleRefusal,
+    ExperimentRunAsField,
     isAgentNotDeployed,
     ModelSelect,
     ResizableSidePanel,
     WorkflowAutocomplete,
 } from "./components";
 import { EVAL_ROUTES } from "./constants";
-import { useAgentActiveModel, useResizableSidePanel, useWorkflowOptions, type WorkflowOption } from "./hooks";
+import { useAgentActiveModel, useCreateExperimentRunAs, useResizableSidePanel, useWorkflowOptions, type WorkflowOption } from "./hooks";
 import {
     addEvaluatorRespectingCap,
     DEFAULT_MAX_WORKERS,
@@ -160,6 +161,7 @@ export function EvalCreateExperimentPage() {
     const [primaryEvaluatorId, setPrimaryEvaluatorId] = useState<string | undefined>();
     const [runsPerExample, setRunsPerExample] = useState(2);
     const [maxWorkers, setMaxWorkers] = useState(DEFAULT_MAX_WORKERS);
+    const runAsDraft = useCreateExperimentRunAs(isClone);
 
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -241,6 +243,7 @@ export function EvalCreateExperimentPage() {
                 setPrimaryEvaluatorId(source.primaryEvaluatorId);
                 setRunsPerExample(source.runsPerExample);
                 setMaxWorkers(source.maxWorkers ?? DEFAULT_MAX_WORKERS);
+                runAsDraft.setClonedRunAs(source.runAs ?? null);
                 if (source.datasetId) setShowPreview(true);
                 setSearchParams(
                     prev => {
@@ -251,7 +254,9 @@ export function EvalCreateExperimentPage() {
                     { replace: true }
                 );
             } catch (err) {
-                if (!cancelled) setError(getErrorMessage(err));
+                if (cancelled) return;
+                runAsDraft.setClonedRunAs(null);
+                setError(getErrorMessage(err));
             }
         })();
         return () => {
@@ -294,6 +299,7 @@ export function EvalCreateExperimentPage() {
             maxWorkers,
             evaluatorIds,
             primaryEvaluatorId: hasPrimaryEvaluator ? primaryEvaluatorId : singleEvaluatorFallback,
+            ...runAsDraft.payload,
         };
     };
 
@@ -316,7 +322,7 @@ export function EvalCreateExperimentPage() {
     };
 
     const handleCreate = async (andRun: boolean) => {
-        if (!isValid) return;
+        if (!isValid || runAsDraft.refuseIfMissing()) return;
 
         setSaving(true);
         setError(null);
@@ -350,6 +356,7 @@ export function EvalCreateExperimentPage() {
     };
 
     if (!canCreate) return <Navigate to={EVAL_ROUTES.REPORTS} replace />;
+    if (runAsDraft.choices.isLoading) return <LoadingBlocker isLoading />;
 
     return (
         <PageLayout>
@@ -455,6 +462,8 @@ export function EvalCreateExperimentPage() {
                                     {evaluatorIds.length > 1 && <span className="text-xs text-(--secondary-text-wMain)">The starred evaluator will be used as the primary.</span>}
                                 </div>
                             </PageInlineRow>
+
+                            {runAsDraft.choices.enabled && <ExperimentRunAsField runAs={runAsDraft.choices} value={runAsDraft.runAs} onChange={runAsDraft.setRunAs} required disabled={saving} error={runAsDraft.error} />}
 
                             <Accordion type="single" collapsible>
                                 <AccordionItem value="advanced-options" className="border-none">

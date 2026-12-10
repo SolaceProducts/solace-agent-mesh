@@ -46,8 +46,26 @@ func aliasOf(t *testing.T, core *NotifyCore, login string) string {
 	return got
 }
 
+func TestNotifyCore_AdoptionThatFoundNoRowsLooksAgainAfterTheRetryInterval(t *testing.T) {
+	core, _, clock := newClockedSessionTestCore(t)
+	listInbox(t, core)
+	seedLoginRow(t, core, "late")
+
+	clock.t = clock.t.Add(time.Minute - time.Second)
+	listInbox(t, core)
+	if n := rowsUnderLogin(t, core); n != 1 {
+		t.Fatalf("rows under the login id inside the retry interval = %d, want 1 left in place", n)
+	}
+
+	clock.t = clock.t.Add(2 * time.Second)
+	if got := listInbox(t, core); len(got) != 1 || got[0].Title != "late" {
+		t.Fatalf("inbox after the retry interval = %+v, want the late row moved in", got)
+	}
+}
+
 func TestNotifyCore_AdoptionIsNotRepeatedUntilTheRecheck(t *testing.T) {
 	core, _, clock := newClockedSessionTestCore(t)
+	seedLoginRow(t, core, "first")
 	listInbox(t, core)
 	seedLoginRow(t, core, "late")
 
@@ -58,8 +76,8 @@ func TestNotifyCore_AdoptionIsNotRepeatedUntilTheRecheck(t *testing.T) {
 	}
 
 	clock.t = clock.t.Add(2 * time.Second)
-	if got := listInbox(t, core); len(got) != 1 || got[0].Title != "late" {
-		t.Fatalf("inbox after the recheck = %+v, want the late row moved in", got)
+	if got := listInbox(t, core); len(got) != 2 {
+		t.Fatalf("inbox after the recheck = %+v, want both rows moved in", got)
 	}
 }
 

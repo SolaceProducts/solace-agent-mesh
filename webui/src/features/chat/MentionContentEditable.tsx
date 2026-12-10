@@ -23,9 +23,19 @@ interface MentionContentEditableProps {
     cursorPosition?: number;
     mentionMap?: Map<string, Person>;
     disambiguatedIds?: Set<string>;
+    ariaLabel?: string;
+    activeMention?: ActiveMentionOption;
 }
 
-const MentionContentEditable = React.forwardRef<HTMLDivElement, MentionContentEditableProps>(({ value, onChange, onKeyDown, placeholder, disabled, className, onPaste, cursorPosition, mentionMap, disambiguatedIds }, ref) => {
+interface ActiveMentionOption {
+    listboxId: string;
+    optionId: string;
+}
+
+const DEFAULT_ARIA_LABEL = "Message";
+
+const MentionContentEditable = React.forwardRef<HTMLDivElement, MentionContentEditableProps>(({ value, onChange, onKeyDown, placeholder, disabled, className, onPaste, cursorPosition, mentionMap, disambiguatedIds, ...accessibility }, ref) => {
+    const { ariaLabel = DEFAULT_ARIA_LABEL, activeMention } = accessibility;
     const editableRef = React.useRef<HTMLDivElement>(null);
     const isUpdatingRef = React.useRef(false);
 
@@ -322,11 +332,24 @@ const MentionContentEditable = React.forwardRef<HTMLDivElement, MentionContentEd
                 onPaste={handlePaste}
                 className={cn("w-full outline-none", !value && placeholder ? "empty" : "", disabled ? "cursor-not-allowed opacity-50" : "", className)}
                 data-testid="chat-input"
+                role="textbox"
+                tabIndex={disabled ? -1 : 0}
+                aria-multiline="true"
+                aria-label={ariaLabel}
+                aria-placeholder={placeholder || undefined}
+                aria-disabled={disabled || undefined}
+                aria-autocomplete={activeMention ? "list" : undefined}
+                aria-controls={activeMention?.listboxId}
+                aria-activedescendant={activeMention?.optionId}
                 data-placeholder={placeholder}
                 suppressContentEditableWarning
             />
 
-            {!value && placeholder && <div className="pointer-events-none absolute inset-0 truncate p-3 text-base/normal text-(--secondary-text-w50)">{placeholder}</div>}
+            {!value && placeholder && (
+                <div aria-hidden="true" className="pointer-events-none absolute inset-0 truncate p-3 text-base/normal text-(--secondary-text-w50)">
+                    {placeholder}
+                </div>
+            )}
         </div>
     );
 });
@@ -334,4 +357,4 @@ const MentionContentEditable = React.forwardRef<HTMLDivElement, MentionContentEd
 MentionContentEditable.displayName = "MentionContentEditable";
 
 export { MentionContentEditable };
-export type { MentionContentEditableProps };
+export type { ActiveMentionOption, MentionContentEditableProps };

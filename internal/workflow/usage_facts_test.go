@@ -155,6 +155,7 @@ func metadataStrings(t *testing.T, metadata map[string]any, key string) []string
 }
 
 func TestWorkflowTerminalTaskCarriesItsNodesUsageFacts(t *testing.T) {
+	t.Parallel()
 	e, brk := newUsageFactsExecutor(t, agentNodes(2))
 	subTasks := dispatchedSubTasks(t, e)
 	if len(subTasks) != 2 {
@@ -198,6 +199,7 @@ func TestWorkflowTerminalTaskCarriesItsNodesUsageFacts(t *testing.T) {
 }
 
 func TestWorkflowFailureCarriesTheFactsOfBothFailureShapes(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		deliver func(t *testing.T, e *DAGExecutor, subTaskID string)
@@ -243,6 +245,7 @@ func TestWorkflowFailureCarriesTheFactsOfBothFailureShapes(t *testing.T) {
 }
 
 func TestWorkflowCancellationCarriesTheFactsSoFar(t *testing.T) {
+	t.Parallel()
 	e, brk := newUsageFactsExecutor(t, agentNodes(2))
 	subTasks := dispatchedSubTasks(t, e)
 
@@ -269,6 +272,7 @@ func TestWorkflowCancellationCarriesTheFactsSoFar(t *testing.T) {
 }
 
 func TestWorkflowUsageFactsStayBoundedAcrossManyNodes(t *testing.T) {
+	t.Parallel()
 	const nodeCount = 100
 	const wantMaxElements = 32
 	e, brk := newUsageFactsExecutor(t, agentNodes(nodeCount))
@@ -296,6 +300,7 @@ func TestWorkflowUsageFactsStayBoundedAcrossManyNodes(t *testing.T) {
 }
 
 func TestWorkflowRefusesWhatTheCatalogDoesNotApprove(t *testing.T) {
+	t.Parallel()
 	e, brk := newUsageFactsExecutor(t, agentNodes(2))
 	subTasks := dispatchedSubTasks(t, e)
 
@@ -358,6 +363,7 @@ func runMultiModelWorkflow(t *testing.T, completionOrder []int) map[string]any {
 }
 
 func TestWorkflowReportsTheSameModelHoweverItsNodesInterleave(t *testing.T) {
+	t.Parallel()
 	first := runMultiModelWorkflow(t, []int{0, 1, 2})
 	if first[a2a.MetadataModelFamily] == nil {
 		t.Fatal("the workflow reported no model, so this test asserts nothing")
@@ -374,6 +380,7 @@ func TestWorkflowReportsTheSameModelHoweverItsNodesInterleave(t *testing.T) {
 }
 
 func TestWorkflowReportsAMatchedModelPair(t *testing.T) {
+	t.Parallel()
 	metadata := runMultiModelWorkflow(t, []int{0, 1, 2})
 	pairs := map[string]string{}
 	for _, node := range multiModelNodeFacts {
@@ -412,6 +419,7 @@ func dispatchToolNodeForUsage(t *testing.T, toolName string, provenance *toolini
 }
 
 func TestWorkflowToolNodeReportsItsCategory(t *testing.T) {
+	t.Parallel()
 	metadata := dispatchToolNodeForUsage(t, "acme_ledger_sql_query", &toolinit.Provenance{
 		Category:          taxonomy.ToolCategoryConnector,
 		ConnectorCategory: "sql",
@@ -429,6 +437,7 @@ func TestWorkflowToolNodeReportsItsCategory(t *testing.T) {
 }
 
 func TestWorkflowToolNodeReportsItsBuiltinCategory(t *testing.T) {
+	t.Parallel()
 	metadata := dispatchToolNodeForUsage(t, "query_data_with_sql", &toolinit.Provenance{
 		Category:        taxonomy.ToolCategoryBuiltin,
 		BuiltinCategory: "data_analysis",
@@ -446,12 +455,14 @@ func TestWorkflowToolNodeReportsItsBuiltinCategory(t *testing.T) {
 }
 
 func TestWorkflowUnclassifiedToolNodeReportsNothing(t *testing.T) {
+	t.Parallel()
 	if metadata := dispatchToolNodeForUsage(t, "mystery", nil); len(metadata) != 0 {
 		t.Errorf("metadata = %#v, want nothing reported", metadata)
 	}
 }
 
 func TestWorkflowUsageFactsSurviveTheHILSnapshot(t *testing.T) {
+	t.Parallel()
 	state := NewExecutionState("PayrollWorkflow", "exec-1")
 	state.UsageFacts.Merge(map[string]any{
 		a2a.MetadataToolCategories:      []string{taxonomy.ToolCategoryConnector},
@@ -486,6 +497,7 @@ func TestWorkflowUsageFactsSurviveTheHILSnapshot(t *testing.T) {
 }
 
 func TestWorkflowUsageFactsFoldConcurrently(t *testing.T) {
+	t.Parallel()
 	var facts usagefacts.Facts
 	var wg sync.WaitGroup
 	for i := range 32 {

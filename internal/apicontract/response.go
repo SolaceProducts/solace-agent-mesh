@@ -166,3 +166,50 @@ func (Optional[T]) status() int { return http.StatusOK }
 func (Optional[T]) mayBeAbsent() bool { return true }
 
 func (Optional[T]) wireType() reflect.Type { return reflect.TypeFor[DataResponse[T]]() }
+
+type Collection[T any] struct {
+	Items []T
+}
+
+func (c Collection[T]) WriteTo(w http.ResponseWriter) {
+	writeWholeList(w, c.status(), c.Items)
+}
+
+func (Collection[T]) status() int { return http.StatusOK }
+
+func (Collection[T]) wholeList() bool { return true }
+
+func (c Collection[T]) write(w http.ResponseWriter, _ Page) { c.WriteTo(w) }
+
+func (Collection[T]) wireType() reflect.Type { return reflect.TypeFor[PaginatedResponse[T]]() }
+
+type CreatedCollection[T any] struct {
+	Items []T
+}
+
+func (c CreatedCollection[T]) WriteTo(w http.ResponseWriter) {
+	writeWholeList(w, c.status(), c.Items)
+}
+
+func (CreatedCollection[T]) status() int { return http.StatusCreated }
+
+func (CreatedCollection[T]) wholeList() bool { return true }
+
+func (c CreatedCollection[T]) write(w http.ResponseWriter, _ Page) { c.WriteTo(w) }
+
+func (CreatedCollection[T]) wireType() reflect.Type { return reflect.TypeFor[PaginatedResponse[T]]() }
+
+func writeWholeList[T any](w http.ResponseWriter, status int, items []T) {
+	WriteJSON(w, status, PaginatedResponse[T]{
+		Data: NonNilList(items),
+		Meta: NewPaginationMeta(1, len(items), len(items)),
+	})
+}
+
+type wholeList interface {
+	wholeList() bool
+}
+
+func IsWholeList(response reflect.Type) bool {
+	return response.Implements(reflect.TypeFor[wholeList]())
+}

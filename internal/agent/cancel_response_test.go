@@ -185,7 +185,7 @@ func TestHandleCancelRequest_PublishOnceGatesDoublePublish(t *testing.T) {
 	})
 
 	entry.publishOnce.Do(func() {
-		agent.publishTaskResponse(taskID, a2a.NewErrorResponse(taskID, -32000, "late real response"),
+		agent.publishTaskResponse(t.Context(), taskID, a2a.NewErrorResponse(taskID, -32000, "late real response"),
 			entry.replyTo, entry.userProps)
 	})
 
@@ -433,7 +433,7 @@ func TestPublishTaskResponse_DetachedContext(t *testing.T) {
 	cancel()
 	_ = parentCtx
 
-	agent.publishTaskResponse("task-detached",
+	agent.publishTaskResponse(t.Context(), "task-detached",
 		a2a.NewErrorResponse("task-detached", -32000, "test"),
 		"test/topic",
 		a2a.UserProperties{UserID: "u"})

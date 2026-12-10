@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -49,30 +50,58 @@ func TestMain(m *testing.M) {
 		osSkip = "docker daemon not reachable"
 		slog.Warn("docker daemon not reachable; search dbintegration tests will skip")
 	} else {
-		if ep, stop, err := startElasticsearch(ctx); err != nil {
-			esSkip = fmt.Sprintf("elasticsearch container start failed: %v", err)
-			slog.Warn("elasticsearch container start failed", "err", err)
+		started := startConcurrently(ctx, startElasticsearch, startOpenSearch)
+		elastic, open := started[0], started[1]
+
+		if elastic.err != nil {
+			esSkip = fmt.Sprintf("elasticsearch container start failed: %v", elastic.err)
+			slog.Warn("elasticsearch container start failed", "err", elastic.err)
 		} else {
-			esEndpoint = ep
-			stops = append(stops, stop)
-			slog.Info("elasticsearch container ready", "endpoint", ep)
+			esEndpoint = elastic.endpoint
+			stops = append(stops, elastic.stop)
+			slog.Info("elasticsearch container ready", "endpoint", elastic.endpoint)
 		}
 
-		if ep, stop, err := startOpenSearch(ctx); err != nil {
-			osSkip = fmt.Sprintf("opensearch container start failed: %v", err)
-			slog.Warn("opensearch container start failed", "err", err)
+		if open.err != nil {
+			osSkip = fmt.Sprintf("opensearch container start failed: %v", open.err)
+			slog.Warn("opensearch container start failed", "err", open.err)
 		} else {
-			osEndpoint = ep
-			stops = append(stops, stop)
-			slog.Info("opensearch container ready", "endpoint", ep)
+			osEndpoint = open.endpoint
+			stops = append(stops, open.stop)
+			slog.Info("opensearch container ready", "endpoint", open.endpoint)
 		}
 	}
 
 	code := m.Run()
-	for _, stop := range stops {
-		_ = stop(context.Background())
-	}
+	stopConcurrently(stops)
 	os.Exit(code)
+}
+
+type startedContainer struct {
+	endpoint string
+	stop     func(context.Context) error
+	err      error
+}
+
+func startConcurrently(ctx context.Context, starts ...func(context.Context) (string, func(context.Context) error, error)) []startedContainer {
+	started := make([]startedContainer, len(starts))
+	var wg sync.WaitGroup
+	for i, start := range starts {
+		wg.Go(func() {
+			endpoint, stop, err := start(ctx)
+			started[i] = startedContainer{endpoint: endpoint, stop: stop, err: err}
+		})
+	}
+	wg.Wait()
+	return started
+}
+
+func stopConcurrently(stops []func(context.Context) error) {
+	var wg sync.WaitGroup
+	for _, stop := range stops {
+		wg.Go(func() { _ = stop(context.Background()) })
+	}
+	wg.Wait()
 }
 
 func dockerAvailable(ctx context.Context) bool {

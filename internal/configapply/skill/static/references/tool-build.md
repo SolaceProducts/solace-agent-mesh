@@ -832,9 +832,13 @@ A `SandboxToolContextFacade`-typed parameter gives the tool runtime
 access:
 
 - `ctx.send_status(text)` — emit a streaming status line to the user.
-- `ctx.call_llm(system_prompt, user_prompt, temperature=)` — call back to
-  the agent's LLM (synchronous; raises `IPCError` if STR provided no IPC
-  socket for this invocation).
+- `ctx.call_llm(system_prompt, user_prompt, temperature=)` — a model call
+  through the STR on the tool model, not the agent's: `_model_alias` in the
+  tool's config, else the STR's `tool_model_alias`, else `general`
+  (synchronous; raises `IPCError` if STR provided no IPC socket for this
+  invocation or the alias doesn't resolve; only with no `_model_alias` and
+  `tool_model_alias` unset or `general` does the STR fall back to its own
+  `model` settings).
 - `await ctx.load_artifact(filename, version=, as_text=)` and
   `await ctx.list_artifacts()` are async; `ctx.save_artifact(name, content,
   ...)` is synchronous.

@@ -82,6 +82,9 @@ func (h *TestHarness) setupArtifacts(ctx context.Context) error {
 			return fmt.Errorf("save metadata for %q: %w", sa.Filename, err)
 		}
 
+		if gateway, ok := h.gateway.(*HTTPGateway); ok && gateway.artifactBasePath != "" {
+			continue
+		}
 		fsUserID := ""
 		switch h.GatewayMode {
 		case "python-http", "python-enterprise-http":

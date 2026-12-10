@@ -56,15 +56,16 @@ function setup<T>(useHook: () => T) {
 }
 
 describe("useDeleteRoleMutation invalidation", () => {
-    test("invalidates roles, users, and claim mappings", async () => {
+    test("invalidates roles, users, service accounts, and claim mappings", async () => {
         const { result, prime, isInvalidated } = setup(useDeleteRoleMutation);
-        prime([rbacKeys.roles.list(), rbacKeys.users.list(), rbacKeys.claimMappings.list()]);
+        prime([rbacKeys.roles.list(), rbacKeys.users.list(), rbacKeys.systemUsers.detail("su-1"), rbacKeys.claimMappings.list()]);
 
         await result.current.mutateAsync("role-hr-agent-user");
 
         await waitFor(() => {
             expect(isInvalidated(rbacKeys.roles.list())).toBe(true);
             expect(isInvalidated(rbacKeys.users.list())).toBe(true);
+            expect(isInvalidated(rbacKeys.systemUsers.detail("su-1"))).toBe(true);
             expect(isInvalidated(rbacKeys.claimMappings.list())).toBe(true);
         });
     });
@@ -157,15 +158,16 @@ describe("user role grants", () => {
         await waitFor(() => expect(result.current.data).toEqual(["role-hr-agent-user", "role-evaluations-analyst"]));
     });
 
-    test("useSetUserRoleGrantsMutation invalidates users and role lists", async () => {
+    test("useSetUserRoleGrantsMutation invalidates users, role lists and the assignable Run As accounts", async () => {
         const { result, prime, isInvalidated } = setup(useSetUserRoleGrantsMutation);
-        prime([rbacKeys.users.list(), rbacKeys.roles.list()]);
+        prime([rbacKeys.users.list(), rbacKeys.roles.list(), rbacKeys.systemUsers.runAsAccounts()]);
 
         await result.current.mutateAsync({ userId: GRACE, roleIds: ["role-hr-agent-user"] });
 
         await waitFor(() => {
             expect(isInvalidated(rbacKeys.users.list())).toBe(true);
             expect(isInvalidated(rbacKeys.roles.list())).toBe(true);
+            expect(isInvalidated(rbacKeys.systemUsers.runAsAccounts())).toBe(true);
         });
     });
 });

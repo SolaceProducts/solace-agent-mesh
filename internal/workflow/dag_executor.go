@@ -55,9 +55,15 @@ type DAGExecutor struct {
 
 	reconstructed bool
 
-	parkWritten      bool
-	parkRetryPending bool
-	parkUnsure       bool
+	reattachedSubTasks []string
+	appliedReplies     map[string]struct{}
+	timersHeld         bool
+
+	parkWritten          bool
+	parkRetryPending     bool
+	announceRetryPending bool
+	announceAttempts     int
+	parkUnsure           bool
 
 	claimMu      sync.Mutex
 	unsureClaims []string
@@ -65,6 +71,8 @@ type DAGExecutor struct {
 	unsureClaimCount atomic.Int32
 
 	lost bool
+
+	spans *runTrace
 
 	checkpoint checkpointCursor
 
@@ -105,18 +113,22 @@ func (e *DAGExecutor) Advance(ctx context.Context, event Event) error {
 		return nil
 	}
 
+	e.openTraceSegmentFor(event)
 	e.applyEvent(ctx, event)
 
 	if !e.state.Finalized {
 		e.progress(ctx)
 	}
 
-	e.reconcileTimers()
+	if !e.timersHeld {
+		e.reconcileTimers()
+	}
 	if !e.state.Finalized && !e.lost {
 		e.writeCheckpointLocked()
 	}
 	e.settleRequestLocked()
 	parked = e.parkWritten || e.lost
+	e.closeTraceSegment()
 	return nil
 }
 
@@ -209,6 +221,9 @@ func (e *DAGExecutor) applyEvent(ctx context.Context, event Event) {
 			Retry:  true,
 		})
 
+	case *EventLoopDelayElapsed:
+		e.handleLoopDelayElapsed(evt.NodeID)
+
 	case *EventNodeTimeout:
 		msg := evt.TimeoutMsg
 		if msg == "" {
@@ -226,6 +241,7 @@ func (e *DAGExecutor) applyEvent(ctx context.Context, event Event) {
 			MapNodeID:  evt.MapNodeID,
 			LoopNodeID: evt.LoopNodeID,
 			ItemIndex:  evt.ItemIndex,
+			TimedOut:   true,
 		})
 
 	case *EventWorkflowTimeout:
@@ -233,6 +249,7 @@ func (e *DAGExecutor) applyEvent(ctx context.Context, event Event) {
 			e.endEarly(a2a.TerminationWorkflowTimeout)
 			e.state.Cancelled = true
 			e.cancelInFlightToolNodes()
+			e.instance.cancelActiveSubTasksForState(e.state)
 		}
 		e.state.RemoveTimer(TimerKindWorkflowTimeout, "")
 
@@ -247,7 +264,39 @@ func (e *DAGExecutor) applyEvent(ctx context.Context, event Event) {
 
 	case *EventInstanceStopping:
 		e.finalizeForInstanceStop()
+
+	case *EventDefinitionChanged:
+		if e.state.Finalized || e.state.outcomeDecided() {
+			return
+		}
+		e.failWithoutExitHandlers(workflowDefinitionChangedMsg)
+
+	case *EventUndeployed:
+		if e.state.Finalized {
+			return
+		}
+		if !e.state.InExitHandler {
+			e.failWithoutExitHandlers(workflowUndeployedMsg)
+			return
+		}
+		e.logger.Warn("workflow undeployed during its on_exit chain; abandoning the remaining exit handlers",
+			"executionID", e.state.ExecutionID, "outcome", e.state.PendingOutcome, "queuedHandlers", e.state.ExitHandlerQueue)
+		e.stopEverythingInFlight()
+		e.publishFinalResponse()
 	}
+}
+
+func (e *DAGExecutor) stopEverythingInFlight() {
+	e.cancelInFlightToolNodes()
+	e.instance.cancelActiveSubTasksForState(e.state)
+	e.cancelAllNodeTimers()
+}
+
+func (e *DAGExecutor) failWithoutExitHandlers(msg string) {
+	e.stopEverythingInFlight()
+	e.state.PendingOutcome = "failure"
+	e.state.PendingErrorMsg = msg
+	e.publishFinalResponse()
 }
 
 func (e *DAGExecutor) finalizeForInstanceStop() {
@@ -376,6 +425,9 @@ func (e *DAGExecutor) progress(_ context.Context) {
 			return
 		}
 		if e.state.InExitHandler {
+			return
+		}
+		if e.leaveRunOnProcessStopLocked() {
 			return
 		}
 		if e.cancelRequested() {
@@ -533,6 +585,19 @@ func (e *DAGExecutor) cancelRequested() bool {
 	return e.state.Cancelled || e.ctxEnded() || e.deadlineElapsed()
 }
 
+func (e *DAGExecutor) leaveRunOnProcessStopLocked() bool {
+	if e.instance == nil || e.state.Cancelled || !e.instance.processStopping.Load() || !e.ctxEnded() {
+		return false
+	}
+	if !e.lost {
+		e.lost = true
+		e.logger.Info("workflow: this AWE is stopping; leaving the run for another AWE",
+			"executionID", e.state.ExecutionID)
+		e.execCtx.dropRequest()
+	}
+	return true
+}
+
 func (e *DAGExecutor) ctxEnded() bool {
 	return e.execCtx != nil && e.execCtx.Ctx != nil && e.execCtx.Ctx.Err() != nil
 }
@@ -646,6 +711,10 @@ func (e *DAGExecutor) allNodesComplete() bool {
 func (e *DAGExecutor) cancelAndFinalize() bool {
 	if !e.ctxEnded() && e.deadlineElapsed() {
 		e.endEarly(a2a.TerminationWorkflowTimeout)
+		if !e.state.Cancelled {
+			e.cancelInFlightToolNodes()
+			e.instance.cancelActiveSubTasksForState(e.state)
+		}
 	}
 	e.state.Cancelled = true
 	e.finalizeCancelled()
@@ -654,6 +723,7 @@ func (e *DAGExecutor) cancelAndFinalize() bool {
 
 func (e *DAGExecutor) handleCompletion(nc NodeCompletion) {
 	e.recordDecisionUsage(nc)
+	e.state.closeQuestionsOf(nc.SubTaskID)
 
 	if e.state.InExitHandler {
 		if !e.isExitHandlerNode(nc.NodeID) {
@@ -699,6 +769,7 @@ func (e *DAGExecutor) handleCompletion(nc NodeCompletion) {
 	e.state.RemovePending(nodeID)
 
 	if nc.Error != nil {
+		e.noteAcceptedTimeout(nc, stepKey{nodeID, topLevelStep})
 		e.handleNodeErrorKind(nodeID, nc.Error, nc.ErrorKind)
 		return
 	}
@@ -730,10 +801,13 @@ func (e *DAGExecutor) handleNodeError(nodeID string, err error) bool {
 
 func (e *DAGExecutor) handleNodeErrorKind(nodeID string, err error, kind ErrorKind) bool {
 	e.state.RemovePending(nodeID)
+	errKey := stepKey{nodeID, topLevelStep}
+	errType := e.takeStepErrorType(errKey, nodeErrorType(err, kind))
 
 	if e.state.InExitHandler {
 		e.logger.Warn("exit handler node failed", "node", nodeID, "error", err)
 		errMsg := err.Error()
+		e.noteStepErrorType(errKey, errType)
 		e.publishNodeResult(nodeID, "error", &errMsg)
 		e.onExitHandlerDone(nodeID)
 		return false
@@ -765,6 +839,7 @@ func (e *DAGExecutor) handleNodeErrorKind(nodeID string, err error, kind ErrorKi
 		e.state.FailedNodes = append(e.state.FailedNodes, failure)
 	}
 
+	e.noteStepErrorType(errKey, errType)
 	e.publishNodeResultMeta(nodeID, "error", &errMsg, nodeFailureMetadata(failure.FailureReason))
 
 	if errors.Is(err, errNoHumanInEvalRun) {
@@ -1060,6 +1135,7 @@ func (e *DAGExecutor) dispatchAgentNode(ctx context.Context, node *NodeConfig, s
 		e.handleNodeError(node.ID, targetErr)
 		return
 	}
+	e.noteNodeTarget(node.ID, targetName)
 
 	e.state.TrackSubTask(subTaskID, node.ID)
 	e.state.SetSubTaskTarget(subTaskID, targetName)
@@ -1120,7 +1196,7 @@ func (e *DAGExecutor) dispatchAgentNode(ctx context.Context, node *NodeConfig, s
 	a2a.AddOrigin(userProps, e.execCtx.UserProps.ForwardedOrigin())
 
 	topic := a2a.AgentRequestTopic(e.cfg.Namespace, targetName)
-	if pubErr := e.instance.svc.Broker().Publish(ctx, topic, &broker.Message{
+	if pubErr := e.instance.svc.Broker().PublishGuaranteed(e.withStepSpan(ctx, e.stepSpan(node.ID, topLevelStep)), topic, &broker.Message{
 		Payload:        reqBytes,
 		UserProperties: userProps,
 	}); pubErr != nil {
@@ -1450,6 +1526,13 @@ func (e *DAGExecutor) executeMapNode(ctx context.Context, node *NodeConfig) {
 		items = items[:node.MaxItems]
 	}
 
+	if e.instance != nil && e.instance.storeOpen() {
+		stored, err := asStoredItems(items)
+		if err != nil {
+			e.logger.Warn("workflow map items do not encode as JSON; a restored run sees them as stored", "nodeID", node.ID, "error", err)
+		}
+		items = stored
+	}
 	e.state.Metadata[node.ID+"_items"] = items
 	e.state.Metadata[node.ID+"_results"] = make([]any, len(items))
 	e.state.Metadata[node.ID+"_done"] = make([]bool, len(items))
@@ -1636,6 +1719,7 @@ func (e *DAGExecutor) launchMapIteration(ctx context.Context, mapNode *NodeConfi
 		e.handleNodeError(mapNode.ID, fmt.Errorf("template node %q not found", mapNode.TemplateNode))
 		return
 	}
+	e.startStepSpan(mapNode.ID, index)
 
 	scopedOutputs := make(map[string]map[string]any)
 	for k, v := range e.state.NodeOutputs {
@@ -1754,7 +1838,7 @@ func (e *DAGExecutor) launchMapIteration(ctx context.Context, mapNode *NodeConfi
 	a2a.AddOrigin(userProps, e.execCtx.UserProps.ForwardedOrigin())
 
 	topic := a2a.AgentRequestTopic(e.cfg.Namespace, targetName)
-	if pubErr := e.instance.svc.Broker().Publish(ctx, topic, &broker.Message{
+	if pubErr := e.instance.svc.Broker().PublishGuaranteed(e.withStepSpan(ctx, e.stepSpan(mapNode.ID, index)), topic, &broker.Message{
 		Payload:        reqBytes,
 		UserProperties: userProps,
 	}); pubErr != nil {
@@ -1813,9 +1897,11 @@ func (e *DAGExecutor) handleMapChildCompletion(nc NodeCompletion) {
 	if nc.SubTaskID != "" {
 		e.cancelNodeTimer(nc.SubTaskID)
 	}
+	e.noteAcceptedTimeout(nc, stepKey{mapNodeID, nc.ItemIndex})
+	e.finishStepSpan(mapNodeID, nc.ItemIndex, nc.Error, nc.ErrorKind)
 
 	if nc.Error != nil {
-		results[nc.ItemIndex] = map[string]any{"error": nc.Error.Error()}
+		results[nc.ItemIndex] = mapItemFailure(nc.Error)
 	} else {
 		results[nc.ItemIndex] = nc.Output
 	}
@@ -1894,6 +1980,7 @@ func (e *DAGExecutor) dispatchLoopIteration(ctx context.Context, loopNode *NodeC
 		e.handleNodeError(loopNode.ID, fmt.Errorf("loop body node %q not found", loopNode.BodyNode))
 		return
 	}
+	e.startStepSpan(loopNode.ID, iteration)
 
 	scopedOutputs := make(map[string]map[string]any)
 	for k, v := range e.state.NodeOutputs {
@@ -1905,6 +1992,7 @@ func (e *DAGExecutor) dispatchLoopIteration(ctx context.Context, loopNode *NodeC
 	if err != nil {
 		resolveErr := fmt.Errorf("resolve loop input: %w", err)
 		e.refuseToolIteration(bodyNode, NodeCompletion{NodeID: loopNode.ID, LoopNodeID: loopNode.ID}, resolveErr)
+		e.finishStepSpan(loopNode.ID, iteration, resolveErr, ErrorKindError)
 		e.handleNodeError(loopNode.ID, resolveErr)
 		return
 	}
@@ -1958,6 +2046,7 @@ func (e *DAGExecutor) dispatchLoopIteration(ctx context.Context, loopNode *NodeC
 	targetName, targetErr := e.resolveDispatchTarget(bodyNode)
 	if targetErr != nil {
 		e.cancelNodeTimer(subTaskID)
+		e.finishStepSpan(loopNode.ID, iteration, targetErr, ErrorKindError)
 		e.handleNodeError(loopNode.ID, targetErr)
 		return
 	}
@@ -1998,11 +2087,16 @@ func (e *DAGExecutor) dispatchLoopIteration(ctx context.Context, loopNode *NodeC
 	a2a.AddOrigin(userProps, e.execCtx.UserProps.ForwardedOrigin())
 
 	topic := a2a.AgentRequestTopic(e.cfg.Namespace, targetName)
-	if err := e.instance.svc.Broker().Publish(ctx, topic, &broker.Message{
+	if err := e.instance.svc.Broker().PublishGuaranteed(e.withStepSpan(ctx, e.stepSpan(loopNode.ID, iteration)), topic, &broker.Message{
 		Payload:        reqBytes,
 		UserProperties: userProps,
 	}); err != nil {
-		e.logger.Error("publish loop iteration failed", "topic", topic, "error", err)
+		e.cancelNodeTimer(subTaskID)
+		e.state.RemoveSubTask(subTaskID)
+		e.instance.untrackSubTask(subTaskID)
+		e.endStepSpan(stepKey{loopNode.ID, iteration}, endingFinished, errorTypePublishFailed, err.Error())
+		e.handleNodeError(loopNode.ID, fmt.Errorf("publish loop iteration %d (sub-task %s) to %s: %w", iteration, subTaskID, topic, err))
+		return
 	}
 
 	e.logger.Debug("dispatched loop iteration",
@@ -2012,6 +2106,11 @@ func (e *DAGExecutor) dispatchLoopIteration(ctx context.Context, loopNode *NodeC
 func (e *DAGExecutor) handleLoopIterationComplete(ctx context.Context, loopNodeID string, nc NodeCompletion) {
 	loopNode := e.dag.Nodes[loopNodeID]
 	if loopNode == nil {
+		return
+	}
+	if e.state.waitingOutLoopDelay(loopNodeID) {
+		e.logger.Debug("ignoring a loop iteration result that arrived while the loop waits out its delay",
+			"node", loopNodeID, "subTaskID", nc.SubTaskID)
 		return
 	}
 
@@ -2033,6 +2132,8 @@ func (e *DAGExecutor) handleLoopIterationComplete(ctx context.Context, loopNodeI
 	}
 
 	iteration := e.state.LoopIterations[loopNodeID]
+	e.noteAcceptedTimeout(nc, stepKey{loopNodeID, iteration})
+	e.finishStepSpan(loopNodeID, iteration, nc.Error, nc.ErrorKind)
 
 	if nc.Error != nil {
 		e.handleNodeErrorKind(loopNodeID, nc.Error, nc.ErrorKind)
@@ -2085,11 +2186,8 @@ func (e *DAGExecutor) handleLoopIterationComplete(ctx context.Context, loopNodeI
 			return
 		}
 		if loopNode.Delay > 0 {
-			select {
-			case <-time.After(loopNode.Delay):
-			case <-ctx.Done():
-				return
-			}
+			e.waitOutLoopDelay(loopNode)
+			return
 		}
 		e.dispatchLoopIteration(ctx, loopNode, iteration)
 		return
@@ -2097,6 +2195,31 @@ func (e *DAGExecutor) handleLoopIterationComplete(ctx context.Context, loopNodeI
 
 	e.completeLoopNode(loopNodeID, iteration, stoppedReason)
 	e.logger.Debug("loop node completed", "node", loopNodeID, "iterations", iteration, "stoppedReason", stoppedReason)
+}
+
+func (s *WorkflowExecutionState) waitingOutLoopDelay(loopNodeID string) bool {
+	return slices.ContainsFunc(s.Timers, func(t Timer) bool { return t.Kind == TimerKindLoopDelay && t.NodeID == loopNodeID })
+}
+
+func (e *DAGExecutor) waitOutLoopDelay(loopNode *NodeConfig) {
+	e.state.RemoveTimer(TimerKindLoopDelay, loopNode.ID)
+	e.state.AddTimer(Timer{
+		Kind:     TimerKindLoopDelay,
+		NodeID:   loopNode.ID,
+		FiresAt:  time.Now().Add(loopNode.Delay),
+		Duration: loopNode.Delay,
+	})
+}
+
+func (e *DAGExecutor) handleLoopDelayElapsed(loopNodeID string) {
+	if !e.state.RemoveTimer(TimerKindLoopDelay, loopNodeID) {
+		return
+	}
+	loopNode := e.dag.Nodes[loopNodeID]
+	if loopNode == nil || e.state.outcomeDecided() || e.cancelRequested() || !e.state.IsNodePending(loopNodeID) {
+		return
+	}
+	e.dispatchLoopIteration(e.execCtx.Ctx, loopNode, e.state.LoopIterations[loopNodeID])
 }
 
 func (e *DAGExecutor) effectiveNodeTimeout(node *NodeConfig) time.Duration {
@@ -2220,6 +2343,7 @@ func (e *DAGExecutor) advanceExitHandlers(nc NodeCompletion) {
 		e.cancelNodeTimer(nc.SubTaskID)
 	}
 	if nc.Error != nil {
+		e.noteAcceptedTimeout(nc, stepKey{nc.NodeID, topLevelStep})
 		e.logger.Warn("exit handler node failed", "node", nc.NodeID, "error", nc.Error)
 		errMsg := nc.Error.Error()
 		e.publishNodeResult(nc.NodeID, "error", &errMsg)
@@ -2242,7 +2366,7 @@ func (e *DAGExecutor) onExitHandlerDone(_ string) {
 }
 
 func (e *DAGExecutor) publishFinalResponse() {
-	if !e.stillHoldsLocked("publish the final answer") {
+	if e.leaveRunOnProcessStopLocked() || !e.stillHoldsLocked("publish the final answer") {
 		return
 	}
 	published := true
@@ -2313,6 +2437,10 @@ const (
 
 const workflowCancelledMsg = "workflow cancelled"
 
+const workflowDefinitionChangedMsg = "the workflow was redeployed with a different structure while this run was waiting, so the run cannot continue; submit the request again"
+
+const workflowUndeployedMsg = "the workflow was undeployed before this run finished, so the run cannot continue"
+
 const workflowInstanceStoppedMsg = "workflow was redeployed or stopped during execution; retry the request"
 
 type parkedStep struct {
@@ -2320,6 +2448,14 @@ type parkedStep struct {
 	subTaskID     string
 	iterOfNode    bool
 	beforeRebuild bool
+	expiresAt     time.Time
+}
+
+func expiresAtOf(ms *int64) time.Time {
+	if ms == nil {
+		return time.Time{}
+	}
+	return time.UnixMilli(*ms)
 }
 
 func parkedStepOf(nodeID, subTaskID, mapNodeID, loopNodeID string) parkedStep {
@@ -2364,8 +2500,129 @@ func (e *DAGExecutor) settleRequestLocked() {
 		e.endRunLocked()
 		e.execCtx.ackRequest()
 	case e.parkedLocked() && (e.instance == nil || e.writeParkLocked()):
-		e.execCtx.ackRequest()
+		e.announceAttempts = 0
+		e.announceParkLocked()
 	}
+}
+
+const (
+	announceTimeout     = runWriteTimeout
+	maxAnnounceAttempts = 30
+)
+
+func (e *DAGExecutor) announceParkLocked() {
+	e.announceAttempts++
+	err := e.publishWaitingLocked()
+	switch {
+	case err == nil:
+		if e.announceAttempts > 1 {
+			e.logger.Info("workflow: announced a parked run after earlier attempts failed",
+				"attempt", e.announceAttempts)
+		}
+		e.execCtx.ackRequest()
+	case e.announceAttempts >= maxAnnounceAttempts:
+		if e.execCtx.holdsRequest() {
+			e.logger.Error("workflow: announcing a parked run failed; giving up and acknowledging its message, so the gateway ends the task at its usual timeout",
+				"attempt", e.announceAttempts, "error", err)
+		} else {
+			e.logger.Error("workflow: announcing a parked run failed; giving up, so the gateway ends the task at its usual timeout",
+				"attempt", e.announceAttempts, "error", err)
+		}
+		e.execCtx.ackRequest()
+	default:
+		e.logger.Warn("workflow: announcing a parked run failed; retrying",
+			"attempt", e.announceAttempts, "maxAttempts", maxAnnounceAttempts, "error", err)
+		e.scheduleAnnounceRetryLocked()
+	}
+}
+
+func (e *DAGExecutor) publishWaitingLocked() error {
+	if e.instance == nil {
+		return nil
+	}
+	data := a2a.WorkflowWaitingData{Type: string(a2a.SignalWorkflowWaiting)}
+	if until := e.parkedUntilLocked(); !until.IsZero() {
+		data.Until = until.UTC().Format(time.RFC3339)
+	}
+	ctx, cancel := announceContext(e.execCtx.Ctx)
+	defer cancel()
+	return e.instance.publishWorkflowEventGuaranteed(ctx, e.execCtx, data)
+}
+
+func announceContext(parent context.Context) (context.Context, context.CancelFunc) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	return context.WithTimeout(context.WithoutCancel(parent), announceTimeout)
+}
+
+func (e *DAGExecutor) scheduleAnnounceRetryLocked() {
+	if e.announceRetryPending {
+		return
+	}
+	e.announceRetryPending = true
+	if after := e.instance.announceAfter; after != nil {
+		after(parkRetryDelay, e.retryAnnounce)
+		return
+	}
+	time.AfterFunc(parkRetryDelay, e.retryAnnounce)
+}
+
+func (e *DAGExecutor) retryAnnounce() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.announceRetryPending = false
+	if e.lost || e.execCtx == nil || !e.parkedLocked() {
+		return
+	}
+	if e.instance.ctx != nil && e.instance.ctx.Err() != nil {
+		e.logger.Warn("workflow: stopping before a parked run's announcement landed; the gateway ends the task at its usual timeout",
+			"attempt", e.announceAttempts)
+		return
+	}
+	if !e.stillParkedLocked() {
+		e.logger.Debug("workflow: the run moved on before its park was announced; not announcing it",
+			"executionID", e.state.ExecutionID)
+		e.execCtx.ackRequest()
+		return
+	}
+	e.announceParkLocked()
+}
+
+func (e *DAGExecutor) stillParkedLocked() bool {
+	if !e.parkWritten {
+		return true
+	}
+	runs := e.instance.runRepo()
+	if runs == nil {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), runWriteTimeout)
+	defer cancel()
+	parked, err := runs.ParkedBy(ctx, e.state.ExecutionID, e.execCtx.holderOf())
+	if err != nil {
+		e.logger.Warn("workflow: could not check the run is still parked; announcing it anyway",
+			"executionID", e.state.ExecutionID, "error", err)
+		return true
+	}
+	return parked
+}
+
+func (e *DAGExecutor) parkedUntilLocked() time.Time {
+	var until time.Time
+	consider := func(at time.Time) {
+		if !at.IsZero() && (until.IsZero() || at.Before(until)) {
+			until = at
+		}
+	}
+	for _, t := range e.state.Timers {
+		consider(t.FiresAt)
+	}
+	for _, step := range e.parkedPauses {
+		consider(step.expiresAt)
+	}
+	consider(e.state.WorkflowDeadline)
+	return until
 }
 
 func (e *DAGExecutor) settled() bool {
@@ -2843,6 +3100,7 @@ func (e *DAGExecutor) publishNodeStart(node *NodeConfig, parallelGroupID, subTas
 	case "map":
 	}
 
+	e.startNodeSpan(node)
 	e.instance.publishWorkflowEvent(e.execCtx.Ctx, e.execCtx, data)
 }
 
@@ -2891,5 +3149,6 @@ func (e *DAGExecutor) publishNodeResultMeta(nodeID, status string, errMsg *strin
 		Metadata:          e.withNodePreviews(nodeID, metadata),
 	}
 
+	e.endNodeSpan(nodeID, status, errMsg, metadata)
 	e.instance.publishWorkflowEvent(e.execCtx.Ctx, e.execCtx, data)
 }

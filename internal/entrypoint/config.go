@@ -6,12 +6,16 @@
 package entrypoint
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/chatclient"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/config"
@@ -37,6 +41,10 @@ type GatewayConfig struct {
 	CORSAllowedOrigins []string
 
 	CORSAllowedOriginRegex string
+
+	ChatClients *chatclient.Registry
+
+	ChatCORSAllowedOrigins []string
 
 	SSEMaxQueueSize int
 
@@ -210,7 +218,7 @@ func ParseGatewayConfig(m map[string]any) (*GatewayConfig, error) {
 	if cfg.Namespace == "" {
 		return nil, fmt.Errorf("gateway config: 'namespace' is required")
 	}
-	if err := a2a.ValidateNamespace(cfg.Namespace); err != nil {
+	if err := errors.Join(a2a.ValidateNamespace(cfg.Namespace), artifact.CheckReservedAppName(cfg.Namespace)); err != nil {
 		return nil, fmt.Errorf("gateway config: %w", err)
 	}
 
@@ -234,6 +242,9 @@ func ParseGatewayConfig(m map[string]any) (*GatewayConfig, error) {
 	cfg.CORSAllowedOrigins = getStringSlice(m, "cors_allowed_origins")
 	if v := getString(m, "cors_allowed_origin_regex"); v != "" {
 		cfg.CORSAllowedOriginRegex = v
+	}
+	if err := cfg.parseChatClients(m); err != nil {
+		return nil, err
 	}
 
 	if v := getInt(m, "sse_max_queue_size"); v != 0 {
@@ -578,4 +589,14 @@ func getStringSlice(m map[string]any, key string) []string {
 		}
 	}
 	return result
+}
+
+func (c *GatewayConfig) parseChatClients(m map[string]any) error {
+	chatClients, err := chatclient.Parse(m[chatclient.ConfigKey])
+	if err != nil {
+		return fmt.Errorf("gateway config: %w", err)
+	}
+	c.ChatClients = chatClients
+	c.ChatCORSAllowedOrigins = chatClients.Origins()
+	return nil
 }

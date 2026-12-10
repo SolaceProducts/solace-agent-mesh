@@ -8,6 +8,7 @@ package httpsse
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -97,6 +98,92 @@ func TestShareLink_SharedWithMeExposesViewedAt(t *testing.T) {
 	}
 }
 
+func TestShareLink_ViewOwnerEmailMatchesSharedWithMe(t *testing.T) {
+	_, mux, sessRepo, _ := setupShareLinkTest(t)
+	seedSession(t, sessRepo, shareOwner, "00000000-0000-0000-0000-000000000111", "Q4 planning")
+	shareID := shareWithUser(t, mux, "00000000-0000-0000-0000-000000000111", shareRecipient, "resource_viewer")
+
+	listed := itemByID(t, sharedWithMe(t, mux, shareRecipient), shareID)
+	view := viewShareAs(t, mux, shareID, shareRecipient, shareRecipient)
+
+	if view.OwnerEmail != shareOwner {
+		t.Fatalf("GET /api/v1/share/%s ownerEmail = %q, want %q", shareID, view.OwnerEmail, shareOwner)
+	}
+	if view.OwnerEmail != listed.OwnerEmail {
+		t.Fatalf("GET /api/v1/share/%s ownerEmail = %q, sharedWithMe ownerEmail = %q, want equal", shareID, view.OwnerEmail, listed.OwnerEmail)
+	}
+}
+
+func TestShareLink_ViewOwnerEmailShownToLinkOnlyViewers(t *testing.T) {
+	tests := []struct {
+		name        string
+		createBody  string
+		viewerEmail string
+	}{
+		{name: "authenticated link", createBody: "", viewerEmail: "linkholder@example.com"},
+		{name: "domain-restricted link", createBody: `{"allowedDomains":["example.com"]}`, viewerEmail: "colleague@example.com"},
+	}
+	for i, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, mux, sessRepo, _ := setupShareLinkTest(t)
+			sessionID := fmt.Sprintf("00000000-0000-0000-0000-00000000012%d", i)
+			seedSession(t, sessRepo, shareOwner, sessionID, "Q4 planning")
+			share := createShareAs(t, mux, sessionID, shareOwner, shareOwner, tc.createBody)
+
+			view := viewShareAs(t, mux, share.ID, tc.viewerEmail, tc.viewerEmail)
+
+			if view.OwnerEmail != shareOwner {
+				t.Fatalf("GET /api/v1/share/%s as %s ownerEmail = %q, want %q", share.ID, tc.viewerEmail, view.OwnerEmail, shareOwner)
+			}
+		})
+	}
+}
+
+func TestShareLink_ViewOwnerEmailWithheldFromRefusedViewers(t *testing.T) {
+	tests := []struct {
+		name        string
+		createBody  string
+		invite      string
+		viewerEmail string
+	}{
+		{name: "domain mismatch", createBody: `{"allowedDomains":["example.com"]}`, viewerEmail: "outsider@other.com"},
+		{name: "not named on an invite-only share", invite: shareRecipient, viewerEmail: "linkholder@example.com"},
+	}
+	for i, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, mux, sessRepo, _ := setupShareLinkTest(t)
+			sessionID := fmt.Sprintf("00000000-0000-0000-0000-00000000014%d", i)
+			seedSession(t, sessRepo, shareOwner, sessionID, "Q4 planning")
+			share := createShareAs(t, mux, sessionID, shareOwner, shareOwner, tc.createBody)
+			if tc.invite != "" {
+				addShareUser(t, mux, share.ID, tc.invite, "resource_viewer")
+			}
+
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, reqWithUser("GET", "/api/v1/share/"+share.ID, "", tc.viewerEmail, tc.viewerEmail))
+
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("GET /api/v1/share/%s as %s: got %d, want 403: %s", share.ID, tc.viewerEmail, rec.Code, rec.Body.String())
+			}
+			if body := rec.Body.String(); strings.Contains(body, shareOwner) {
+				t.Fatalf("GET /api/v1/share/%s as %s: 403 body = %s, want no owner identity", share.ID, tc.viewerEmail, body)
+			}
+		})
+	}
+}
+
+func TestShareLink_ViewOwnerEmailShownToOwner(t *testing.T) {
+	_, mux, sessRepo, _ := setupShareLinkTest(t)
+	seedSession(t, sessRepo, shareOwner, "00000000-0000-0000-0000-000000000131", "Q4 planning")
+	share := createShareAs(t, mux, "00000000-0000-0000-0000-000000000131", shareOwner, shareOwner, "")
+
+	view := viewShareAs(t, mux, share.ID, shareOwner, shareOwner)
+
+	if view.OwnerEmail != shareOwner {
+		t.Fatalf("GET /api/v1/share/%s as owner ownerEmail = %q, want %q", share.ID, view.OwnerEmail, shareOwner)
+	}
+}
+
 func TestShareLink_SharedWithMeOrdersMostRecentFirst(t *testing.T) {
 	_, mux, sessRepo, _ := setupShareLinkTest(t)
 	seedSession(t, sessRepo, shareOwner, "00000000-0000-0000-0000-000000000201", "older")
@@ -181,31 +268,6 @@ func TestShareLink_MarkViewedDoesNotAffectOtherRecipient(t *testing.T) {
 	}
 }
 
-func TestShareLink_SelfSnapshotRefreshStaysRead(t *testing.T) {
-	_, mux, sessRepo, _ := setupShareLinkTest(t)
-	seedSession(t, sessRepo, shareOwner, "00000000-0000-0000-0000-000000000701", "chat")
-	shareID := shareWithUser(t, mux, "00000000-0000-0000-0000-000000000701", shareRecipient, "resource_viewer")
-
-	if rec := markViewed(t, mux, shareID, shareRecipient); rec.Code != http.StatusOK {
-		t.Fatalf("mark viewed: got %d", rec.Code)
-	}
-	time.Sleep(3 * time.Millisecond)
-
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, reqWithUser("POST", "/api/v1/share/"+shareID+"/updateSnapshot", "{}", shareRecipient, shareRecipient))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("self updateSnapshot: got %d: %s", rec.Code, rec.Body.String())
-	}
-
-	item := itemByID(t, sharedWithMe(t, mux, shareRecipient), shareID)
-	if item.ViewedAt == nil {
-		t.Fatal("catching up must not clear viewedAt")
-	}
-	if toMillis(t, *item.ViewedAt) < toMillis(t, item.SharedAt) {
-		t.Fatalf("share must still read as read after a self refresh: viewedAt=%s sharedAt=%s", *item.ViewedAt, item.SharedAt)
-	}
-}
-
 func TestShareLink_OwnerSnapshotRefreshRemarksUnread(t *testing.T) {
 	_, mux, sessRepo, _ := setupShareLinkTest(t)
 	seedSession(t, sessRepo, shareOwner, "00000000-0000-0000-0000-000000000801", "chat")
@@ -227,15 +289,6 @@ func TestShareLink_OwnerSnapshotRefreshRemarksUnread(t *testing.T) {
 	if item.ViewedAt != nil {
 		t.Fatalf("owner advancing the snapshot must clear the read stamp, got viewedAt=%s", *item.ViewedAt)
 	}
-}
-
-func toMillis(t *testing.T, iso string) int64 {
-	t.Helper()
-	parsed, err := time.Parse("2006-01-02T15:04:05.000000+00:00", iso)
-	if err != nil {
-		t.Fatalf("parse %q: %v", iso, err)
-	}
-	return parsed.UnixMilli()
 }
 
 func TestShareLink_SharedWithMePaginates(t *testing.T) {
@@ -500,8 +553,8 @@ func TestShareLink_AddUsersPushesChatSharedEvent(t *testing.T) {
 		if payload.OwnerEmail != shareOwner {
 			t.Errorf("ownerEmail = %q, want %q", payload.OwnerEmail, shareOwner)
 		}
-		if payload.SessionID != nil {
-			t.Errorf("a viewer must not receive a sessionId, got %q", *payload.SessionID)
+		if strings.Contains(evt.Data, `"sessionId"`) {
+			t.Errorf("chat_shared event data = %s, want no sessionId", evt.Data)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("expected a chat_shared event on the recipient's stream")

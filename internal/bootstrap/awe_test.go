@@ -368,6 +368,25 @@ func TestNewWorkflowInstance_RejectsAnUnknownAppConfigDecisionProvider(t *testin
 	}
 }
 
+func TestNewWorkflowInstance_RejectsVolumesOutsideTheWorkflowSection(t *testing.T) {
+	t.Parallel()
+	_, err := newWorkflowInstance(newSpendPublishers(runtime.NewRuntime(nil, config.FromMap(nil)).Services()), nil, config.FromMap(map[string]any{
+		"kind": "workflow",
+		"name": "my-workflow",
+		config.KeyAppConfig: map[string]any{
+			"volumes": []any{map[string]any{"name": "caches", "provision": "static", "volume_id": "vol-caches"}},
+			"workflow": map[string]any{
+				"output_mapping": map[string]any{"r": "x"},
+				"nodes":          []any{map[string]any{"id": "a", "type": "agent", "agent_name": "A"}},
+			},
+		},
+	}), "")
+	want := `workflow "my-workflow": volumes belongs inside the 'workflow' section, next to nodes`
+	if err == nil || err.Error() != want {
+		t.Fatalf("newWorkflowInstance() error = %v, want %q", err, want)
+	}
+}
+
 func TestLoadAWEApps_ExpandsProxy(t *testing.T) {
 	brk := broker.NewDevBroker()
 	if err := brk.Connect(context.Background()); err != nil {
@@ -673,5 +692,35 @@ func TestMergeBundledAWEApps_PropagatesMergeError(t *testing.T) {
 	bundled := map[string][]byte{"bad.yaml": []byte("apps: [unclosed")}
 	if _, err := MergeBundledAWEApps(context.Background(), &config.YAMLLoader{}, nil, bundled, slog.Default()); err == nil {
 		t.Fatal("expected merge error for malformed bundled YAML")
+	}
+}
+
+func TestNewAppInstance_RefusesTheReservedArtifactKeySegment(t *testing.T) {
+	t.Parallel()
+	svc := runtime.NewRuntime(nil, config.FromMap(nil)).Services()
+	tests := []struct {
+		name      string
+		kind      string
+		appConfig map[string]any
+	}{
+		{"agent namespace", "agent", map[string]any{"agent_name": "helper", "namespace": "_sam/ws", "model": "m"}},
+		{"agent name", "agent", map[string]any{"agent_name": "_sam", "namespace": "ns", "model": "m"}},
+		{"workflow name", "workflow", map[string]any{"name": "_sam"}},
+		{"workflow namespace", "workflow", map[string]any{"name": "flow", "namespace": "_sam/ws"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := config.FromMap(map[string]any{"kind": tt.kind, config.KeyAppConfig: tt.appConfig})
+			var err error
+			if tt.kind == "agent" {
+				_, err = newAgentInstance(svc, newSpendPublishers(svc), nil, cfg)
+			} else {
+				_, err = newWorkflowInstance(newSpendPublishers(svc), nil, cfg, "")
+			}
+			if err == nil || !strings.Contains(err.Error(), "is reserved") {
+				t.Errorf("new %s instance error = %v, want the reserved-name refusal", tt.kind, err)
+			}
+		})
 	}
 }

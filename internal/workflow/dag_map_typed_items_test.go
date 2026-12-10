@@ -127,6 +127,7 @@ type textRow struct {
 }
 
 func TestAMapRunsOverTheRowsAnInProcessToolNodeReturns(t *testing.T) {
+	t.Parallel()
 	both := []string{"late parcel", "wrong size"}
 	cases := []struct {
 		name      string
@@ -190,6 +191,7 @@ func TestAMapRunsOverTheRowsAnInProcessToolNodeReturns(t *testing.T) {
 }
 
 func TestResolveMapItemsKeepsJSONShapedValuesAndConvertsTheRest(t *testing.T) {
+	t.Parallel()
 	const big = int64(1<<62 + 1)
 	cases := []struct {
 		name     string

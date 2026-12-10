@@ -31,13 +31,16 @@ func (r *SharedLinkUserRepo) Add(ctx context.Context, u *SharedLinkUser) (*Share
 		u.AddedAt = time.Now().UnixMilli()
 	}
 	u.UserEmail = strings.ToLower(strings.TrimSpace(u.UserEmail))
+	if IsReservedInviteeEmail(u.UserEmail) {
+		return nil, fmt.Errorf("SharedLinkUserRepo.Add(%s): %w", u.ShareID, ErrReservedInviteeEmail)
+	}
 
-	_, err := r.db.ExecContext(ctx,
+	_, err := r.writeInvitee(ctx, u.ShareID, u.AddedAt,
 		`INSERT INTO shared_link_users
-			(id, share_id, user_email, access_level, added_at, added_by_user_id, original_access_level, original_added_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			(id, share_id, user_email, access_level, added_at, added_by_user_id, original_access_level, original_added_at, recorded_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		u.ID, u.ShareID, u.UserEmail, u.AccessLevel, u.AddedAt, u.AddedByUserID,
-		u.OriginalAccessLevel, u.OriginalAddedAt,
+		u.OriginalAccessLevel, u.OriginalAddedAt, u.AddedAt,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("SharedLinkUserRepo.Add(%s/%s): %w", u.ShareID, u.UserEmail, err)
@@ -55,54 +58,39 @@ func (r *SharedLinkUserRepo) UpdateAccessLevel(ctx context.Context, shareID, use
 		return nil, nil
 	}
 
-	now := time.Now().UnixMilli()
-	if existing.OriginalAccessLevel == nil {
+	updated := *existing
+	if updated.OriginalAccessLevel == nil {
 		lvl := existing.AccessLevel
-		existing.OriginalAccessLevel = &lvl
+		updated.OriginalAccessLevel = &lvl
 	}
-	if existing.OriginalAddedAt == nil {
+	if updated.OriginalAddedAt == nil {
 		prev := existing.AddedAt
-		existing.OriginalAddedAt = &prev
+		updated.OriginalAddedAt = &prev
 	}
-	existing.AccessLevel = newAccessLevel
-	existing.AddedAt = now
-	existing.ViewedAt = nil
+	updated.AccessLevel = newAccessLevel
+	updated.AddedAt = time.Now().UnixMilli()
+	updated.ViewedAt = nil
 
-	_, err = r.db.ExecContext(ctx,
+	_, err = r.writeInvitee(ctx, shareID, updated.AddedAt,
 		`UPDATE shared_link_users
 		    SET access_level = ?, added_at = ?, original_access_level = ?, original_added_at = ?, viewed_at = NULL
-		  WHERE share_id = ? AND user_email = ?`,
-		existing.AccessLevel, existing.AddedAt, existing.OriginalAccessLevel, existing.OriginalAddedAt,
+		  WHERE share_id = ? AND user_email = ? AND `+realInvitee,
+		updated.AccessLevel, updated.AddedAt, updated.OriginalAccessLevel, updated.OriginalAddedAt,
 		shareID, email,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("SharedLinkUserRepo.UpdateAccessLevel(%s): %w", shareID, err)
 	}
-	return existing, nil
+	return &updated, nil
 }
 
 func (r *SharedLinkUserRepo) UpdateSnapshotTime(ctx context.Context, shareID, userEmail string, newTime int64) (bool, error) {
-	return r.updateSnapshot(ctx, "UpdateSnapshotTime", shareID, userEmail,
-		`UPDATE shared_link_users SET added_at = ?, viewed_at = NULL WHERE share_id = ? AND user_email = ?`,
-		newTime)
-}
-
-func (r *SharedLinkUserRepo) RefreshOwnSnapshot(ctx context.Context, shareID, userEmail string, newTime int64) (bool, error) {
-	return r.updateSnapshot(ctx, "RefreshOwnSnapshot", shareID, userEmail,
-		`UPDATE shared_link_users SET added_at = ?, viewed_at = ? WHERE share_id = ? AND user_email = ?`,
-		newTime, newTime)
-}
-
-func (r *SharedLinkUserRepo) updateSnapshot(ctx context.Context, op, shareID, userEmail, query string, times ...any) (bool, error) {
 	email := strings.ToLower(strings.TrimSpace(userEmail))
-	args := append(append([]any{}, times...), shareID, email)
-	res, err := r.db.ExecContext(ctx, query, args...)
+	n, err := r.writeInvitee(ctx, shareID, newTime,
+		`UPDATE shared_link_users SET added_at = ?, viewed_at = NULL WHERE share_id = ? AND user_email = ? AND `+realInvitee,
+		newTime, shareID, email)
 	if err != nil {
-		return false, fmt.Errorf("SharedLinkUserRepo.%s(%s): %w", op, shareID, err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("SharedLinkUserRepo.%s(%s): %w", op, shareID, err)
+		return false, fmt.Errorf("SharedLinkUserRepo.UpdateSnapshotTime(%s): %w", shareID, err)
 	}
 	return n > 0, nil
 }
@@ -114,7 +102,7 @@ func (r *SharedLinkUserRepo) MarkViewed(ctx context.Context, shareID, userEmail 
 	res, err := r.db.ExecContext(ctx,
 		`UPDATE shared_link_users
 		    SET viewed_at = CASE WHEN COALESCE(viewed_at, 0) > ? THEN COALESCE(viewed_at, 0) ELSE ? END
-		  WHERE share_id = ? AND user_email = ?
+		  WHERE share_id = ? AND user_email = ? AND `+realInvitee+`
 		    AND EXISTS (SELECT 1 FROM shared_links sl WHERE sl.share_id = shared_link_users.share_id AND sl.deleted_at IS NULL)`,
 		viewedAt, viewedAt, shareID, email,
 	)
@@ -148,14 +136,10 @@ func (r *SharedLinkUserRepo) BatchRemove(ctx context.Context, shareID string, em
 	}
 	args := append([]any{shareID}, emailArgs...)
 
-	res, err := r.db.ExecContext(ctx,
-		fmt.Sprintf(`DELETE FROM shared_link_users WHERE share_id = ? AND user_email IN (%s)`, ph),
+	n, err := r.writeInvitee(ctx, shareID, time.Now().UnixMilli(),
+		`DELETE FROM shared_link_users WHERE share_id = ? AND `+realInvitee+` AND user_email IN (`+ph+`)`,
 		args...,
 	)
-	if err != nil {
-		return 0, fmt.Errorf(errFmt, shareID, err)
-	}
-	n, err := res.RowsAffected()
 	if err != nil {
 		return 0, fmt.Errorf(errFmt, shareID, err)
 	}
@@ -165,13 +149,13 @@ func (r *SharedLinkUserRepo) BatchRemove(ctx context.Context, shareID string, em
 func (r *SharedLinkUserRepo) ListByShareID(ctx context.Context, shareID string) ([]SharedLinkUser, error) {
 	return dbutil.QueryRows[SharedLinkUser](ctx, r.db,
 		`SELECT id, share_id, user_email, access_level, added_at, added_by_user_id, original_access_level, original_added_at, viewed_at
-		 FROM shared_link_users WHERE share_id = ? ORDER BY added_at ASC`, shareID)
+		 FROM shared_link_users WHERE share_id = ? AND `+realInvitee+` ORDER BY added_at ASC`, shareID)
 }
 
 func (r *SharedLinkUserRepo) HasAccess(ctx context.Context, shareID, userEmail string) (bool, error) {
 	email := strings.ToLower(strings.TrimSpace(userEmail))
 	count, err := dbutil.QueryVal[int](ctx, r.db,
-		`SELECT COUNT(*) FROM shared_link_users WHERE share_id = ? AND user_email = ?`,
+		`SELECT COUNT(*) FROM shared_link_users WHERE share_id = ? AND user_email = ? AND `+realInvitee,
 		shareID, email)
 	if err != nil {
 		return false, fmt.Errorf("SharedLinkUserRepo.HasAccess(%s): %w", shareID, err)
@@ -181,7 +165,7 @@ func (r *SharedLinkUserRepo) HasAccess(ctx context.Context, shareID, userEmail s
 
 func (r *SharedLinkUserRepo) HasAny(ctx context.Context, shareID string) (bool, error) {
 	count, err := dbutil.QueryVal[int](ctx, r.db,
-		`SELECT COUNT(*) FROM shared_link_users WHERE share_id = ?`, shareID)
+		`SELECT COUNT(*) FROM shared_link_users WHERE share_id = ? AND `+realInvitee, shareID)
 	if err != nil {
 		return false, fmt.Errorf("SharedLinkUserRepo.HasAny(%s): %w", shareID, err)
 	}
@@ -192,6 +176,13 @@ func (r *SharedLinkUserRepo) GetByShareAndEmail(ctx context.Context, shareID, us
 	email := strings.ToLower(strings.TrimSpace(userEmail))
 	return dbutil.QueryRow[SharedLinkUser](ctx, r.db,
 		`SELECT id, share_id, user_email, access_level, added_at, added_by_user_id, original_access_level, original_added_at, viewed_at
-		 FROM shared_link_users WHERE share_id = ? AND user_email = ?`,
+		 FROM shared_link_users WHERE share_id = ? AND user_email = ? AND `+realInvitee,
 		shareID, email)
+}
+
+func (r *SharedLinkUserRepo) GetByShareAndID(ctx context.Context, shareID, inviteeID string) (*SharedLinkUser, error) {
+	return dbutil.QueryRow[SharedLinkUser](ctx, r.db,
+		`SELECT id, share_id, user_email, access_level, added_at, added_by_user_id, original_access_level, original_added_at, viewed_at
+		 FROM shared_link_users WHERE share_id = ? AND id = ? AND `+realInvitee,
+		shareID, inviteeID)
 }

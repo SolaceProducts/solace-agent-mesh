@@ -40,6 +40,7 @@ func instanceWithInputSchema(t *testing.T, schema map[string]any) *WorkflowInsta
 }
 
 func TestTextRunInput(t *testing.T) {
+	t.Parallel()
 	requiredTextSchema := map[string]any{
 		"type": "object",
 		"properties": map[string]any{
@@ -178,6 +179,7 @@ func TestTextRunInput(t *testing.T) {
 }
 
 func TestExtractWorkflowInput_TextJSONReadsAsDocumentOnlyWithSchema(t *testing.T) {
+	t.Parallel()
 	msg := a2a.Message{
 		Kind:  "message",
 		Role:  a2a.RoleUser,
@@ -207,6 +209,7 @@ func TestExtractWorkflowInput_TextJSONReadsAsDocumentOnlyWithSchema(t *testing.T
 }
 
 func TestInputViolations(t *testing.T) {
+	t.Parallel()
 	w := instanceWithInputSchema(t, tripSchema())
 
 	if got := w.inputViolations(map[string]any{"destination": "Porto", "needsHotel": true}); len(got) != 0 {
@@ -230,6 +233,7 @@ func TestInputViolations(t *testing.T) {
 }
 
 func TestRequiredInputHint(t *testing.T) {
+	t.Parallel()
 	if got, want := requiredInputHint(tripSchema()),
 		"Send the input as a JSON object. Required: destination (string), needsHotel (boolean)."; got != want {
 		t.Errorf("hint = %q, want %q", got, want)
@@ -254,6 +258,7 @@ func TestRequiredInputHint(t *testing.T) {
 }
 
 func TestInitInputSchema_UncompilableSchemaLeavesEnforcementOffAndWarns(t *testing.T) {
+	t.Parallel()
 	var logs bytes.Buffer
 	w := &WorkflowInstance{
 		cfg:    &WorkflowConfig{Name: "trip", InputSchema: map[string]any{"type": "strng"}},
@@ -352,6 +357,7 @@ func assertNothingRan(t *testing.T, r rejection) {
 }
 
 func TestEventStart_InvalidInputFailsRunBeforeAnyNode(t *testing.T) {
+	t.Parallel()
 	r := startRejectedRun(t, tripSchema(), false, EventStart{Input: map[string]any{"needsHotel": "banana"}})
 
 	assertNothingRan(t, r)
@@ -369,6 +375,7 @@ func TestEventStart_InvalidInputFailsRunBeforeAnyNode(t *testing.T) {
 }
 
 func TestEventStart_InvalidInputFailsStructuredCallerWithStructuredResult(t *testing.T) {
+	t.Parallel()
 	r := startRejectedRun(t, tripSchema(), true, EventStart{Input: map[string]any{"needsHotel": "banana"}})
 
 	assertNothingRan(t, r)
@@ -383,6 +390,7 @@ func TestEventStart_InvalidInputFailsStructuredCallerWithStructuredResult(t *tes
 }
 
 func TestEventStart_RejectionKeepsCallerValuesOutOfLogsAndBoundsTheMessage(t *testing.T) {
+	t.Parallel()
 	schema := tripSchema()
 	schema["properties"].(map[string]any)["destination"] = map[string]any{"type": "string", "pattern": "^[A-Za-z]+$"}
 	secret := "CANARY-" + strings.Repeat("x", 5000)

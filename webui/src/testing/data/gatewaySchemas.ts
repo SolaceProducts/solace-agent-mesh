@@ -142,13 +142,27 @@ export const mockGatewaySchemas: GatewaySchema[] = [
                 order: 4,
                 hint: "Password for authenticating to the data plane broker.",
             },
+            tls_skip_verify: {
+                label: "TLS Certificate Verification",
+                type: "select",
+                required: false,
+                secret: false,
+                writeOnly: false,
+                order: 5,
+                default: "false",
+                options: [
+                    { value: "false", label: "Verify Certificates (Secure)" },
+                    { value: "true", label: "Skip Verification (Insecure)" },
+                ],
+                hint: "Controls whether the broker's TLS certificate is validated. Skip verification is insecure — development and testing only.",
+            },
             event_rules: {
                 label: "Event Rules",
                 type: "event_rules",
                 required: true,
                 secret: false,
                 writeOnly: false,
-                order: 5,
+                order: 6,
                 hint: "Define rules that process incoming events and route them to agents",
                 default: [
                     {
@@ -360,15 +374,6 @@ export const mockGatewaySchemas: GatewaySchema[] = [
                     { value: "pubsub", label: "Cloud Pub/Sub" },
                 ],
                 hint: "How Google Chat delivers events. HTTPS supports every feature but needs this entrypoint reachable from Google over public HTTPS. Cloud Pub/Sub needs no inbound access, but a Chat app built as a Google Workspace add-on gets no buttons over it.",
-            },
-            endpoint_url: {
-                label: "Endpoint URL",
-                type: "string",
-                required: false,
-                secret: false,
-                order: 2,
-                conditionalDisplay: { delivery: "https" },
-                hint: "The https:// URL Google Chat posts events to, ending in /events. Leave empty to use this entrypoint's own address, shown on its Network tab after you create it; enter that address as the Chat app's HTTP endpoint URL.",
             },
             addon_service_account_email: {
                 label: "Add-on service account",

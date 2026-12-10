@@ -58,10 +58,17 @@ func (g *GatewayCore) SubmitFailureText(err error, signInLinkable bool) string {
 	if IsAgentNotAvailable(err) {
 		return AgentNotAvailableText
 	}
+	if IsAccessUnconfirmed(err) {
+		return AccessUnconfirmedText
+	}
 	return SubmitFailedText
 }
 
+const AccessUnconfirmedText = "Sorry, I can't confirm your access to that agent right now. Please try again in a moment."
+
 const AgentNotAvailableText = "Sorry, that agent is not available. It is not deployed at the moment. Contact your administrator if you need it."
+
+const TaskLostOnRestartText = "This request stopped because Agent Mesh was closed while it was running. Send it again to retry."
 
 const BudgetUnconfirmedText = "Sorry, I can't take new requests right now: this deployment's usage budgets can't be checked at the moment. Please try again in a few minutes."
 

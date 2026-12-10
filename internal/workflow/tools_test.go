@@ -86,6 +86,7 @@ func registerTestConnectorType(t *testing.T, name string, factory connector.Fact
 }
 
 func TestInitToolsAndConnectors_BuiltinTool(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{
 		Name: "wf", Namespace: "ns",
 		Tools: []any{
@@ -144,6 +145,7 @@ func TestInitToolsAndConnectors_AnEffectOverrideCannotMakeAToolReadOnly(t *testi
 }
 
 func TestInitToolsAndConnectors_OpenAPIObjStoreSpec(t *testing.T) {
+	t.Parallel()
 	specYAML := `openapi: 3.0.0
 info: {title: Pets, version: "1.0"}
 servers: [{url: "http://127.0.0.1:8090"}]
@@ -184,6 +186,7 @@ paths:
 }
 
 func TestInitToolsAndConnectors_NameCollision(t *testing.T) {
+	t.Parallel()
 	uniqueType := "fake-collision-test"
 	registerTestConnectorType(t, uniqueType, func(_ context.Context, cfg connector.Config, _ runtime.Services) (connector.Connector, error) {
 		return &fakeConnector{
@@ -218,6 +221,7 @@ func TestInitToolsAndConnectors_NameCollision(t *testing.T) {
 }
 
 func TestInitToolsAndConnectors_ConnectorTool(t *testing.T) {
+	t.Parallel()
 	uniqueType := "fake-connector-test"
 	registerTestConnectorType(t, uniqueType, func(_ context.Context, cfg connector.Config, _ runtime.Services) (connector.Connector, error) {
 		return &fakeConnector{
@@ -248,6 +252,7 @@ func TestInitToolsAndConnectors_ConnectorTool(t *testing.T) {
 }
 
 func TestToolNodeSchemas_ExposesToolParameters(t *testing.T) {
+	t.Parallel()
 	uniqueType := "fake-schema-test"
 	registerTestConnectorType(t, uniqueType, func(_ context.Context, cfg connector.Config, _ runtime.Services) (connector.Connector, error) {
 		return &fakeConnector{
@@ -300,6 +305,7 @@ func newSchemaToolWorkflow(t *testing.T, resultSchema *tool.JSONSchema) *Workflo
 }
 
 func TestToolNodeSchemas_ExposesToolResultSchema(t *testing.T) {
+	t.Parallel()
 	w := newSchemaToolWorkflow(t, &tool.JSONSchema{
 		Type:       "object",
 		Properties: map[string]any{"filename": map[string]any{"type": "string"}},
@@ -319,6 +325,7 @@ func TestToolNodeSchemas_ExposesToolResultSchema(t *testing.T) {
 }
 
 func TestToolNodeSchemas_InputOverrideStillYieldsResultSchema(t *testing.T) {
+	t.Parallel()
 	w := newSchemaToolWorkflow(t, &tool.JSONSchema{
 		Type:       "object",
 		Properties: map[string]any{"filename": map[string]any{"type": "string"}},
@@ -340,6 +347,7 @@ func TestToolNodeSchemas_InputOverrideStillYieldsResultSchema(t *testing.T) {
 }
 
 func TestToolNodeSchemas_OverridesWinOverResultSchema(t *testing.T) {
+	t.Parallel()
 	w := newSchemaToolWorkflow(t, &tool.JSONSchema{
 		Type:       "object",
 		Properties: map[string]any{"filename": map[string]any{"type": "string"}},
@@ -416,6 +424,7 @@ func (s *authorizedStubServices) ToolAuthorizer() auth.ToolAuthorizer {
 }
 
 func TestDispatchToolNode_AuthzDenied(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{
 		Name:      "wf",
 		Namespace: "ns",
@@ -487,6 +496,7 @@ func TestDispatchToolNode_AuthzDenied(t *testing.T) {
 }
 
 func TestDispatchToolNode_IdentityForwarded(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{
 		Name:      "wf",
 		Namespace: "ns",
@@ -651,6 +661,7 @@ func TestDispatchToolNode_CancelMidDispatch(t *testing.T) {
 }
 
 func TestToolStatusForwarder_PublishesOnStatusTopic(t *testing.T) {
+	t.Parallel()
 	brk := &capturingBroker{}
 	cfg := &WorkflowConfig{Name: "wf", Namespace: "ns"}
 	w := newTestWorkflowInstance(cfg, &stubServices{brk: brk})
@@ -694,6 +705,7 @@ func TestToolStatusForwarder_PublishesOnStatusTopic(t *testing.T) {
 }
 
 func TestToolStatusForwarder_NilWhenNoStatusTopic(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{Name: "wf", Namespace: "ns"}
 	w := newTestWorkflowInstance(cfg, &stubServices{brk: stubBroker{}})
 	execCtx := NewExecutionContext(context.Background(), "t", "c", nil, a2a.UserProperties{}, false)
@@ -706,6 +718,7 @@ func TestToolStatusForwarder_NilWhenNoStatusTopic(t *testing.T) {
 }
 
 func TestBuildAgentCard_ToolNodeSchemaExposed(t *testing.T) {
+	t.Parallel()
 	uniqueType := "fake-card-test"
 	registerTestConnectorType(t, uniqueType, func(_ context.Context, cfg connector.Config, _ runtime.Services) (connector.Connector, error) {
 		return &fakeConnector{name: cfg.Name, tool: &fakeTool{name: "card_tool"}}, nil
@@ -775,6 +788,7 @@ func waitForFinalize(t *testing.T, e *DAGExecutor, state *WorkflowExecutionState
 }
 
 func TestInitToolsAndConnectors_WarnsOnUnexpandedToolsets(t *testing.T) {
+	t.Parallel()
 	var logBuf strings.Builder
 	cfg := &WorkflowConfig{Name: "wf", Namespace: "ns", Toolsets: []string{"echo-tools"}}
 	w := newTestWorkflowInstance(cfg, &stubServices{brk: stubBroker{}})
@@ -789,6 +803,7 @@ func TestInitToolsAndConnectors_WarnsOnUnexpandedToolsets(t *testing.T) {
 }
 
 func TestBuildToolConfigIndex(t *testing.T) {
+	t.Parallel()
 	sizeCfg := map[string]any{"max_response_size_bytes": 1024}
 	mcpCfg := map[string]any{"mcp_tool_response_save_threshold_bytes": 1}
 
@@ -824,6 +839,7 @@ func TestBuildToolConfigIndex(t *testing.T) {
 }
 
 func TestBuildToolConfigIndex_Empty(t *testing.T) {
+	t.Parallel()
 	if idx := buildToolConfigIndex(nil, nil); len(idx) != 0 {
 		t.Errorf("no entries should yield an empty index, got %v", idx)
 	}
@@ -834,6 +850,7 @@ func TestBuildToolConfigIndex_Empty(t *testing.T) {
 }
 
 func TestBuildToolConfigIndex_PerToolConfigBeatsGroupDefault(t *testing.T) {
+	t.Parallel()
 	perToolEntry := toolinit.EntryRecord{
 		ToolMap:   map[string]any{"tool_type": "builtin", "tool_name": "load_artifact", "tool_config": map[string]any{"marker": "per-tool"}},
 		ToolNames: []string{"load_artifact"},
@@ -866,6 +883,7 @@ func TestBuildToolConfigIndex_PerToolConfigBeatsGroupDefault(t *testing.T) {
 }
 
 func TestBuildToolConfigIndex_OverlappingGroupsReportTheCollision(t *testing.T) {
+	t.Parallel()
 	records := []toolinit.EntryRecord{
 		{
 			ToolMap:   map[string]any{"tool_type": "builtin-group", "group_name": "web_tools", "tool_config": map[string]any{"marker": "web"}},
@@ -964,6 +982,7 @@ func TestBuildToolConfigIndex_NoConfigStaysQuiet(t *testing.T) {
 }
 
 func TestToolSignalForwarder_PublishesRAGSignal(t *testing.T) {
+	t.Parallel()
 	brk := &capturingBroker{}
 	cfg := &WorkflowConfig{Name: "wf", Namespace: "ns"}
 	w := newTestWorkflowInstance(cfg, &stubServices{brk: brk})
@@ -1008,6 +1027,7 @@ func TestToolSignalForwarder_PublishesRAGSignal(t *testing.T) {
 }
 
 func TestToolSignalForwarder_RefusesInteractiveSignals(t *testing.T) {
+	t.Parallel()
 	brk := &capturingBroker{}
 	cfg := &WorkflowConfig{Name: "wf", Namespace: "ns"}
 	w := newTestWorkflowInstance(cfg, &stubServices{brk: brk})
@@ -1033,6 +1053,7 @@ func TestToolSignalForwarder_RefusesInteractiveSignals(t *testing.T) {
 }
 
 func TestToolSignalForwarder_ForwardsEveryAllowlistedType(t *testing.T) {
+	t.Parallel()
 	signals := []struct {
 		name string
 		sig  any
@@ -1072,6 +1093,7 @@ func TestToolSignalForwarder_ForwardsEveryAllowlistedType(t *testing.T) {
 }
 
 func TestToolSignalForwarder_AuthErrorNamesAuthorization(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{Name: "wf", Namespace: "ns"}
 	w := newTestWorkflowInstance(cfg, &stubServices{brk: &capturingBroker{}})
 	execCtx := NewExecutionContext(context.Background(), "task-s", "ctx-s", nil, a2a.UserProperties{
@@ -1098,6 +1120,7 @@ func TestToolSignalForwarder_AuthErrorNamesAuthorization(t *testing.T) {
 }
 
 func TestToolSignalForwarder_RefusesSignInWithoutAStatusTopic(t *testing.T) {
+	t.Parallel()
 	brk := &capturingBroker{}
 	cfg := &WorkflowConfig{Name: "wf", Namespace: "ns"}
 	w := newTestWorkflowInstance(cfg, &stubServices{brk: brk})
@@ -1125,6 +1148,7 @@ func TestToolSignalForwarder_RefusesSignInWithoutAStatusTopic(t *testing.T) {
 }
 
 func TestBuildToolContext_WiresSendSignal(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{Name: "wf", Namespace: "ns"}
 	w := newTestWorkflowInstance(cfg, &stubServices{brk: &capturingBroker{}})
 	execCtx := NewExecutionContext(context.Background(), "task-s", "ctx-s", nil, a2a.UserProperties{
@@ -1147,6 +1171,7 @@ func TestBuildToolContext_WiresSendSignal(t *testing.T) {
 }
 
 func TestInitToolsAndConnectors_BuiltinGroupToolConfigReachesMembers(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{
 		Name: "wf", Namespace: "ns",
 		Tools: []any{

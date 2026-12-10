@@ -12,6 +12,7 @@ The workflow runs it with python3 -I, which leaves its own directory off the imp
 back for check_skips.
 
 Usage: python3 ci/compat_cell.py <cell> <point> <python> <resolved|unresolvable> <installed.json> <out.json> [junit.xml ...]
+Each required JUnit report has a sibling .exit file recording pytest's exit status or unexpected_skip.
 """
 
 from __future__ import annotations
@@ -33,25 +34,50 @@ MAX_FAILED = 50
 
 
 def failed_tests(reports: list[Path]) -> tuple[list[str], int]:
-    """The ids of the failed tests, and how many tests ran. An unreadable report counts as a failure of the run."""
+    """Check each suite independently and require every selected end-to-end test to run."""
     failed, ran = [], 0
     for report in reports:
-        if not report.is_file():
-            failed.append(f"tests/{report.stem}.py::report_missing")
+        try:
+            cases = list(ElementTree.parse(report).getroot().iter("testcase"))
+        except FileNotFoundError:
+            failed.append(f"ci/{report.stem}.py::report_missing")
             continue
-        for case in ElementTree.parse(report).getroot().iter("testcase"):
+        except (OSError, ElementTree.ParseError):
+            failed.append(f"ci/{report.stem}.py::report_unreadable")
+            continue
+        try:
+            status = report.with_suffix(".exit").read_text().strip()
+        except OSError:
+            status = ""
+        suite_failed, passed, skipped = [], 0, 0
+        for case in cases:
+            if case.find("skipped") is not None:
+                skipped += 1
+                continue
             ran += 1
             if case.find("failure") is None and case.find("error") is None:
+                passed += 1
                 continue
             module, classes = module_path(case.get("classname", ""), Path.cwd())
             test_id = "::".join([module, *classes, case.get("name", "")])
-            failed.append(test_id if TEST_ID.match(test_id) else "tests/unknown.py::unreadable_test_id")
+            suite_failed.append(test_id if TEST_ID.match(test_id) else "tests/unknown.py::unreadable_test_id")
+        failed.extend(suite_failed)
+        if status == "unexpected_skip":
+            failed.append(f"ci/{report.stem}.py::unexpected_skip")
+        elif not re.fullmatch(r"[0-9]{1,3}", status):
+            failed.append(f"ci/{report.stem}.py::exit_status_missing")
+        elif status != "0" and (status != "1" or not suite_failed):
+            failed.append(f"ci/{report.stem}.py::pytest_exit_{status}")
+        elif not passed and not suite_failed:
+            failed.append(f"ci/{report.stem}.py::no_tests_ran")
+        if report.stem == "e2e" and skipped and (passed or suite_failed):
+            failed.append("ci/e2e.py::unexpected_skip")
     return sorted(set(failed))[:MAX_FAILED], ran
 
 
 def main(argv: list[str]) -> int:
     if len(argv) < 7:
-        print(__doc__.strip().splitlines()[-1], file=sys.stderr)
+        print(__doc__, file=sys.stderr)
         return 2
     cell, point, python, resolution, installed_path, out = argv[1:7]
     cells = json.loads(Path("compat/frameworks.json").read_text())

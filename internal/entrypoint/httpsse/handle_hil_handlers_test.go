@@ -536,3 +536,56 @@ func TestHandleRespond_FailedMarkerPublishStillAnswers200(t *testing.T) {
 		t.Errorf("the answer must end the wait on the record: %q %v", id, recorded)
 	}
 }
+
+func appendQuestion(t *testing.T, memLog eventlog.TaskEventLog, taskID, requestID string) {
+	t.Helper()
+	payload := []byte(`{"result":{"status":{"message":{"parts":[{"kind":"data","data":{"type":"user_input_request","request_id":"` + requestID + `"}}]}}}}`)
+	if _, err := memLog.Append(t.Context(), taskID, "", "", "status_update", payload); err != nil {
+		t.Fatalf("Append %s: %v", requestID, err)
+	}
+}
+
+func TestHandlePendingInput_SeveralOpenQuestionsShowTheOldestFirst(t *testing.T) {
+	h, mux, memLog := newHILHandler(t)
+	taskID := idgen.New()
+	_ = h.core.Tasks().Register(taskID, "my-agent", "u@example.com", entrypoint.TaskIdentity{})
+	for _, requestID := range []string{"req-a", "req-b"} {
+		appendQuestion(t, memLog, taskID, requestID)
+		h.core.Tasks().SetWaiting(taskID, requestID)
+	}
+	pending := func() string {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, withIdentity(httptest.NewRequest(http.MethodGet, "/api/v1/tasks/"+taskID+"/pendingInput", nil), "u@example.com"))
+		return rec.Body.String()
+	}
+
+	if body := pending(); !contains(body, `"request_id":"req-a"`) {
+		t.Fatalf("the question asked first is shown first, got %s", body)
+	}
+	h.core.Tasks().ClearWaiting(taskID, "req-a")
+	if body := pending(); !contains(body, `"request_id":"req-b"`) {
+		t.Fatalf("after the first is answered the second is shown, got %s", body)
+	}
+	h.core.Tasks().ClearWaiting(taskID, "req-b")
+	if body := pending(); body != "" {
+		t.Fatalf("no question is shown once both are answered, got %s", body)
+	}
+}
+
+func TestQuestionIsOpen_AcceptsEveryOpenQuestionOfTheTask(t *testing.T) {
+	h, _, memLog := newHILHandler(t)
+	taskID := idgen.New()
+	_ = h.core.Tasks().Register(taskID, "my-agent", "u@example.com", entrypoint.TaskIdentity{})
+	for _, requestID := range []string{"req-a", "req-b", "req-answered"} {
+		appendQuestion(t, memLog, taskID, requestID)
+		h.core.Tasks().SetWaiting(taskID, requestID)
+	}
+	h.core.Tasks().ClearWaiting(taskID, "req-answered")
+	ctx := withIdentity(httptest.NewRequest(http.MethodGet, "/", nil), "u@example.com").Context()
+
+	for requestID, want := range map[string]bool{"req-a": true, "req-b": true, "req-answered": false, "req-unknown": false} {
+		if got := h.questionIsOpen(ctx, taskID, "u@example.com", requestID); got != want {
+			t.Errorf("questionIsOpen(%s) = %v, want %v", requestID, got, want)
+		}
+	}
+}

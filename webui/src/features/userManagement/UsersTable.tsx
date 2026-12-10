@@ -13,12 +13,10 @@ import { UserNameCell } from "./UserNameCell";
 import type { RoleLookup } from "./useRoleLookup";
 import { UserRoleChips } from "./UserRoleChips";
 import { UserRowActions } from "./UserRowActions";
-import { emailLine, isSystemUser } from "./utils";
-
-const stripSystemPrefixForRunAs = (sub: string): string => sub.replace(/^system:/, "");
+import { emailLine, isSystemUser, originLabel, runAsName } from "./utils";
 
 const secondaryLine = (user: User): string => {
-    if (isSystemUser(user)) return `Run as: ${stripSystemPrefixForRunAs(user.sub ?? "")}`;
+    if (isSystemUser(user)) return `Run as: ${runAsName(user.sub)}`;
     return emailLine(user.displayName, user.email);
 };
 
@@ -30,9 +28,10 @@ interface UsersTableProps {
     onSort: (column: string) => void;
     showBudgets?: boolean;
     canEditBudget?: boolean;
+    serviceAccountList?: boolean;
 }
 
-export function UsersTable({ users, roleById, sortKey, sortDir, onSort, showBudgets = false, canEditBudget = false }: Readonly<UsersTableProps>) {
+export function UsersTable({ users, roleById, sortKey, sortDir, onSort, showBudgets = false, canEditBudget = false, serviceAccountList = false }: Readonly<UsersTableProps>) {
     return (
         <Table className="table-fixed" containerClassName="overflow-x-visible">
             <TableHeader sticky>
@@ -40,6 +39,7 @@ export function UsersTable({ users, roleById, sortKey, sortDir, onSort, showBudg
                     <SortableTableHead column="displayName" currentSortKey={sortKey} sortDir={sortDir} onSort={onSort} className={showBudgets ? "w-[35%]" : "w-1/2"}>
                         User
                     </SortableTableHead>
+                    {serviceAccountList && <TableHead className="w-[14%] font-semibold">Type</TableHead>}
                     <TableHead className="font-semibold">Roles</TableHead>
                     {showBudgets && <TableHead className="w-[20%] font-semibold">Budget</TableHead>}
                     <TableHead className="w-16" aria-label="Actions" />
@@ -49,8 +49,9 @@ export function UsersTable({ users, roleById, sortKey, sortDir, onSort, showBudg
                 {users.map(user => (
                     <TableRow key={user.id}>
                         <TableCell>
-                            <UserNameCell displayName={user.displayName} secondaryLine={secondaryLine(user)} badge={isSystemUser(user) && <SystemUserBadge />} />
+                            <UserNameCell displayName={user.displayName} secondaryLine={secondaryLine(user)} badge={isSystemUser(user) && !serviceAccountList && <SystemUserBadge />} />
                         </TableCell>
+                        {serviceAccountList && <TableCell>{user.origin ? originLabel(user.origin) : "—"}</TableCell>}
                         <TableCell>
                             <UserRoleChips roles={user.roles} roleById={roleById} />
                         </TableCell>
@@ -60,7 +61,7 @@ export function UsersTable({ users, roleById, sortKey, sortDir, onSort, showBudg
                             </TableCell>
                         )}
                         <TableCell className="text-right">
-                            <UserRowActions user={user} canEditBudget={canEditBudget} />
+                            <UserRowActions user={user} roleById={roleById} canEditBudget={canEditBudget} showBudgets={showBudgets} serviceAccountList={serviceAccountList} />
                         </TableCell>
                     </TableRow>
                 ))}

@@ -203,7 +203,7 @@ func handlerViolations(cfg Config, rt apicontract.Route) []string {
 	if rt.Method == http.MethodDelete && h.Response != reflect.TypeFor[struct{}]() {
 		out = append(out, "a DELETE answers 204, so its handler must return struct{}")
 	}
-	if apicontract.IsList(h.Response) && !b.HasPage {
+	if apicontract.IsList(h.Response) && !apicontract.IsWholeList(h.Response) && !b.HasPage {
 		out = append(out, fmt.Sprintf("%s returns a list, so %s needs a page field", h.Response, h.Request))
 	}
 	return out

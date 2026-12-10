@@ -155,6 +155,7 @@ type EvalRunResult struct {
 	ReasoningTokens   *int64   `db:"reasoning_tokens"`
 	TotalTokens       *int64   `db:"total_tokens"`
 	TokenBreakdown    *string  `db:"token_breakdown"`
+	TraceID           *string  `db:"trace_id"`
 }
 
 func (r *EvalRunResult) ArtifactMetadataByRole(role string) *string {

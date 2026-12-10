@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/store"
@@ -60,8 +61,9 @@ func TestInbound_NotRecordedIsRefused(t *testing.T) {
 func TestInbound_ReplayedOnOtherInstance(t *testing.T) {
 	inst := newTeamsInstances(t, 2)
 	dead, survivor := inst.adapters[0], inst.adapters[1]
-	if _, err := dead.core.AcceptInbound(t.Context(), dmKey(), marshalActivity(t, dmActivity(twoInstanceActivityID))); err != nil {
-		t.Fatal(err)
+	claim, err := store.NewEntrypointInboundRepo(dead.core.Store()).Claim(t.Context(), "test-gw", dmKey(), marshalActivity(t, dmActivity(twoInstanceActivityID)), time.Minute)
+	if err != nil || claim.Outcome != store.ClaimAcquired {
+		t.Fatalf("seed claim = %+v, %v", claim, err)
 	}
 
 	lapsed, err := store.NewEntrypointInboundRepo(survivor.core.Store()).TakeLapsed(t.Context(), "test-gw", 0, 10)

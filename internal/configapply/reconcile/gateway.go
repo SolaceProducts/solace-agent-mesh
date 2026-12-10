@@ -421,7 +421,7 @@ func applyGatewayDeletes(ctx context.Context, c *Client, plan *gatewayKindPlan, 
 			outcome.Skipped = append(outcome.Skipped, gatewayOpResult{Op: op, Verb: "delete"})
 			continue
 		}
-		err := c.callResource(ctx, entrypointsResource, http.MethodDelete, "/"+url.PathEscape(op.ID), nil, nil)
+		err := c.deleteOnDeployClient(ctx, entrypointsResource, op.ID)
 		res := gatewayOpResult{Op: op, Verb: "delete", Err: err}
 		if err != nil {
 			outcome.Failures = append(outcome.Failures, res)

@@ -6,24 +6,34 @@
 package str
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"log/slog"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
+
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a/remotetool"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/llm"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/observability/tracing/spanrelay"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/sandbox/egressproxy"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/str/seccomp"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/volume"
@@ -71,15 +81,27 @@ type SandboxConfig struct {
 	MaxConcurrentExecutions int
 	MaxInFlight             int
 
+	volumeAdmission bool
+	inFlightCap     int
+	workDiskStatfs  func(string) (diskFree, bool)
+
 	MemorySoftPercent   int
 	MemoryHardPercent   int
 	MemoryGuardDisabled bool
+
+	WorkDiskReserveMB   int
+	WorkDiskSizeMB      int
+	PerCallDiskBudgetMB int
+	PerCallDiskLimitMB  int
+	DiskGuardDisabled   bool
 
 	ToolOutputLLMReturnMaxBytes int
 
 	SeccompBindDeny bool
 
 	FreshProc string
+
+	ToolEnvPassthrough []string
 
 	Isolated IsolatedConfig
 }
@@ -119,7 +141,38 @@ func resolveInFlight(memLimitBytes, perToolRSSBytes int64) int {
 	return max(fallbackMaxInFlight, defaultComputeBudget(runtime.GOMAXPROCS(0)))
 }
 
-func (c *SandboxConfig) setDefaults() {
+func (c SandboxConfig) inFlightCapacity(memLimitBytes, filesystemSizeMB int64) (int, int64) {
+	if !c.volumeAdmission && c.MaxInFlight > 0 {
+		return c.MaxInFlight, 0
+	}
+	capacity := resolveInFlight(memLimitBytes, defaultPerToolRSSBytes)
+	if !c.volumeAdmission {
+		return capacity, 0
+	}
+	if c.MaxInFlight > 0 {
+		capacity = min(capacity, c.MaxInFlight)
+	}
+	if c.inFlightCap > 0 {
+		capacity = min(capacity, c.inFlightCap)
+	}
+	if c.diskGuardEnabled() {
+		diskSizeMB := filesystemSizeMB
+		if c.WorkDiskSizeMB > 0 && (diskSizeMB == 0 || int64(c.WorkDiskSizeMB) < diskSizeMB) {
+			diskSizeMB = int64(c.WorkDiskSizeMB)
+		}
+		if diskSizeMB > 0 {
+			diskCapacity := max(1, (diskSizeMB-int64(c.WorkDiskReserveMB))/int64(c.PerCallDiskBudgetMB))
+			return int(min(int64(capacity), diskCapacity)), diskCapacity
+		}
+	}
+	return capacity, 0
+}
+
+func (c SandboxConfig) diskGuardEnabled() bool {
+	return !c.DiskGuardDisabled && c.Mode != sandboxModeKubernetesJob
+}
+
+func (c *SandboxConfig) setDefaults() int64 {
 	if c.Mode == "" {
 		c.Mode = "direct"
 	}
@@ -144,19 +197,39 @@ func (c *SandboxConfig) setDefaults() {
 	if c.MaxConcurrentExecutions <= 0 {
 		c.MaxConcurrentExecutions = defaultComputeBudget(runtime.GOMAXPROCS(0))
 	}
-	if c.MaxInFlight <= 0 {
-		c.MaxInFlight = resolveInFlight(cgroupMemoryLimitBytes(), defaultPerToolRSSBytes)
-	}
 	if c.MemorySoftPercent <= 0 {
 		c.MemorySoftPercent = defaultMemorySoftPercent
 	}
 	if c.MemoryHardPercent <= 0 {
 		c.MemoryHardPercent = defaultMemoryHardPercent
 	}
+	if c.WorkDiskReserveMB <= 0 {
+		c.WorkDiskReserveMB = defaultWorkDiskReserveMB
+	}
+	if c.PerCallDiskBudgetMB <= 0 {
+		c.PerCallDiskBudgetMB = defaultPerCallDiskBudgetMB
+	}
+	if c.PerCallDiskLimitMB <= 0 {
+		c.PerCallDiskLimitMB = defaultPerCallDiskLimitMB
+	}
+	var filesystemSizeMB int64
+	if c.volumeAdmission && c.diskGuardEnabled() {
+		statfs := c.workDiskStatfs
+		if statfs == nil {
+			statfs = workDiskFree
+		}
+		st, ok := statWorkDisk(filepath.Clean(c.WorkBaseDir), statfs)
+		if ok {
+			filesystemSizeMB = st.total >> 20
+		}
+	}
+	inFlight, diskCapacity := c.inFlightCapacity(cgroupMemoryLimitBytes(), filesystemSizeMB)
+	c.MaxInFlight = inFlight
 	c.MaxConcurrentExecutions = min(c.MaxConcurrentExecutions, c.MaxInFlight)
 	if c.FreshProc == "" {
 		c.FreshProc = freshProcAuto
 	}
+	return diskCapacity
 }
 
 type toolLLMCallFunc func(ctx context.Context, modelAlias, componentName string, inv *remotetool.InvokeParams, systemPrompt, userPrompt string, temperature float64) (string, error)
@@ -167,14 +240,18 @@ type SandboxRunner struct {
 	compute         *computeBudget
 	cpuWatch        *cpuIdleWatcher
 	memGuard        *memoryGuard
+	diskGuard       *diskGuard
 	inflightSem     chan struct{}
 	cleanupCh       chan string
 	cleanupDone     chan struct{}
 	llmCall         toolLLMCallFunc
 	llmChat         toolLLMChatFunc
+	speech          toolSpeechFunc
 	chatModelChoice bool
 	toolModelAlias  string
 	volumeSvc       volume.Service
+	volumesOff      bool
+	objectVolumes   ObjectVolumes
 	metrics         *strMetrics
 	cpuThrottle     func() (cpuThrottleSample, bool)
 
@@ -307,12 +384,16 @@ func acquireOne(ctx context.Context, sem chan struct{}, what string) *remotetool
 }
 
 func NewSandboxRunner(cfg SandboxConfig, logger *slog.Logger, metricsOpt ...*strMetrics) *SandboxRunner {
-	cfg.setDefaults()
+	diskCapacity := cfg.setDefaults()
 	if cfg.SeccompBindDeny && cfg.Mode != "bwrap" && logger != nil {
 		logger.Warn("STR_SECCOMP_BIND_DENY is set but sandbox mode is not bwrap; bind-deny filter applies in bwrap mode only", "mode", cfg.Mode)
 	}
 	if cfg.Mode == "direct" && logger != nil {
-		logger.Warn("sandbox mode is 'direct': tools run without filesystem or resource isolation; set STR_SANDBOX_MODE=bwrap in production")
+		logger.Warn("sandbox mode is 'direct': tools run without filesystem or resource isolation and get only allowlisted environment variables plus sandbox.tool_env_passthrough; set STR_SANDBOX_MODE=bwrap to isolate tools")
+	}
+	if (cfg.Mode == "direct" || cfg.Mode == "prlimit-only") && logger != nil {
+		logger.Info("tools get only allowlisted environment variables plus the passthrough names",
+			"mode", cfg.Mode, "toolEnvPassthrough", cfg.ToolEnvPassthrough)
 	}
 	var m *strMetrics
 	if len(metricsOpt) > 0 {
@@ -324,11 +405,19 @@ func NewSandboxRunner(cfg SandboxConfig, logger *slog.Logger, metricsOpt ...*str
 			"computeOversubscription", computeOversubscription,
 			"maxConcurrentExecutions", cfg.MaxConcurrentExecutions,
 			"maxInFlight", cfg.MaxInFlight,
+			"volumeAdmission", cfg.volumeAdmission,
+			"inFlightCap", cfg.inFlightCap,
+			"diskInFlightCapacity", diskCapacity,
 			"cgroupMemoryMB", cgroupMemoryLimitBytes()/(1<<20),
 			"perToolRSSMB", defaultPerToolRSSBytes/(1<<20),
 			"memorySoftPercent", cfg.MemorySoftPercent,
 			"memoryHardPercent", cfg.MemoryHardPercent,
-			"memoryGuardDisabled", cfg.MemoryGuardDisabled)
+			"memoryGuardDisabled", cfg.MemoryGuardDisabled,
+			"workDiskReserveMB", cfg.WorkDiskReserveMB,
+			"workDiskSizeMB", cfg.WorkDiskSizeMB,
+			"perCallDiskBudgetMB", cfg.PerCallDiskBudgetMB,
+			"perCallDiskLimitMB", cfg.PerCallDiskLimitMB,
+			"diskGuardDisabled", !cfg.diskGuardEnabled())
 	}
 	r := &SandboxRunner{
 		cfg:         cfg,
@@ -347,6 +436,9 @@ func NewSandboxRunner(cfg SandboxConfig, logger *slog.Logger, metricsOpt ...*str
 		if r.memGuard == nil && logger != nil {
 			logger.Info("memory guard off: no container memory limit")
 		}
+	}
+	if cfg.diskGuardEnabled() {
+		r.diskGuard = newDiskGuard(cfg, logger, m)
 	}
 	r.isolated, r.isolatedErr = startIsolatedBackend(cfg, logger, m)
 	return r
@@ -421,6 +513,92 @@ func (r *SandboxRunner) runMemoryGuard(ctx context.Context) {
 		return
 	}
 	r.memGuard.run(ctx, memoryGuardTick)
+}
+
+func (r *SandboxRunner) runDiskGuard(ctx context.Context) {
+	if r.diskGuard == nil {
+		return
+	}
+	r.diskGuard.run(ctx, diskGuardTick)
+}
+
+func (r *SandboxRunner) admitDisk(ctx context.Context, entry *ManifestEntry, timeoutSeconds int, params *remotetool.InvokeParams, artifactSvc *artifact.ScopedService) (*diskCall, *remotetool.InvokeError) {
+	if r.diskGuard == nil {
+		return nil, nil
+	}
+	tool := entry.ToolName
+	preparedBytes := knownPreparedBytes(ctx, params, artifactSvc)
+	wait := min(time.Duration(timeoutSeconds)*time.Second, maxDiskAdmitWait)
+	admitCtx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	call, err := r.diskGuard.admit(admitCtx, tool, preparedBytes)
+	if err == nil {
+		return call, nil
+	}
+	if errors.Is(err, errDiskClaimNeverFits) {
+		return nil, r.refuseDiskNeverFits(tool, preparedBytes)
+	}
+	if ctx.Err() != nil {
+		return nil, newInvokeError(remotetool.ErrInternalError, "context cancelled while waiting for work disk")
+	}
+	r.metrics.recordDiskRefused(tool)
+	free := r.diskGuard.sampledFree()
+	claim := r.diskGuard.claimBytes(preparedBytes)
+	if r.logger != nil {
+		r.logger.Warn("disk guard refused a tool call", "tool", tool, "freeMB", free>>20,
+			"reserveMB", r.diskGuard.reserve>>20, "claimMB", claim>>20, "wait_s", wait.Seconds())
+	}
+	return nil, &remotetool.InvokeError{
+		Code: remotetool.ErrToolDiskExceeded,
+		Message: fmt.Sprintf("tool %q did not start: the tool runtime did not have %d MiB of free work disk "+
+			"above its %d MiB reserve for %s. Run fewer calls at the same time, or ask an operator to give "+
+			"the tool runtime more disk", tool, claim>>20, r.cfg.WorkDiskReserveMB, wait),
+	}
+}
+
+func (r *SandboxRunner) refuseDiskNeverFits(tool string, preparedBytes int64) *remotetool.InvokeError {
+	r.metrics.recordDiskRefused(tool)
+	capacity := r.diskGuard.sampledCapacity()
+	claim := r.diskGuard.claimBytes(preparedBytes)
+	if r.logger != nil {
+		r.logger.Warn("disk guard refused a tool call larger than the work disk above the reserve", "tool", tool,
+			"capacityMB", capacity>>20, "reserveMB", r.diskGuard.reserve>>20, "claimMB", claim>>20)
+	}
+	return &remotetool.InvokeError{
+		Code: remotetool.ErrToolDiskExceeded,
+		Message: fmt.Sprintf("tool %q did not start: it needs %d MiB of work disk, %d MiB for its input files "+
+			"and a %d MiB budget for its output, but the tool runtime has only %d MiB of work disk above its "+
+			"%d MiB reserve. Use smaller input files, or ask an operator to give the tool runtime more disk",
+			tool, claim>>20, (claim-r.diskGuard.budget)>>20, r.diskGuard.budget>>20,
+			max(capacity-r.diskGuard.reserve, 0)>>20, r.cfg.WorkDiskReserveMB),
+	}
+}
+
+func knownPreparedBytes(ctx context.Context, params *remotetool.InvokeParams, artifactSvc *artifact.ScopedService) int64 {
+	var n int64
+	for _, raw := range params.PreloadedArtifacts {
+		obj, _ := raw.(map[string]any)
+		content, _ := obj["content"].(string)
+		n += min(int64(base64.StdEncoding.DecodedLen(len(content))), math.MaxInt64-n)
+	}
+	if artifactSvc == nil {
+		return n
+	}
+	for _, ref := range params.ArtifactReferences {
+		loc := artifactSvc.Resolve(params.AppName, params.UserID, params.SessionID, ref.Filename)
+		meta, err := artifactSvc.Inner.GetVersionMetadata(ctx, loc, artifactReferenceVersion(ref))
+		if err == nil && meta != nil {
+			n += min(max(meta.SizeBytes, 0), math.MaxInt64-n)
+		}
+	}
+	return n
+}
+
+func artifactReferenceVersion(ref remotetool.ArtifactReference) *int {
+	if ref.Version < 0 {
+		return nil
+	}
+	return &ref.Version
 }
 
 func (r *SandboxRunner) runAdaptiveComputeBudget(ctx context.Context) {
@@ -517,11 +695,14 @@ type runnerArgs struct {
 	TaskID           string                    `json:"task_id,omitempty"`
 	A2AUserConfig    string                    `json:"a2a_user_config,omitempty"`
 	SearchTurn       *int                      `json:"search_turn,omitempty"`
+	Trace            *spanrelay.Config         `json:"trace,omitempty"`
 }
 
 type resultJSON struct {
-	Result any    `json:"result"`
-	Error  string `json:"error"`
+	Result       any             `json:"result"`
+	Error        string          `json:"error"`
+	Spans        json.RawMessage `json:"spans,omitempty"`
+	SpansDropped json.RawMessage `json:"spans_dropped,omitempty"`
 }
 
 func (r *SandboxRunner) Execute(
@@ -531,6 +712,12 @@ func (r *SandboxRunner) Execute(
 	artifactSvc *artifact.ScopedService,
 	statusCb func(string),
 ) (*remotetool.InvokeResult, *remotetool.InvokeError) {
+	if refused := r.refuseVolumesWhenOff(params, entry); refused != nil {
+		return nil, refused
+	}
+	if len(params.VolumeBindings) > 0 && r.objectVolumes.lacksRequiredCallIsolation(r.cfg.Mode, r.freshProc) {
+		return nil, newInvokeError(remotetool.ErrVolumeError, "%s", volumeIsolationReason)
+	}
 	timeout, timeoutSource := resolveExecTimeout(r.cfg.DefaultTimeoutSeconds, r.cfg.MaxTimeoutSeconds, entry, params)
 	semWaitStart := time.Now()
 	lease, semErr := r.acquireInFlightWithin(ctx, entry.ToolName, time.Duration(timeout)*time.Second)
@@ -539,6 +726,11 @@ func (r *SandboxRunner) Execute(
 	}
 	defer lease.Release()
 	inflightWait := time.Since(semWaitStart)
+	disk, diskErr := r.admitDisk(ctx, entry, timeout, params, artifactSvc)
+	if diskErr != nil {
+		return nil, diskErr
+	}
+	defer r.diskGuard.release(disk)
 
 	start := time.Now()
 
@@ -553,11 +745,16 @@ func (r *SandboxRunner) Execute(
 		return nil, newInvokeError(remotetool.ErrInternalError, "setup work dir: %v", err)
 	}
 	defer r.scheduleWorkDirCleanup(workDir)
+	workDirHandle, err := os.Open(workDir)
+	if err != nil {
+		return nil, newInvokeError(remotetool.ErrInternalError, "open work dir: %v", err)
+	}
+	defer func() { _ = workDirHandle.Close() }()
 
 	inputDir := filepath.Join(workDir, "input")
 	outputDir := filepath.Join(workDir, "output")
 	statusPipe := filepath.Join(workDir, "status.pipe")
-	resultFile := filepath.Join(workDir, "result.json")
+	resultFile := filepath.Join(workDir, resultFileName)
 	argsFile := filepath.Join(workDir, "runner_args.json")
 
 	execLog := r.logger.With(
@@ -569,32 +766,43 @@ func (r *SandboxRunner) Execute(
 		"timeoutSource", timeoutSource,
 		"toolCategory", entry.toolCategory(),
 	)
+	r.diskGuard.attach(disk, workDir, execLog)
 
+	call := toolCall{params: params, entry: entry, artifactSvc: artifactSvc, log: execLog, workDir: workDirHandle}
 	if r.isolated != nil {
-		return r.executeIsolated(ctx, toolCall{params: params, entry: entry, artifactSvc: artifactSvc, log: execLog}, statusCb, workDir, timeout, inflightWait)
+		return r.executeIsolated(ctx, call, statusCb, workDir, timeout, inflightWait)
+	}
+
+	if refusal := r.refuseCallWithoutVolumeStore(params, execLog); refusal != nil {
+		return nil, refusal
 	}
 
 	artifactPaths, artifactMeta, preloadErr := r.preloadArtifacts(ctx, params, artifactSvc, inputDir)
 	if preloadErr != nil {
 		return nil, preloadErr
 	}
+	if len(artifactPaths) > 0 {
+		r.diskGuard.markPrepared(disk)
+	}
+
+	synced, restoreErr := r.restoreObjectVolumesForCall(ctx, params, entry, workDir, execLog)
+	defer closeSyncedVolumes(synced)
+	if restoreErr != nil {
+		return nil, restoreErr
+	}
 
 	computeWaitStart := time.Now()
-	if computeErr := lease.acquireCompute(ctx); computeErr != nil {
+	if computeErr := r.acquireComputeAfterRestore(ctx, lease, entry.ToolName, synced); computeErr != nil {
 		return nil, computeErr
 	}
 	computeWait := time.Since(computeWaitStart)
 	r.metrics.recordSemaphoreWait(inflightWait+computeWait, backendSubprocess)
 
-	var volumes []resolvedVolume
-	if len(params.VolumeBindings) > 0 && r.volumeSvc != nil {
-		var volErr *remotetool.InvokeError
-		volumes, volErr = r.resolveVolumes(ctx, params, entry, execLog)
-		if volErr != nil {
-			return nil, volErr
-		}
-		defer r.releaseVolumeLocks(ctx, params.TaskID, volumes, execLog)
+	volumes, releaseVolumeLocks, volErr := r.mountVolumes(ctx, params, entry, synced, execLog)
+	if volErr != nil {
+		return nil, volErr
 	}
+	defer releaseVolumeLocks()
 
 	var proxyURL string
 	if len(params.NetworkBindings) > 0 {
@@ -611,66 +819,27 @@ func (r *SandboxRunner) Execute(
 		return nil, newInvokeError(remotetool.ErrInternalError, "mkfifo: %v", mkfifoErr)
 	}
 
-	var ipcSocket string
-	var ipcServer *IPCServer
-	if r.llmCall != nil {
-		ipcSocket = r.ipcSocketPath(workDir, params.TaskID)
-		var ipcErr error
-		modelAlias, aliasErr := toolConfigModelAlias(params.ToolConfig)
-		if aliasErr != nil {
-			return nil, &remotetool.InvokeError{
-				Code:    remotetool.ErrInternalError,
-				Message: aliasErr.Error(),
-			}
-		}
-
-		llmWithYield := func(cbCtx context.Context, comp, sys, user string, temp float64) (string, error) {
-			lease.YieldCompute()
-			defer lease.ResumeCompute(cbCtx)
-			return r.llmCall(cbCtx, modelAlias, comp, params, sys, user, temp)
-		}
-		chatModels, modelsErr := toolConfigChatModels(params.ToolConfig, r.chatModelChoice, r.toolModelAlias)
-		if modelsErr != nil {
-			return nil, &remotetool.InvokeError{Code: remotetool.ErrInternalError, Message: modelsErr.Error()}
-		}
-		ipcServer, ipcErr = NewIPCServer(ipcSocket, llmWithYield, entry.ToolName, r.logger)
-		if ipcErr == nil && r.llmChat != nil {
-			ipcServer.SetChat(func(cbCtx context.Context, comp, model string, req *llm.ChatRequest) (*llm.ChatResponse, error) {
-				chatChoice, pickErr := chatModels.pick(model)
-				if pickErr != nil {
-					return nil, pickErr
-				}
-				lease.YieldCompute()
-				defer lease.ResumeCompute(cbCtx)
-				return r.llmChat(cbCtx, chatChoice, comp, params, req)
-			})
-		}
-		if ipcErr != nil {
-			execLog.Warn("IPC server creation failed; in-tool LLM calls will be unavailable for this invocation",
-				"error", ipcErr, "tool", entry.ToolName, "workDir", workDir)
-			ipcSocket = ""
-		} else if !strings.HasPrefix(ipcSocket, workDir) {
-			defer func() { _ = os.Remove(ipcSocket) }()
-		}
+	ipcSocket, ipcServer, ipcErr := r.setupToolIPC(call, lease, workDir)
+	if ipcErr != nil {
+		return nil, ipcErr
+	}
+	if ipcServer != nil && !strings.HasPrefix(ipcSocket, workDir) {
+		defer func() { _ = os.Remove(ipcSocket) }()
 	}
 
+	sandboxStart := time.Now()
+	spanCtx, sandboxSpan := r.startBackendSpan(ctx, entry.ToolName)
+	defer endSpan(sandboxSpan)
 	args := r.buildRunnerArgs(params, entry, artifactPaths, artifactMeta, statusPipe, resultFile, outputDir, ipcSocket, volumes)
+	args.Trace = spanrelay.ConfigFor(spanCtx)
 	r.warnUnresolvedDispatchName(entry, execLog)
-	argsData, marshalErr := json.Marshal(args)
-	if marshalErr != nil {
+	if argsErr := writeRunnerArgs(argsFile, args, execLog); argsErr != nil {
 		if ipcServer != nil {
 			_ = ipcServer.Close()
 		}
-		execLog.Error("sandbox setup: marshaling runner_args.json failed", "error", marshalErr)
-		return nil, newInvokeError(remotetool.ErrInternalError, "marshal runner_args.json: %v", marshalErr)
+		return nil, argsErr
 	}
-	if writeErr := os.WriteFile(argsFile, argsData, 0o600); writeErr != nil {
-		if ipcServer != nil {
-			_ = ipcServer.Close()
-		}
-		execLog.Error("sandbox setup: writing runner_args.json failed", "error", writeErr)
-		return nil, newInvokeError(remotetool.ErrInternalError, "write runner_args.json: %v", writeErr)
-	}
+	r.diskGuard.markPrepared(disk)
 
 	execCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout+5)*time.Second)
 	defer cancel()
@@ -715,22 +884,7 @@ func (r *SandboxRunner) Execute(
 
 	r.metrics.recordSetupDuration(time.Since(start)-computeWait, entry.ToolName)
 	execStart := time.Now()
-	beginChildStart()
-	var memCall *memoryCall
-	runErr := cmd.Start()
-	if runErr != nil {
-		abortChildStart()
-	} else {
-		pid := cmd.Process.Pid
-		trackChild(pid)
-		r.cpuWatch.watch(pid, lease)
-		memCall = r.memGuard.track(pid, entry.ToolName, execLog)
-		lease.memoryAdmitted()
-		runErr = cmd.Wait()
-		r.memGuard.untrack(pid)
-		r.cpuWatch.unwatch(pid)
-		untrackChild(pid)
-	}
+	memCall, runErr := r.runToolProcess(cmd, lease, disk, entry.ToolName, execLog)
 	lease.YieldCompute()
 	timedOut := execCtx.Err() == context.DeadlineExceeded
 	execElapsed := time.Since(execStart)
@@ -751,7 +905,7 @@ func (r *SandboxRunner) Execute(
 
 	redactedStderr := redactSensitive(stderr.String())
 
-	logCapturedStderr(execLog, entry.isOurs(), redactedStderr, stderr.Dropped())
+	logCapturedStderr(execLog, entry.logsInFull(), redactedStderr, stderr.Dropped())
 	if stdout.bytes > 0 {
 		execLog.Debug("tool stdout discarded", "bytes", stdout.bytes)
 	}
@@ -762,6 +916,16 @@ func (r *SandboxRunner) Execute(
 			Message: fmt.Sprintf("tool %q was stopped because the tool runtime was close to its memory limit "+
 				"and this call was using the most memory. If other calls were running, run fewer at the same "+
 				"time; if it ran alone, it needs more memory than the tool runtime has", entry.ToolName),
+			StderrTail: stderrTail(redactedStderr),
+		}
+	}
+
+	if r.diskGuard.stopped(disk) && runErr != nil {
+		return nil, &remotetool.InvokeError{
+			Code: remotetool.ErrToolDiskExceeded,
+			Message: fmt.Sprintf("tool %q was stopped because its working directory grew past the %d MiB per-call disk limit "+
+				"above the space used before it started. A retry writes the same files and fails the same way: the tool must "+
+				"write less, or an operator must raise the limit", entry.ToolName, r.cfg.PerCallDiskLimitMB),
 			StderrTail: stderrTail(redactedStderr),
 		}
 	}
@@ -780,26 +944,104 @@ func (r *SandboxRunner) Execute(
 		return nil, classifyRunError(entry.ToolName, runErr, redactedStderr)
 	}
 
-	return r.finishResult(ctx, toolCall{params: params, entry: entry, artifactSvc: artifactSvc, log: execLog}, resultFile, outputDir, execTime)
+	call.volumes = synced
+	call.sandboxSpan = sandboxSpan
+	call.sandboxStart = sandboxStart
+	return r.finishResult(ctx, call, execTime)
+}
+
+func (r *SandboxRunner) setupToolIPC(
+	call toolCall, lease *slotLease, workDir string,
+) (string, *IPCServer, *remotetool.InvokeError) {
+	if r.llmCall == nil {
+		return "", nil, nil
+	}
+	params, entry := call.params, call.entry
+	ipcSocket := r.ipcSocketPath(workDir)
+	modelAlias, aliasErr := toolConfigModelAlias(params.ToolConfig)
+	if aliasErr != nil {
+		return "", nil, &remotetool.InvokeError{
+			Code:    remotetool.ErrInternalError,
+			Message: aliasErr.Error(),
+		}
+	}
+
+	llmWithYield := func(cbCtx context.Context, comp, sys, user string, temp float64) (string, error) {
+		lease.YieldCompute()
+		defer lease.ResumeCompute(cbCtx)
+		return r.llmCall(cbCtx, modelAlias, comp, params, sys, user, temp)
+	}
+	chatModels, modelsErr := toolConfigChatModels(params.ToolConfig, r.chatModelChoice, r.toolModelAlias)
+	if modelsErr != nil {
+		return "", nil, &remotetool.InvokeError{Code: remotetool.ErrInternalError, Message: modelsErr.Error()}
+	}
+	ipcServer, ipcErr := NewIPCServer(ipcSocket, llmWithYield, entry.ToolName, r.logger)
+	if ipcErr != nil {
+		call.log.Warn("IPC server creation failed; in-tool LLM calls will be unavailable for this invocation",
+			"error", ipcErr, "workDir", workDir)
+		return "", nil, nil
+	}
+	if r.llmChat != nil {
+		ipcServer.SetChat(func(cbCtx context.Context, comp, model string, req *llm.ChatRequest) (*llm.ChatResponse, error) {
+			chatChoice, pickErr := chatModels.pick(model)
+			if pickErr != nil {
+				return nil, pickErr
+			}
+			lease.YieldCompute()
+			defer lease.ResumeCompute(cbCtx)
+			return r.llmChat(cbCtx, chatChoice, comp, params, req)
+		})
+	}
+	if r.speech != nil {
+		ipcServer.SetSpeech(func(cbCtx context.Context, comp string, req *llm.SpeechRequest) (*llm.SpeechResponse, error) {
+			lease.YieldCompute()
+			defer lease.ResumeCompute(cbCtx)
+			return r.speech(cbCtx, comp, params, req)
+		})
+	}
+	return ipcSocket, ipcServer, nil
+}
+
+func (r *SandboxRunner) runToolProcess(cmd *exec.Cmd, lease *slotLease, disk *diskCall, toolName string, logger *slog.Logger) (*memoryCall, error) {
+	beginChildStart()
+	if err := cmd.Start(); err != nil {
+		abortChildStart()
+		return nil, err
+	}
+	pid := cmd.Process.Pid
+	trackChild(pid)
+	r.cpuWatch.watch(pid, lease)
+	memCall := r.memGuard.track(pid, toolName, logger)
+	r.diskGuard.watch(disk, pid)
+	lease.memoryAdmitted()
+	err := cmd.Wait()
+	r.diskGuard.unwatch(disk)
+	r.memGuard.untrack(pid)
+	r.cpuWatch.unwatch(pid)
+	untrackChild(pid)
+	return memCall, err
 }
 
 type toolCall struct {
-	params      *remotetool.InvokeParams
-	entry       *ManifestEntry
-	artifactSvc *artifact.ScopedService
-	log         *slog.Logger
+	params       *remotetool.InvokeParams
+	entry        *ManifestEntry
+	artifactSvc  *artifact.ScopedService
+	log          *slog.Logger
+	workDir      *os.File
+	volumes      []syncedVolume
+	sandboxSpan  trace.Span
+	sandboxStart time.Time
 }
 
 func (r *SandboxRunner) finishResult(
 	ctx context.Context,
 	call toolCall,
-	resultFile, outputDir string,
 	execTime int64,
 ) (*remotetool.InvokeResult, *remotetool.InvokeError) {
 	params, entry, artifactSvc, execLog := call.params, call.entry, call.artifactSvc, call.log
-	resultData, err := os.ReadFile(resultFile)
+	resultData, err := readResultFile(call.workDir)
 	if err != nil {
-		execLog.Error("subprocess exited without result.json", append(userDataFailureAttrs(err), "elapsed_ms", execTime)...)
+		execLog.Error("reading result.json failed", append(userDataFailureAttrs(err), "elapsed_ms", execTime)...)
 		return nil, newInvokeError(remotetool.ErrExecutionError, "reading result.json: %v", err)
 	}
 
@@ -808,6 +1050,8 @@ func (r *SandboxRunner) finishResult(
 		execLog.Error("result.json parse failed", append(userDataFailureAttrs(err), "elapsed_ms", execTime)...)
 		return nil, newInvokeError(remotetool.ErrExecutionError, "parsing result.json: %v", err)
 	}
+	relayToolSpans(call.sandboxSpan, call.sandboxStart, result, execLog)
+	endSpan(call.sandboxSpan)
 
 	if result.Error != "" {
 		return nil, &remotetool.InvokeError{
@@ -817,16 +1061,16 @@ func (r *SandboxRunner) finishResult(
 	}
 
 	toolResult := r.normalizeToolResult(result.Result)
+	warnToolReportedDiskFull(execLog, params, toolResult)
+	volumeOutcomes := r.saveObjectVolumes(ctx, params, call.volumes, call.workDir.Name(), toolResult, execLog)
+	markVolumesNotSaved(toolResult, volumeOutcomes)
 	declaredMeta := extractDeclaredMeta(toolResult)
 
 	spillOversizedResult(ctx, toolResult, artifactSvc,
 		params.AppName, params.UserID, params.SessionID,
 		entry.ToolName, r.cfg.ToolOutputLLMReturnMaxBytes, execLog)
 
-	createdArtifacts, failedArtifacts, collectErr := r.collectOutputArtifacts(ctx, params, artifactSvc, outputDir, declaredMeta, execLog)
-	if collectErr != nil {
-		execLog.Error("failed to collect output artifacts", userDataFailureAttrs(collectErr)...)
-	}
+	createdArtifacts, failedArtifacts := r.collectOutputArtifacts(ctx, params, artifactSvc, call.workDir, declaredMeta, execLog)
 	if len(failedArtifacts) > 0 {
 		markEnvelopeArtifactFailure(toolResult, failedArtifacts)
 	}
@@ -836,6 +1080,7 @@ func (r *SandboxRunner) finishResult(
 		ExecutionTimeMs:  execTime,
 		TimedOut:         false,
 		CreatedArtifacts: createdArtifacts,
+		Volumes:          volumeOutcomes,
 	}, nil
 }
 
@@ -846,12 +1091,11 @@ func markEnvelopeArtifactFailure(toolResult map[string]any, failed []failedOutpu
 	if s, _ := toolResult["status"].(string); s == "" || s == "success" {
 		toolResult["status"] = "partial"
 	}
-	names := make([]string, 0, len(failed))
+	details := make([]string, 0, len(failed))
 	for _, f := range failed {
-		names = append(names, f.Filename)
+		details = append(details, fmt.Sprintf("%q (%s)", f.Filename, f.Err))
 	}
-	note := fmt.Sprintf("Failed to save artifact(s) to the store: %s. The data was not persisted.",
-		strings.Join(names, ", "))
+	note := fmt.Sprintf("Did not save artifact(s): %s", strings.Join(details, ", "))
 	if msg, _ := toolResult["message"].(string); msg != "" {
 		toolResult["message"] = msg + " " + note
 	} else {
@@ -889,12 +1133,7 @@ func (r *SandboxRunner) preloadArtifacts(
 	if artifactSvc != nil && len(params.ArtifactReferences) > 0 {
 		for paramName, ref := range params.ArtifactReferences {
 			loc := artifactSvc.Resolve(params.AppName, params.UserID, params.SessionID, ref.Filename)
-			var verPtr *int
-			if ref.Version >= 0 {
-				v := ref.Version
-				verPtr = &v
-			}
-			data, mimeType, err := artifactSvc.Inner.Load(ctx, loc, verPtr)
+			data, mimeType, err := artifactSvc.Inner.Load(ctx, loc, artifactReferenceVersion(ref))
 			if err != nil {
 				return nil, nil, newInvokeError(remotetool.ErrArtifactError, "loading artifact %q: %v", ref.Filename, err)
 			}
@@ -1006,6 +1245,19 @@ func (r *SandboxRunner) warnUnresolvedDispatchName(entry *ManifestEntry, execLog
 	}
 	execLog.Warn("dispatching an owner-prefixed tool name that --schema never confirmed; the subprocess may not recognise it",
 		"bareHalf", bare)
+}
+
+func writeRunnerArgs(argsFile string, args *runnerArgs, logger *slog.Logger) *remotetool.InvokeError {
+	argsData, err := json.Marshal(args)
+	if err != nil {
+		logger.Error("sandbox setup: marshaling runner_args.json failed", "error", err)
+		return newInvokeError(remotetool.ErrInternalError, "marshal runner_args.json: %v", err)
+	}
+	if err := os.WriteFile(argsFile, argsData, 0o600); err != nil {
+		logger.Error("sandbox setup: writing runner_args.json failed", "error", err)
+		return newInvokeError(remotetool.ErrInternalError, "write runner_args.json: %v", err)
+	}
+	return nil
 }
 
 func (r *SandboxRunner) buildRunnerArgs(
@@ -1173,23 +1425,8 @@ func interpreterExists(interp string) bool {
 	return err == nil
 }
 
-func applyDirectEnv(cmd *exec.Cmd, entry *ManifestEntry, workDir, proxyURL string) {
-	_, tmp := scratchEnv(workDir)
-	env := envWithPythonPath(PythonPathFor(entry.ToolDir))
-	env = append(env, "_SAM_SANDBOX_LIGHT=1", "PYTHONDONTWRITEBYTECODE=1", "PYTHONNOUSERSITE=1",
-		"TMPDIR="+tmp, "TMP="+tmp, "TEMP="+tmp)
-	if proxyURL != "" {
-		proxyHostPort := strings.TrimPrefix(proxyURL, "http://")
-		env = append(env,
-			"HTTP_PROXY="+proxyURL,
-			"HTTPS_PROXY="+proxyURL,
-			"http_proxy="+proxyURL,
-			"https_proxy="+proxyURL,
-			"NO_PROXY="+proxyHostPort,
-			"no_proxy="+proxyHostPort,
-		)
-	}
-	cmd.Env = env
+func applyDirectEnv(cmd *exec.Cmd, entry *ManifestEntry, workDir, proxyURL string, passthrough []string) {
+	cmd.Env = directToolEnv(workDir, PythonPathFor(entry.ToolDir), proxyURL, passthrough)
 	cmd.Dir = workDir
 	applyProcGroup(cmd)
 	hideConsoleWindow(cmd)
@@ -1216,32 +1453,91 @@ func (r *SandboxRunner) buildPrlimitOnlyCommand(ctx context.Context, entry *Mani
 		cmd = exec.CommandContext(ctx, argv[0], argv[1:]...)
 	}
 
-	applyDirectEnv(cmd, entry, workDir, proxyURL)
+	applyDirectEnv(cmd, entry, workDir, proxyURL, r.cfg.ToolEnvPassthrough)
 	return cmd
 }
 
 func (r *SandboxRunner) buildDirectCommand(ctx context.Context, entry *ManifestEntry, toolArgs []string, workDir, proxyURL string) *exec.Cmd {
 	argv := buildToolArgv(entry, toolArgs)
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	applyDirectEnv(cmd, entry, workDir, proxyURL)
+	applyDirectEnv(cmd, entry, workDir, proxyURL, r.cfg.ToolEnvPassthrough)
 	return cmd
 }
 
-func federatedTokenDir(logger *slog.Logger) (string, error) {
-	file := os.Getenv(llm.AzureFederatedTokenFileEnv)
+var workloadIdentityTokenFileEnvs = []string{
+	llm.AzureFederatedTokenFileEnv,
+	"AWS_WEB_IDENTITY_TOKEN_FILE",
+	"AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+}
+
+func workloadIdentityTokenDirs(logger *slog.Logger) ([]string, error) {
+	var dirs []string
+	for _, name := range workloadIdentityTokenFileEnvs {
+		dir, err := tokenFileDir(name, logger)
+		if err != nil {
+			return nil, err
+		}
+		if dir != "" && !slices.Contains(dirs, dir) {
+			dirs = append(dirs, dir)
+		}
+	}
+	return dirs, nil
+}
+
+func tokenFileDir(envName string, logger *slog.Logger) (string, error) {
+	file := os.Getenv(envName)
 	if file == "" {
 		return "", nil
 	}
 	dir, err := filepath.EvalSymlinks(filepath.Dir(file))
 	if err != nil {
 		logger.Warn("federated token directory not masked in tool sandbox",
-			"dir", filepath.Dir(file), "error", err)
+			"env", envName, "dir", filepath.Dir(file), "error", err)
 		return "", nil
 	}
 	if dir == string(filepath.Separator) {
-		return "", fmt.Errorf("%s must be in its own directory, not the filesystem root, so the tool sandbox can hide it", llm.AzureFederatedTokenFileEnv)
+		return "", fmt.Errorf("%s must be in its own directory, not the filesystem root, so the tool sandbox can hide it", envName)
 	}
 	return dir, nil
+}
+
+var secretMountRoots = []string{"/var/run/secrets", "/run/secrets"}
+
+var errBindUnderSecretRoot = errors.New("bwrap mount point is under a secrets directory the tool sandbox hides")
+
+func mountedSecretRoots(logger *slog.Logger) (masked, names []string) {
+	for _, root := range secretMountRoots {
+		real, err := filepath.EvalSymlinks(root)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		var info fs.FileInfo
+		if err == nil {
+			info, err = os.Stat(real)
+		}
+		if err != nil {
+			logger.Warn("secret mount root not masked in tool sandbox", "root", root, "error", err)
+			continue
+		}
+		if !info.IsDir() {
+			continue
+		}
+		names = append(names, root)
+		if !slices.Contains(masked, real) {
+			masked = append(masked, real)
+			names = append(names, real)
+		}
+	}
+	return masked, names
+}
+
+func checkBindsOutsideSecretRoots(dests, secretRootNames []string) error {
+	for _, dest := range dests {
+		if dest != "" && underAnyPrefix(dest, secretRootNames) {
+			return fmt.Errorf("%w: %q (mount it somewhere else, such as under /tmp)", errBindUnderSecretRoot, dest)
+		}
+	}
+	return nil
 }
 
 const bwrapSetenv = "--setenv"
@@ -1283,6 +1579,11 @@ func (r *SandboxRunner) buildBwrapCommand(ctx context.Context, entry *ManifestEn
 	}
 	cmdArgs = append(cmdArgs, bwrapFlagBind, workDir, workDir)
 
+	secretRoots, secretRootNames := mountedSecretRoots(logger)
+	for _, root := range secretRoots {
+		cmdArgs = append(cmdArgs, bwrapFlagTmpfs, root, "--remount-ro", root)
+	}
+
 	cmdArgs = maskVolumeRoot(cmdArgs, r.volumeSvc)
 	cmdArgs = appendVolumeMounts(cmdArgs, volumes)
 
@@ -1307,47 +1608,34 @@ func (r *SandboxRunner) buildBwrapCommand(ctx context.Context, entry *ManifestEn
 		bindDests = append(bindDests, em.MountPath)
 	}
 
-	dir, err := federatedTokenDir(logger)
+	tokenDirs, err := workloadIdentityTokenDirs(logger)
 	if err != nil {
-		return nil, fmt.Errorf("tool %q: %w", entry.ToolName, err)
+		return nil, wrapToolError(entry.ToolName, err)
 	}
-	if dir != "" {
-		cmdArgs = append(cmdArgs, bwrapFlagTmpfs, dir, "--remount-ro", dir)
+	for _, dir := range tokenDirs {
+		if !underAnyPrefix(dir, secretRoots) {
+			cmdArgs = append(cmdArgs, bwrapFlagTmpfs, dir, "--remount-ro", dir)
+		}
 	}
 
+	if err := checkBindsOutsideSecretRoots(bindDests, secretRootNames); err != nil {
+		return nil, wrapToolError(entry.ToolName, err)
+	}
 	if err := checkBindMountPoints(bindDests, writableBwrapPrefixes(profile, workDir)); err != nil {
-		return nil, fmt.Errorf("tool %q: %w", entry.ToolName, err)
+		return nil, wrapToolError(entry.ToolName, err)
 	}
 
 	cmdArgs = append(cmdArgs, "--chdir", workDir)
 
 	home, tmp := scratchEnv(workDir)
 	cmdArgs = append(cmdArgs, "--clearenv")
-	cmdArgs = append(cmdArgs,
-		bwrapSetenv, "PATH", "/usr/local/bin:/usr/bin:/bin",
-		bwrapSetenv, "HOME", home,
-		bwrapSetenv, "TMPDIR", tmp,
-		bwrapSetenv, "TMP", tmp,
-		bwrapSetenv, "TEMP", tmp,
-		bwrapSetenv, "LANG", "C.UTF-8",
-		bwrapSetenv, "_SAM_SANDBOX_LIGHT", "1",
-		bwrapSetenv, "PYTHONDONTWRITEBYTECODE", "1",
-		bwrapSetenv, "PYTHONNOUSERSITE", "1",
-	)
+	pythonPath := ""
 	if hasPythonLayer(entry.ToolDir) {
-		cmdArgs = append(cmdArgs, bwrapSetenv, "PYTHONPATH", PythonPathFor(entry.ToolDir))
+		pythonPath = PythonPathFor(entry.ToolDir)
 	}
-
-	if proxyURL != "" {
-		proxyHostPort := strings.TrimPrefix(proxyURL, "http://")
-		cmdArgs = append(cmdArgs,
-			bwrapSetenv, "HTTP_PROXY", proxyURL,
-			bwrapSetenv, "HTTPS_PROXY", proxyURL,
-			bwrapSetenv, "http_proxy", proxyURL,
-			bwrapSetenv, "https_proxy", proxyURL,
-			bwrapSetenv, "NO_PROXY", proxyHostPort,
-			bwrapSetenv, "no_proxy", proxyHostPort,
-		)
+	for _, kv := range toolEnv("/usr/local/bin:/usr/bin:/bin", home, tmp, pythonPath, proxyURL) {
+		k, v, _ := strings.Cut(kv, "=")
+		cmdArgs = append(cmdArgs, bwrapSetenv, k, v)
 	}
 
 	var seccompFile *os.File
@@ -1435,21 +1723,34 @@ func (r *SandboxRunner) collectOutputArtifacts(
 	ctx context.Context,
 	params *remotetool.InvokeParams,
 	artifactSvc *artifact.ScopedService,
-	outputDir string,
+	workDir *os.File,
 	declaredMeta map[string]declaredArtifactMeta,
 	logger *slog.Logger,
-) ([]remotetool.CreatedArtifact, []failedOutputArtifact, error) {
+) ([]remotetool.CreatedArtifact, []failedOutputArtifact) {
 	if artifactSvc == nil {
-		return nil, nil, nil
+		return nil, nil
 	}
 
-	entries, err := os.ReadDir(outputDir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil, nil
-		}
-		return nil, nil, fmt.Errorf("read output artifact dir: %w", err)
+	const outputName = "output"
+	outputDir, err := openArtifactEntry(workDir, outputName, true)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
 	}
+	if err != nil {
+		logger.Warn("opening output artifact directory", outputArtifactFailureAttrs(outputName, err)...)
+		reason := "could not open the output directory"
+		if isLinkRefusal(err) {
+			reason += " without following symbolic links"
+		}
+		return nil, []failedOutputArtifact{{Filename: outputName, Err: reason}}
+	}
+	defer func() { _ = outputDir.Close() }()
+	entries, err := outputDir.ReadDir(-1)
+	if err != nil {
+		logger.Warn("reading output artifact directory", outputArtifactFailureAttrs(outputName, err)...)
+		return nil, []failedOutputArtifact{{Filename: outputName, Err: "could not list the output directory"}}
+	}
+	slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
 
 	var created []remotetool.CreatedArtifact
 	var failed []failedOutputArtifact
@@ -1457,14 +1758,12 @@ func (r *SandboxRunner) collectOutputArtifacts(
 		if e.IsDir() {
 			continue
 		}
-		filePath := filepath.Join(outputDir, e.Name())
-		data, err := os.ReadFile(filePath)
+		data, err := readOutputArtifact(outputDir, e)
 		if err != nil {
-			logger.Error("reading output artifact", outputArtifactFailureAttrs(e.Name(), err)...)
-			failed = append(failed, failedOutputArtifact{Filename: e.Name(), Err: err.Error()})
+			logger.Warn("reading output artifact", outputArtifactFailureAttrs(e.Name(), err)...)
+			failed = append(failed, failedOutputArtifact{Filename: e.Name(), Err: outputArtifactReadReason(err)})
 			continue
 		}
-		info, _ := e.Info()
 		meta := declaredMeta[e.Name()]
 		mimeType := meta.MIMEType
 		if mimeType == "" {
@@ -1479,22 +1778,121 @@ func (r *SandboxRunner) collectOutputArtifacts(
 			}, r.logger)
 		if saveErr != nil {
 			logger.Error("saving output artifact", outputArtifactFailureAttrs(e.Name(), saveErr)...)
-			failed = append(failed, failedOutputArtifact{Filename: e.Name(), Err: saveErr.Error()})
+			failed = append(failed, failedOutputArtifact{Filename: e.Name(), Err: "could not write to the artifact store"})
 			continue
 		}
 
-		ca := remotetool.CreatedArtifact{
-			Filename: e.Name(),
-			Version:  saveRes.DataVersion,
-			MIMEType: mimeType,
-		}
-		if info != nil {
-			ca.SizeBytes = info.Size()
-		}
-		created = append(created, ca)
+		created = append(created, remotetool.CreatedArtifact{
+			Filename:  e.Name(),
+			Version:   saveRes.DataVersion,
+			MIMEType:  mimeType,
+			SizeBytes: int64(len(data)),
+		})
 	}
 
-	return created, failed, nil
+	return created, failed
+}
+
+const maxOutputArtifactBytes = 100 << 20
+
+var (
+	errOutputArtifactNotRegular = errors.New("symbolic links and special files are refused")
+	errOutputArtifactTooLarge   = fmt.Errorf("file is larger than the %d MiB output artifact limit", maxOutputArtifactBytes>>20)
+)
+
+func isLinkRefusal(err error) bool {
+	return errors.Is(err, syscall.ELOOP) || errors.Is(err, errOutputArtifactNotRegular)
+}
+
+func outputArtifactReadReason(err error) string {
+	switch {
+	case errors.Is(err, errOutputArtifactNotRegular):
+		return errOutputArtifactNotRegular.Error()
+	case errors.Is(err, errOutputArtifactTooLarge):
+		return errOutputArtifactTooLarge.Error()
+	case errors.Is(err, syscall.ELOOP):
+		return "could not read a regular file without following symbolic links"
+	default:
+		return "could not read the file"
+	}
+}
+
+func readOutputArtifact(outputDir *os.File, entry os.DirEntry) ([]byte, error) {
+	if !entry.Type().IsRegular() {
+		return nil, errOutputArtifactNotRegular
+	}
+	file, err := openArtifactEntry(outputDir, entry.Name(), false)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errOutputArtifactNotRegular
+	}
+	if info.Size() > maxOutputArtifactBytes {
+		return nil, errOutputArtifactTooLarge
+	}
+	return readCapped(file, info.Size(), maxOutputArtifactBytes)
+}
+
+func readCapped(r io.Reader, size, limit int64) ([]byte, error) {
+	data, err := readSized(io.LimitReader(r, limit+1), size)
+	if err == nil && int64(len(data)) > limit {
+		return nil, errOutputArtifactTooLarge
+	}
+	return data, err
+}
+
+const (
+	resultFileName     = "result.json"
+	maxResultFileBytes = 64 << 20
+)
+
+var (
+	errResultFileNotRegular = errors.New("result.json is not a regular file")
+	errResultFileTooLarge   = fmt.Errorf("result.json is larger than %d MiB", maxResultFileBytes>>20)
+)
+
+func readResultFile(workDir *os.File) ([]byte, error) {
+	file, err := openArtifactEntry(workDir, resultFileName, false)
+	if errors.Is(err, errOutputArtifactNotRegular) {
+		return nil, errResultFileNotRegular
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errResultFileNotRegular
+	}
+	if info.Size() > maxResultFileBytes {
+		return nil, errResultFileTooLarge
+	}
+	data, err := readSized(io.LimitReader(file, maxResultFileBytes+1), info.Size())
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxResultFileBytes {
+		return nil, errResultFileTooLarge
+	}
+	return data, nil
+}
+
+func readSized(r io.Reader, size int64) ([]byte, error) {
+	var buf bytes.Buffer
+	buf.Grow(int(size) + bytes.MinRead)
+	if _, err := buf.ReadFrom(r); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 type failedOutputArtifact struct {
@@ -1557,12 +1955,25 @@ func (r *SandboxRunner) normalizeToolResult(raw any) map[string]any {
 
 const maxUnixSocketPath = 104
 
-func (r *SandboxRunner) ipcSocketPath(workDir, taskID string) string {
+func (r *SandboxRunner) ipcSocketPath(workDir string) string {
 	natural := filepath.Join(workDir, "ipc.sock")
 	if len(natural) < maxUnixSocketPath {
 		return natural
 	}
-	return os.TempDir() + string(filepath.Separator) + fmt.Sprintf("sam-ipc-%s.sock", taskID)
+	workDirSum := sha256.Sum256([]byte(workDir))
+	return filepath.Join(os.TempDir(), fmt.Sprintf("sam-ipc-%x.sock", workDirSum[:8]))
+}
+
+func (r *SandboxRunner) refuseVolumesWhenOff(params *remotetool.InvokeParams, entry *ManifestEntry) *remotetool.InvokeError {
+	if !r.volumesOff || len(params.VolumeBindings) == 0 {
+		return nil
+	}
+	r.logger.Warn("volume binding refused: the volumes feature flag is off on this tool runtime",
+		"tool", entry.ToolName,
+		"corrID", params.TaskID,
+		"traceID", params.TraceID,
+		"bindings", len(params.VolumeBindings))
+	return newInvokeError(remotetool.ErrVolumeError, "volumes are turned off on this tool runtime, so %s did not run; set SAM_FEATURE_VOLUMES=true on the STR and the AWE to use volumes", entry.ToolName)
 }
 
 func (r *SandboxRunner) resolveVolumes(ctx context.Context, params *remotetool.InvokeParams, entry *ManifestEntry, logger *slog.Logger) ([]resolvedVolume, *remotetool.InvokeError) {
@@ -1600,22 +2011,26 @@ func (r *SandboxRunner) resolveVolumes(ctx context.Context, params *remotetool.I
 
 		_ = r.volumeSvc.RecordAccess(ctx, binding.VolumeID)
 
-		postureLog := r.logger.Debug
-		if binding.AllowExec {
-			postureLog = r.logger.Info
-		}
-		postureLog("volume mount posture",
-			"taskID", params.TaskID,
-			"tool", params.ToolName,
-			"volumeID", binding.VolumeID,
-			"mountPath", binding.MountPath,
-			"readonly", binding.ReadOnly,
-			"allowExec", binding.AllowExec,
-			"enforced", false)
+		logVolumeMountPosture(logger, params, binding)
 
 		resolved = append(resolved, rv)
 	}
 	return resolved, nil
+}
+
+func logVolumeMountPosture(logger *slog.Logger, params *remotetool.InvokeParams, binding remotetool.VolumeBinding) {
+	postureLog := logger.Debug
+	if binding.AllowExec {
+		postureLog = logger.Info
+	}
+	postureLog("volume mount posture",
+		"taskID", params.TaskID,
+		"tool", params.ToolName,
+		"volumeID", binding.VolumeID,
+		"mountPath", binding.MountPath,
+		"readonly", binding.ReadOnly,
+		"allowExec", binding.AllowExec,
+		"enforced", false)
 }
 
 const volumeModeReadOnly = "readonly"
@@ -1630,6 +2045,46 @@ func volumeModeFromManifest(entry *ManifestEntry, mountPath string) string {
 		}
 	}
 	return ""
+}
+
+func (r *SandboxRunner) lacksVolumeStoreFor(params *remotetool.InvokeParams) bool {
+	return len(params.VolumeBindings) > 0 && !r.objectVolumes.configured() && r.volumeSvc == nil
+}
+
+const noVolumeStoreMessage = "this tool runtime has no volume store configured, so it cannot run a call bound to a volume"
+
+func (r *SandboxRunner) refuseCallWithoutVolumeStore(params *remotetool.InvokeParams, logger *slog.Logger) *remotetool.InvokeError {
+	if !r.lacksVolumeStoreFor(params) {
+		return nil
+	}
+	logger.Warn("volume call refused: this tool runtime has no volume store configured",
+		"taskID", params.TaskID, "bindings", len(params.VolumeBindings))
+	return newInvokeError(remotetool.ErrVolumeError, "%s", noVolumeStoreMessage)
+}
+
+func warnToolReportedDiskFull(logger *slog.Logger, params *remotetool.InvokeParams, toolResult map[string]any) {
+	code, _ := toolResult["error_code"].(string)
+	message, _ := toolResult["message"].(string)
+	if code != string(remotetool.ErrVolumeError) || message != remotetool.VolumeDiskFullMessage {
+		return
+	}
+	volumeIDs := make([]string, 0, len(params.VolumeBindings))
+	for _, binding := range params.VolumeBindings {
+		volumeIDs = append(volumeIDs, binding.VolumeID)
+	}
+	logger.Warn("tool reported the tool runtime's disk is full", "taskID", params.TaskID, "volumeIDs", volumeIDs)
+}
+
+func (r *SandboxRunner) mountVolumes(ctx context.Context, params *remotetool.InvokeParams, entry *ManifestEntry, synced []syncedVolume, logger *slog.Logger) ([]resolvedVolume, func(), *remotetool.InvokeError) {
+	volumes := syncedVolumeMounts(synced)
+	if len(params.VolumeBindings) > 0 && !r.objectVolumes.configured() && r.volumeSvc != nil {
+		resolved, err := r.resolveVolumes(ctx, params, entry, logger)
+		if err != nil {
+			return nil, nil, err
+		}
+		volumes = resolved
+	}
+	return volumes, func() { r.releaseVolumeLocks(ctx, params.TaskID, volumes, logger) }, nil
 }
 
 func (r *SandboxRunner) releaseVolumeLocks(ctx context.Context, taskID string, volumes []resolvedVolume, logger *slog.Logger) {
@@ -1822,4 +2277,8 @@ func artifactNotFoundMessage(ref remotetool.ArtifactReference) string {
 		return fmt.Sprintf(remotetool.ArtifactLatestNotFoundFormat, ref.Filename)
 	}
 	return fmt.Sprintf(remotetool.ArtifactVersionNotFoundFormat, ref.Filename, ref.Version)
+}
+
+func wrapToolError(toolName string, err error) error {
+	return fmt.Errorf("tool %q: %w", toolName, err)
 }

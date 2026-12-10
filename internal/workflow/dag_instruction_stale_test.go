@@ -13,6 +13,7 @@ import (
 )
 
 func TestBuildRequestParts_StaleInstructionShipsVerbatimAndWarnsOnce(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "a", Type: "agent", AgentName: "agentA",
 			Instruction: "Process {{prev.output.missing}} now"},

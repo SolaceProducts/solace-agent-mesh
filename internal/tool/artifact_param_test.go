@@ -8,6 +8,7 @@ package tool
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
@@ -534,13 +535,14 @@ func TestDispatchCodesAMissingArtifact(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := []struct {
-		name string
-		args string
-		want string
+		name     string
+		args     string
+		want     string
+		wantHint string
 	}{
-		{"missing artifact", `{"file":"nonexistent.txt"}`, taxonomy.ErrorCodeArtifactNotFound},
-		{"missing version", `{"file":"data.txt:7"}`, taxonomy.ErrorCodeArtifactNotFound},
-		{"wrong shape", `{"file":42}`, ""},
+		{"missing artifact", `{"file":"nonexistent.txt"}`, taxonomy.ErrorCodeArtifactNotFound, artifactNotSavedHint},
+		{"missing version", `{"file":"data.txt:7"}`, taxonomy.ErrorCodeArtifactNotFound, ""},
+		{"wrong shape", `{"file":42}`, "", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -553,6 +555,9 @@ func TestDispatchCodesAMissingArtifact(t *testing.T) {
 			}
 			if r.ErrorCode != tc.want {
 				t.Errorf("ErrorCode = %q, want %q", r.ErrorCode, tc.want)
+			}
+			if got := strings.Contains(r.Message, artifactNotSavedHint); got != (tc.wantHint != "") {
+				t.Errorf("Message = %q, contains the default not-saved hint = %v, want %v", r.Message, got, tc.wantHint != "")
 			}
 		})
 	}

@@ -6,6 +6,7 @@
 package coder
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -74,6 +75,25 @@ func TestStructuredResultIsForcedAtStepLimitAndMissingOneIsPartial(t *testing.T)
 	data, _ := res["data"].(map[string]any)
 	if res["status"] != "partial" || data["result"] != nil {
 		t.Errorf("status=%v data=%v", res["status"], data)
+	}
+}
+
+func TestAForcedResultIsAskedForWithoutReasoning(t *testing.T) {
+	m := &scriptedModel{replies: []sdk.ChatResult{
+		toolTurn(call("1", "glob", map[string]any{"pattern": "*"})),
+		toolTurn(call("2", submitResultTool, map[string]any{"verdict": "safe", "reasons": []any{"none"}})),
+	}}
+	ws := t.TempDir()
+	_, err := Run(context.Background(), Options{Mode: ModeImplement, Dir: ws, RepoRoot: ws, Task: "assess",
+		OutputSchema: verdictSchema, MaxSteps: 1, ReasoningEffort: "medium", Chat: m.chat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.opts[0].ReasoningEffort != "medium" {
+		t.Errorf("a normal step asked with reasoning %q", m.opts[0].ReasoningEffort)
+	}
+	if final := m.opts[1]; final.ToolChoice != "required" || final.ReasoningEffort != "" {
+		t.Errorf("the forced step asked with tool_choice %q and reasoning %q", final.ToolChoice, final.ReasoningEffort)
 	}
 }
 

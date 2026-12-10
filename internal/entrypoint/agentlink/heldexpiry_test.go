@@ -23,6 +23,7 @@ import (
 )
 
 func TestAHeldFrameChosenForAClosedConnectionReachesAnotherOpenOneWithoutANewJoin(t *testing.T) {
+	t.Parallel()
 	r, a := connectedRig(t, nil)
 	r.taskOn(a, "T1", nil)
 	b := r.connect()
@@ -49,6 +50,7 @@ func TestAHeldFrameChosenForAClosedConnectionReachesAnotherOpenOneWithoutANewJoi
 }
 
 func TestAHeldFrameItsConnectionClaimedAndCouldNotWriteReachesAnotherOpenOne(t *testing.T) {
+	t.Parallel()
 	r, a := connectedRig(t, nil)
 	r.taskOn(a, "T1", nil)
 	s := r.adapter.agent(agentName)
@@ -116,6 +118,7 @@ func TestATaskTheAgentNeverAnswersIsAnsweredFailedToItsCallerOnceWhenItExpires(t
 }
 
 func TestAnExpiredTasksRequestDeliveredAgainIsNotRunAgain(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	answers := r.listen(responseTopic("T1"))
 	r.taskOn(c, "T1", nil)
@@ -135,6 +138,7 @@ func TestAnExpiredTasksRequestDeliveredAgainIsNotRunAgain(t *testing.T) {
 }
 
 func TestAnExpiredTaskWhoseAnswerCouldNotBePublishedIsAnsweredByTheNextSweepWithTheSameSequenceNumber(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	answers := r.listen(responseTopic("T1"))
 	r.taskOn(c, "T1", nil)
@@ -200,6 +204,7 @@ func (b *guaranteeRecordingBroker) publishes(topic string) (guaranteed, direct i
 }
 
 func TestARefusalIsPublishedGuaranteedAndTheRequestAcknowledged(t *testing.T) {
+	t.Parallel()
 	var recording *guaranteeRecordingBroker
 	r := newRigOn(t, []any{claimsAgent(nil)}, fakeAuth{}, nil, func(b *trackingBroker) broker.Broker {
 		recording = &guaranteeRecordingBroker{trackingBroker: b, guaranteed: map[string]int{}, direct: map[string]int{}}
@@ -221,6 +226,7 @@ func TestARefusalIsPublishedGuaranteedAndTheRequestAcknowledged(t *testing.T) {
 }
 
 func TestARequestWhoseRefusalCouldNotBePublishedIsReturnedToTheQueueNotAcknowledged(t *testing.T) {
+	t.Parallel()
 	cases := map[string]func(r *rig){
 		"stopped": func(r *rig) {
 			r.stop()
@@ -284,6 +290,7 @@ func settleCounts(m **broker.Message, acks, nacks *atomic.Int32) {
 }
 
 func TestACancelThatCouldNotBeSentToAConnectionIsNotLostToAnAcknowledgement(t *testing.T) {
+	t.Parallel()
 	t.Run("task this replica never delivered", func(t *testing.T) {
 		r := newRig(t, nil, nil)
 		fullOutboxConn(t, r)

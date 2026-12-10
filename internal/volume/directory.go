@@ -6,11 +6,16 @@
 package volume
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -64,30 +69,41 @@ func (s *DirectoryStore) AcquireWriteLock(_ context.Context, id string, holder s
 	defer mu.Unlock()
 
 	lockPath := s.lockPath(id)
+	content := []byte(fmt.Sprintf("%s\n%d", holder, time.Now().Add(maxDuration).Unix()))
 
-	if data, err := os.ReadFile(lockPath); err == nil {
-		var existingHolder string
-		var expiryUnix int64
-		if _, err := fmt.Sscanf(string(data), "%s\n%d", &existingHolder, &expiryUnix); err == nil {
-			if time.Now().Before(time.Unix(expiryUnix, 0)) {
-				return &LockError{
-					VolumeID: id,
-					Holder:   existingHolder,
-					Until:    time.Unix(expiryUnix, 0),
-				}
-			}
+	for range lockAcquireAttempts {
+		created, err := createLockFile(lockPath, content)
+		if err != nil {
+			return fmt.Errorf(acquireWriteLockFailed, err)
+		}
+		if created {
+			removeExpiredRetiredLocks(lockPath)
+			return nil
+		}
+		current, err := os.ReadFile(lockPath)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf(acquireWriteLockFailed, err)
+		}
+		existingHolder, until, parsed := parseLockFile(current)
+		if parsed && time.Now().Before(until) {
+			return &LockError{VolumeID: id, Holder: existingHolder, Until: until}
+		}
+		if !parsed && lockFileYoungerThan(lockPath, lockWriteGrace) {
+			return &LockError{VolumeID: id, Holder: unknownLockHolder, Until: time.Now().Add(lockWriteGrace)}
+		}
+		if err := retireExpiredLockFile(lockPath, current); errors.Is(err, errLockTakenDuringTakeover) {
+			return &LockError{VolumeID: id, Holder: unknownLockHolder, Until: time.Now().Add(lockWriteGrace)}
+		} else if err != nil {
+			return fmt.Errorf(acquireWriteLockFailed, err)
 		}
 	}
-
-	expiry := time.Now().Add(maxDuration)
-	content := fmt.Sprintf("%s\n%d", holder, expiry.Unix())
-	if err := os.WriteFile(lockPath, []byte(content), 0o600); err != nil {
-		return fmt.Errorf("acquire write lock: %w", err)
-	}
-	return nil
+	return &LockError{VolumeID: id, Holder: unknownLockHolder, Until: time.Now()}
 }
 
-func (s *DirectoryStore) ReleaseWriteLock(_ context.Context, id string, _ string) error {
+func (s *DirectoryStore) ReleaseWriteLock(_ context.Context, id string, holder string) error {
 	if err := validateOptID(id); err != nil {
 		return ErrNotFound
 	}
@@ -96,10 +112,114 @@ func (s *DirectoryStore) ReleaseWriteLock(_ context.Context, id string, _ string
 	defer mu.Unlock()
 
 	lockPath := s.lockPath(id)
-	if err := os.Remove(lockPath); err != nil && !os.IsNotExist(err) {
+	current, err := os.ReadFile(lockPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("release write lock: %w", err)
+	}
+	existingHolder, until, parsed := parseLockFile(current)
+	if !parsed {
+		return nil
+	}
+	if existingHolder != holder && time.Now().Before(until) {
+		return ErrNotLockHolder
+	}
+	if err := retireExpiredLockFile(lockPath, current); err != nil {
 		return fmt.Errorf("release write lock: %w", err)
 	}
 	return nil
+}
+
+const (
+	lockAcquireAttempts    = 3
+	acquireWriteLockFailed = "acquire write lock: %w"
+	lockWriteGrace         = 10 * time.Second
+	unknownLockHolder      = "<unknown>"
+)
+
+func createLockFile(path string, content []byte) (bool, error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	_, writeErr := f.Write(content)
+	if closeErr := f.Close(); writeErr == nil {
+		writeErr = closeErr
+	}
+	if writeErr != nil {
+		_ = os.Remove(path)
+		return false, writeErr
+	}
+	return true, nil
+}
+
+func parseLockFile(data []byte) (holder string, until time.Time, ok bool) {
+	holder, expiry, found := strings.Cut(string(data), "\n")
+	if !found || holder == "" {
+		return "", time.Time{}, false
+	}
+	expiryUnix, err := strconv.ParseInt(strings.TrimSpace(expiry), 10, 64)
+	if err != nil {
+		return "", time.Time{}, false
+	}
+	return holder, time.Unix(expiryUnix, 0), true
+}
+
+func lockFileYoungerThan(path string, age time.Duration) bool {
+	info, err := os.Stat(path)
+	return err == nil && time.Since(info.ModTime()) < age
+}
+
+var (
+	errLockTakenDuringTakeover = errors.New("another writer took the lock while a live lock was being put back")
+	renameLockFile             = os.Rename
+)
+
+func retireExpiredLockFile(path string, expired []byte) error {
+	host, _ := os.Hostname()
+	retired := fmt.Sprintf("%s.retired.%s.%d.%d", path, host, os.Getpid(), time.Now().UnixNano())
+	if err := renameLockFile(path, retired); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	moved, err := os.ReadFile(retired)
+	if err == nil && !bytes.Equal(moved, expired) {
+		restored, restoreErr := createLockFile(path, moved)
+		if restoreErr != nil {
+			return restoreErr
+		}
+		if !restored {
+			return errLockTakenDuringTakeover
+		}
+	}
+	if err := os.Remove(retired); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func removeExpiredRetiredLocks(lockPath string) {
+	leftovers, err := filepath.Glob(lockPath + ".retired.*")
+	if err != nil {
+		return
+	}
+	for _, path := range leftovers {
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			continue
+		}
+		if _, until, parsed := parseLockFile(data); parsed && time.Now().Before(until) {
+			continue
+		}
+		_ = os.Remove(path)
+	}
 }
 
 func (s *DirectoryStore) volumeMutex(id string) *sync.Mutex {
@@ -146,8 +266,8 @@ func (s *DirectoryStore) Resolve(_ context.Context, id string) (string, error) {
 	return dp, nil
 }
 
-func (s *DirectoryStore) CleanupExpired(_ context.Context) (int, error) {
-	return 0, nil
+func (s *DirectoryStore) CleanupExpired(_ context.Context) ([]*Volume, error) {
+	return nil, nil
 }
 
 func (s *DirectoryStore) AssociateSession(_ context.Context, _ string, _ string) error {

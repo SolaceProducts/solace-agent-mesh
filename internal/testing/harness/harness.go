@@ -25,6 +25,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent/session"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/agentmemory"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact/filesystem"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact/memory"
@@ -101,6 +102,7 @@ type TestHarness struct {
 	artSvc            *artifact.ScopedService
 	sessSvc           session.Store
 	volSvc            volume.Service
+	agentMemory       *agentmemory.Service
 	embedResolver     *embed.Resolver
 	logger            *slog.Logger
 	t                 *testing.T
@@ -112,6 +114,8 @@ type TestHarness struct {
 	SpendLedger *SpendLedger
 
 	ActivityLog *ActivityLog
+
+	InstrumentBroker bool
 
 	strHarness *strTestHarness
 
@@ -288,6 +292,10 @@ func (h *TestHarness) Setup(ctx context.Context) error {
 		}
 	}
 
+	if h.InstrumentBroker {
+		h.broker = observability.NewInstrumentedBroker(h.broker)
+	}
+
 	if isEnterpriseHTTP {
 		trustCfg := trust.DefaultConfig()
 		trustCfg.Enabled = true
@@ -360,10 +368,13 @@ func (h *TestHarness) Setup(ctx context.Context) error {
 	}
 	h.llmClient = mockllm.NewFIFOClientWithEntries(entries)
 
-	if len(h.scenario.PrimedImageResponses) > 0 || hasImageTools(h.scenario) {
-		h.imageServer = NewMockImageServer(h.scenario.PrimedImageResponses)
+	if len(h.scenario.PrimedImageResponses) > 0 || len(h.scenario.PrimedTranscriptionResponses) > 0 || hasImageTools(h.scenario) {
+		h.imageServer = NewMockImageServer(h.scenario.PrimedImageResponses, h.scenario.PrimedTranscriptionResponses)
 		if h.scenario.MockGeminiMode != "" {
 			h.imageServer.SetGeminiMode(h.scenario.MockGeminiMode)
+		}
+		if err := h.SpendLedger.routeToolModelTo(ctx, h.imageServer.URL(), h.logger); err != nil {
+			return err
 		}
 	}
 
@@ -404,7 +415,11 @@ func (h *TestHarness) Setup(ctx context.Context) error {
 		}
 	}
 	var artInner artifact.Service
-	if h.GatewayMode == "go-http" && (h.scenario.SetupProject != nil || scenarioHasInlineFileBytes(h.scenario)) {
+	var artifactBasePath string
+	if h.GatewayMode == "go-http" && h.scenario.ExpectedRendering != nil && len(h.scenario.ExpectedRendering.Downloads) > 0 {
+		artifactBasePath = h.t.TempDir()
+		artInner = filesystem.New(filepath.Join(artifactBasePath, "artifacts"))
+	} else if h.GatewayMode == "go-http" && (h.scenario.SetupProject != nil || scenarioHasInlineFileBytes(h.scenario)) {
 		artInner = filesystem.New(filepath.Join(os.TempDir(), "sam-test", "artifacts"))
 	} else {
 		artInner = memory.New()
@@ -444,6 +459,11 @@ func (h *TestHarness) Setup(ctx context.Context) error {
 	}
 	for _, key := range h.scenario.FeatureFlags {
 		svc.featuresOverride = withFlagEnabled(svc.featuresOverride, key)
+	}
+	if h.agentMemoryOverride() != nil {
+		h.agentMemory = agentmemory.NewService(agentmemory.NewInMemoryStore(), h.logger)
+		svc.agentMemory = h.agentMemory
+		svc.featuresOverride = withFlagEnabled(svc.featuresOverride, features.KeyAgentMemory)
 	}
 	svc.bindings = h.SpendLedger.bindings(svc.llmMap[""])
 	svc.budgetGate = h.SpendLedger.agentGate()
@@ -564,6 +584,11 @@ func (h *TestHarness) Setup(ctx context.Context) error {
 					CompactionPercentage: pct,
 					SummaryMaxTokens:     maxTokens,
 				}
+			}
+			if m := ac.AgentMemory; m != nil {
+				agentCfg.AgentMemory = &agent.AgentMemoryConfig{Enabled: m.Enabled, Limits: agentmemory.Config{
+					DigestMaxChars: m.DigestMaxChars, MaxEntries: m.MaxEntries, MaxEntryChars: m.MaxEntryChars,
+				}}
 			}
 		}
 
@@ -754,6 +779,7 @@ func (h *TestHarness) Setup(ctx context.Context) error {
 			brokerAddr = h.brokerServer.Addr()
 		}
 		httpGW := NewHTTPGateway(mode, "test-ns", brokerAddr, false, h.logger)
+		httpGW.artifactBasePath = artifactBasePath
 		if h.scenario.BuilderChatFlow != nil && mode == "go" {
 			if err := h.startBuilderMockLLM(httpGW); err != nil {
 				return fmt.Errorf("start builder mock LLM: %w", err)
@@ -909,6 +935,12 @@ func (h *TestHarness) Setup(ctx context.Context) error {
 	if len(h.scenario.SetupArtifacts) > 0 {
 		if err := h.setupArtifacts(ctx); err != nil {
 			return fmt.Errorf("setup artifacts: %w", err)
+		}
+	}
+
+	if len(h.scenario.SetupAgentMemories) > 0 {
+		if err := h.setupAgentMemories(ctx); err != nil {
+			return fmt.Errorf("setup agent memories: %w", err)
 		}
 	}
 
@@ -1750,6 +1782,9 @@ func (h *TestHarness) createWorkflowInstances(ctx context.Context, wfCfg *workfl
 		h.SpendLedger.configureDecision(&provider)
 		wfCfg.Decision = &provider
 	}
+	if h.imageServer != nil {
+		pointToolsAtMockImageServer(wfCfg, h.imageServer.URL())
+	}
 	wfInstance := workflow.NewWorkflowInstance(wfCfg)
 	h.SpendLedger.attachWorkflow(wfInstance)
 	wfInstance.SetToolInitOptions(toolinit.Options{AdditionalBuiltin: workflowMockBuiltin})
@@ -1774,6 +1809,20 @@ func (h *TestHarness) createWorkflowInstances(ctx context.Context, wfCfg *workfl
 		}
 	}
 	return nil
+}
+
+const mockImageServerBase = "harness:mock-image-server"
+
+func pointToolsAtMockImageServer(wfCfg *workflow.WorkflowConfig, url string) {
+	for _, entry := range wfCfg.Tools {
+		toolEntry, _ := entry.(map[string]any)
+		toolConfig, _ := toolEntry["tool_config"].(map[string]any)
+		for key, value := range toolConfig {
+			if value == mockImageServerBase {
+				toolConfig[key] = url
+			}
+		}
+	}
 }
 
 func splitPeerWorkflows(peerNames []string) (agents []string, workflows []*workflow.WorkflowConfig) {
@@ -1827,6 +1876,8 @@ func (h *TestHarness) registerBuiltinTools(ag *agent.Agent) {
 		&tools.TransformDataWithJMESPathTool{},
 		&tools.MergeStructuredDataTool{},
 		&tools.IndexSearchTool{},
+		&tools.MemorySearchTool{},
+		&tools.MemorySaveTool{},
 		&tools.NotifyUserTool{},
 		&GetWeatherTool{},
 		&VolumeInspectTool{},
@@ -1860,12 +1911,16 @@ func (h *TestHarness) registerBuiltinTools(ag *agent.Agent) {
 			"model": "gemini-2.0-flash-preview-image-generation", "gemini_api_key": "fake-gemini-api-key",
 			"gemini_api_base": mockURL,
 		}
+		transcribeAudioCfg := map[string]any{
+			"model": "whisper-1", "api_key": "fake-api-key", "api_base": mockURL,
+		}
 
 		if h.scenario.GatewayInput != nil && h.scenario.GatewayInput.ToolConfigs != nil {
 			applyToolConfigOverrides(createImageCfg, h.scenario.GatewayInput.ToolConfigs["create_image_from_description"])
 			applyToolConfigOverrides(describeImageCfg, h.scenario.GatewayInput.ToolConfigs["describe_image"])
 			applyToolConfigOverrides(describeAudioCfg, h.scenario.GatewayInput.ToolConfigs["describe_audio"])
 			applyToolConfigOverrides(editImageCfg, h.scenario.GatewayInput.ToolConfigs["edit_image_with_gemini"])
+			applyToolConfigOverrides(transcribeAudioCfg, h.scenario.GatewayInput.ToolConfigs["transcribe_audio"])
 		}
 
 		builtins = append(builtins,
@@ -1873,6 +1928,7 @@ func (h *TestHarness) registerBuiltinTools(ag *agent.Agent) {
 			tools.NewDescribeImageTool(describeImageCfg),
 			tools.NewDescribeAudioTool(describeAudioCfg),
 			tools.NewEditImageWithGeminiTool(editImageCfg),
+			tools.NewTranscribeAudioTool(transcribeAudioCfg),
 		)
 	}
 
@@ -2122,9 +2178,11 @@ func sanitizeForClientID(s string) string {
 	return b.String()
 }
 
+const speechToolsTag = "speech_tools"
+
 func hasImageTools(sc *TestScenario) bool {
 	for _, tag := range sc.Tags {
-		if tag == "image_tools" {
+		if tag == "image_tools" || tag == speechToolsTag {
 			return true
 		}
 	}

@@ -14,6 +14,7 @@ import { formatBytes } from "@/utils/format";
 
 import { Button } from "@/ui/button";
 
+import { openArtifactPage } from "@/features/artifactPage/artifactPageUrl";
 import { hasWorkingTag, isHiddenWorkingPart, partArtifactName } from "@/features/chat/artifactTags";
 
 import { useDownload } from "@/hooks";
@@ -42,6 +43,10 @@ function countWorkingArtifacts(allArtifacts: ArtifactInfo[], messages: MessageFE
     return names.size;
 }
 
+function canOpenFullPage(artifact: ArtifactInfo, sessionId: string, readOnly: boolean): boolean {
+    return !readOnly && !!sessionId && artifact.source !== "project" && artifact.creationStatus !== "in-progress";
+}
+
 const sortFunctions: Record<SortOptionType, (a1: ArtifactInfo, a2: ArtifactInfo) => number> = {
     [SortOption.NameAsc]: (a1, a2) => a1.filename.localeCompare(a2.filename),
     [SortOption.NameDesc]: (a1, a2) => a2.filename.localeCompare(a1.filename),
@@ -55,7 +60,7 @@ interface ArtifactPanelProps {
 }
 
 export const ArtifactPanel = ({ readOnly = false, onDownloadOverride }: ArtifactPanelProps) => {
-    const { previewArtifact, setPreviewArtifact, openDeleteModal, isDeleteModalOpen, isBatchDeleteModalOpen, messages } = useChatContext();
+    const { previewArtifact, setPreviewArtifact, openDeleteModal, isDeleteModalOpen, isBatchDeleteModalOpen, messages, sessionId } = useChatContext();
     const { artifacts, allArtifacts, isLoading: artifactsLoading, refetch: artifactsRefetch, showWorkingArtifacts, toggleShowWorkingArtifacts } = useArtifactsWithWorking();
     const workingArtifactCount = useMemo(() => countWorkingArtifacts(allArtifacts, messages ?? []), [allArtifacts, messages]);
 
@@ -135,7 +140,7 @@ export const ArtifactPanel = ({ readOnly = false, onDownloadOverride }: Artifact
                                                     <>
                                                         <div className="mt-2 text-sm">No files available</div>
                                                         {!readOnly && (
-                                                            <Button className="mt-4" variant="default" onClick={() => artifactsRefetch()} data-testid="refreshFiles" title="Refresh Files">
+                                                            <Button className="mt-4" variant="outline" onClick={() => artifactsRefetch()} data-testid="refreshFiles" title="Refresh Files">
                                                                 Refresh
                                                             </Button>
                                                         )}
@@ -165,6 +170,7 @@ export const ArtifactPanel = ({ readOnly = false, onDownloadOverride }: Artifact
                                 setIsExpanded={setIsPreviewInfoExpanded}
                                 onDelete={readOnly || previewArtifact.source === "project" ? undefined : () => openDeleteModal(previewArtifact)}
                                 onDownload={() => onDownload(previewArtifact)}
+                                onOpenFullPage={canOpenFullPage(previewArtifact, sessionId, readOnly) ? () => openArtifactPage(sessionId, previewArtifact.filename) : undefined}
                             />
                         </div>
                         {isPreviewInfoExpanded && (

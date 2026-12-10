@@ -60,4 +60,4 @@ Don't use scheduling to wait inside the current task, for timing under a minute,
 
 ## Where results go
 
-Web: the user's inbox and chat. Slack and Teams: sent to the user there, if they have messaged the bot on that channel before. WhatsApp can't deliver later results, so tell a WhatsApp user the run works but the results will be in the web inbox.
+Web: the user's inbox and chat. Slack and Teams: sent to the user there, if they have messaged the bot on that channel before. Google Chat: sent there if they have messaged the bot in a direct message. WhatsApp can't deliver later results, so tell a WhatsApp user the run works but the results will be in the web inbox.

@@ -77,7 +77,7 @@ func (a *toolsetAPI) createReady(name string) Toolset {
 	expectStatus(a.t, a.upload(http.MethodPut, "/toolsets/"+ts.ID+"/bundle", name+".zip", zipOf(a.t, map[string]string{"tool.py": "print(1)"})), http.StatusOK)
 	params := `{"type":"object"}`
 	schema := `[{"key":"api_key","type":"string","secret":true,"required":true},{"key":"region","type":"string"}]`
-	a.deps.ToolsetSvc.HandleToolInit(a.t.Context(), name+"__lookup", "Look up an order.", entplatform.ToolInitMeta{Params: &params, ConfigSchema: &schema})
+	announceCurrentTool(a.t, a.deps.DB, a.deps.ToolsetSvc, name+"__lookup", "Look up an order.", entplatform.ToolInitMeta{Params: &params, ConfigSchema: &schema})
 	got := decodeData[Toolset](a.t, a.call(http.MethodGet, "/toolsets/"+ts.ID, nil))
 	if got.DiscoveryStatus == nil || *got.DiscoveryStatus != "ready" {
 		a.t.Fatalf("discoveryStatus %v after the tool runtime reported, want ready", got.DiscoveryStatus)

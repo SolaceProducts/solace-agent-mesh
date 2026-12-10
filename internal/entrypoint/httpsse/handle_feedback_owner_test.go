@@ -81,7 +81,7 @@ func (f *ownerFeedbackFixture) rateAs(t *testing.T, userID, taskID, sessionID st
 
 func (f *ownerFeedbackFixture) storedFor(t *testing.T, taskID string) []*store.Feedback {
 	t.Helper()
-	rows, err := store.NewFeedbackRepo(f.env.adapter.core.Store()).Search(context.Background(), "*", 0, 0, taskID, "", "", 10, 0)
+	rows, err := store.NewFeedbackRepo(f.env.adapter.core.Store()).Search(context.Background(), store.FeedbackFilter{UserID: "*", TaskID: taskID}, 10, 0)
 	if err != nil {
 		t.Fatalf("search feedback: %v", err)
 	}
@@ -337,14 +337,14 @@ func TestFeedbackOwnership_ThroughTheComposedHandler(t *testing.T) {
 	if rec := rate(createOwnerAlice, aliceTask, bobSession); rec.Code != http.StatusNotFound || errorMessage(t, rec) != sessionNotFoundMsg {
 		t.Fatalf("alice rating into bob's session: %d %s, want 404 %q", rec.Code, rec.Body.String(), sessionNotFoundMsg)
 	}
-	if rows, err := feedbackRepo.Search(t.Context(), "*", 0, 0, aliceTask, "", "", 10, 0); err != nil || len(rows) != 0 {
+	if rows, err := feedbackRepo.Search(t.Context(), store.FeedbackFilter{UserID: "*", TaskID: aliceTask}, 10, 0); err != nil || len(rows) != 0 {
 		t.Fatalf("refused ratings were stored: %v rows=%d", err, len(rows))
 	}
 
 	if rec := rate(createOwnerAlice, aliceTask, aliceSession); rec.Code != http.StatusOK {
 		t.Fatalf("alice rating her own task: %d %s", rec.Code, rec.Body.String())
 	}
-	rows, err := feedbackRepo.Search(t.Context(), "*", 0, 0, aliceTask, "", "", 10, 0)
+	rows, err := feedbackRepo.Search(t.Context(), store.FeedbackFilter{UserID: "*", TaskID: aliceTask}, 10, 0)
 	if err != nil || len(rows) != 1 || rows[0].UserID != createOwnerAlice || rows[0].SessionID != aliceSession {
 		t.Fatalf("stored rows = %+v (%v), want alice's one rating in her session", rows, err)
 	}

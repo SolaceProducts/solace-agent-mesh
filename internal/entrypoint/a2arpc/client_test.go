@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,6 +32,7 @@ type brokerMsg struct {
 	topic   string
 	payload []byte
 	props   map[string]string
+	ttl     time.Duration
 }
 
 func newTestBroker() *rpcTestBroker {
@@ -45,7 +47,7 @@ func (b *rpcTestBroker) answer(request *broker.Message, payload []byte) {
 
 func (b *rpcTestBroker) Publish(ctx context.Context, topic string, msg *broker.Message) error {
 	b.mu.Lock()
-	b.published = append(b.published, brokerMsg{topic: topic, payload: msg.Payload, props: msg.UserProperties})
+	b.published = append(b.published, brokerMsg{topic: topic, payload: msg.Payload, props: msg.UserProperties, ttl: msg.TTL})
 	hook := b.onPublish
 	b.mu.Unlock()
 	if hook != nil {
@@ -315,5 +317,64 @@ func TestRPCError_ErrorString(t *testing.T) {
 	e := &RPCError{Code: -32001, Message: "missing"}
 	if e.Error() == "" {
 		t.Fatal("empty error string")
+	}
+}
+
+func TestClient_Call_StampsTheRequestWithTheTimeItWasMadeInMilliseconds(t *testing.T) {
+	brk := newTestBroker()
+	c := New(Config{Broker: brk, Namespace: testNS, GatewayID: testGW, Timeout: 2 * time.Second})
+	brk.onPublish = func(_ string, msg *broker.Message) {
+		var req a2a.Request
+		_ = json.Unmarshal(msg.Payload, &req)
+		payload, _ := json.Marshal(&a2a.Response{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{"ok": true}})
+		brk.answer(msg, payload)
+	}
+	before := time.Now()
+
+	if _, err := c.Call(t.Context(), testAgent, "", "memory/list", testURI, nil); err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+
+	stamp, err := strconv.ParseInt(brk.lastPublished().props[a2a.PropTimestamp], 10, 64)
+	if err != nil {
+		t.Fatalf("timestamp on the wire = %q, want milliseconds since the epoch: %v", brk.lastPublished().props[a2a.PropTimestamp], err)
+	}
+	if at := time.UnixMilli(stamp); at.Before(before.Add(-time.Second)) || at.After(time.Now().Add(time.Second)) {
+		t.Errorf("timestamp on the wire = %v, want within a second of %v: the agent reads it as milliseconds", at, before)
+	}
+}
+
+func TestClient_Call_ARequestThatExpiresWithItsCallerCarriesWhatIsLeftOfTheWait(t *testing.T) {
+	brk := newTestBroker()
+	c := New(Config{Broker: brk, Namespace: testNS, GatewayID: testGW, Timeout: time.Hour})
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+
+	_, _ = c.Call(ctx, testAgent, "", "memory/list", testURI, nil, ExpireWithCaller())
+
+	if ttl := brk.lastPublished().ttl; ttl < 200*time.Millisecond || ttl > 300*time.Millisecond {
+		t.Errorf("TTL on the request = %v, want what is left of the caller's 300ms wait (200ms to 300ms)", ttl)
+	}
+}
+
+func TestClient_Call_ARequestThatExpiresWithItsCallerUsesTheClientTimeoutWhenTheCallerSetsNone(t *testing.T) {
+	brk := newTestBroker()
+	c := New(Config{Broker: brk, Namespace: testNS, GatewayID: testGW, Timeout: 400 * time.Millisecond})
+
+	_, _ = c.Call(t.Context(), testAgent, "", "memory/list", testURI, nil, ExpireWithCaller())
+
+	if ttl := brk.lastPublished().ttl; ttl < 300*time.Millisecond || ttl > 400*time.Millisecond {
+		t.Errorf("TTL on the request = %v, want what is left of the client's 400ms timeout (300ms to 400ms)", ttl)
+	}
+}
+
+func TestClient_Call_ARequestWithoutTheOptionCarriesNoTTL(t *testing.T) {
+	brk := newTestBroker()
+	c := New(Config{Broker: brk, Namespace: testNS, GatewayID: testGW, Timeout: 300 * time.Millisecond})
+
+	_, _ = c.Call(t.Context(), testAgent, "", "session/compact", testURI, nil)
+
+	if ttl := brk.lastPublished().ttl; ttl != 0 {
+		t.Errorf("TTL on a request made without ExpireWithCaller = %v, want none, exactly as before the option existed", ttl)
 	}
 }

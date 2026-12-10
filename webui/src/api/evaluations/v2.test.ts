@@ -40,6 +40,7 @@ import {
     getExperimentToolAuthV2,
     getExperimentV2,
     getRunGroupResultsV2,
+    getRunGroupV2,
     getRunResultArtifactBlobV2,
     getRunResultExampleArtifactBlobV2,
     getRunResultsV2,
@@ -145,6 +146,7 @@ const run = (overrides: Record<string, unknown> = {}) => ({
     createdBy: "u1",
     createdTime: "2026-01-02T03:04:05.678Z",
     completedTime: null,
+    cost: null,
     ...overrides,
 });
 
@@ -160,6 +162,7 @@ const runGroup = (runs: unknown[]) => ({
     completedTime: null,
     runs,
     configOutdated: false,
+    cost: null,
 });
 
 const result = (id: string, runId: string) => ({
@@ -738,6 +741,27 @@ describe("evaluations on /api/v2", () => {
         await expect(getRunResultTaskEventsV2("res-1")).resolves.toEqual([{ task_id: "t1" }]);
     });
 
+    test("maps a group's cost and each run's, and leaves a missing one out", async () => {
+        const priced = { total: "0.0142000000", trials: 20, pricedTrials: 18 };
+        respond(200, { data: { ...runGroup([run({ id: "run-1", cost: priced }), run({ id: "run-2", cost: null })]), cost: priced } });
+
+        const group = await getRunGroupV2("group-cost");
+
+        expect(group.cost).toEqual(priced);
+        expect(group.runs[0].cost).toEqual(priced);
+        expect(group.runs[1]).not.toHaveProperty("cost");
+    });
+
+    test("maps a workflow trial's cost and target type", async () => {
+        respond(200, page([{ ...result("res-1", "run-1"), targetType: "workflow", cost: "0.0142000000" }, result("res-2", "run-1")]));
+
+        const [workflowTrial, agentTrial] = await getRunResultsV2("run-1");
+
+        expect(workflowTrial).toMatchObject({ targetType: "workflow", cost: "0.0142000000" });
+        expect(agentTrial.targetType).toBe("agent");
+        expect(agentTrial.cost).toBeNull();
+    });
+
     test("keys a group's results by each run's model", async () => {
         respond(200, { data: runGroup([run({ id: "run-1", model: "gpt" }), run({ id: "run-2", model: null }), run({ id: "run-3", model: "gpt" })]) });
         respond(200, page([result("res-1", "run-1")]));
@@ -793,6 +817,7 @@ describe("evaluations on /api/v2", () => {
                     completedTime: null,
                     durationSeconds: null,
                     runCount: 1,
+                    cost: { total: "0.0142000000", trials: 2, pricedTrials: 2 },
                 },
             ])
         );
@@ -800,8 +825,43 @@ describe("evaluations on /api/v2", () => {
         const reports = await listRunGroupsPaginatedV2({ pageNumber: 2, pageSize: 20, agent: "Orchestrator" });
 
         expect(call(0).url).toBe(`${BASE}/runGroups?pageNumber=2&pageSize=20&targetAgent=Orchestrator`);
-        expect(reports.data[0]).toEqual({ runGroupId: "group-1", experimentId: "exp-1", experimentName: "Smoke", targetType: "agent", targetAgent: "Orchestrator", status: "completed", startedAt: "2026-01-02T03:04:05.678Z", runCount: 1 });
+        expect(reports.data[0]).toEqual({
+            runGroupId: "group-1",
+            experimentId: "exp-1",
+            experimentName: "Smoke",
+            targetType: "agent",
+            targetAgent: "Orchestrator",
+            status: "completed",
+            startedAt: "2026-01-02T03:04:05.678Z",
+            runCount: 1,
+            cost: { total: "0.0142000000", trials: 2, pricedTrials: 2 },
+        });
         expect(reports.meta.pagination.pageSize).toBe(100);
+    });
+
+    test("leaves a report's cost out when the server sends it as null", async () => {
+        respond(
+            200,
+            page([
+                {
+                    id: "group-3",
+                    type: "runGroupSummary",
+                    experimentId: "exp-3",
+                    experimentName: "Hidden",
+                    targetType: "agent",
+                    targetAgent: "Orchestrator",
+                    runName: null,
+                    status: "completed",
+                    createdTime: "2026-01-02T03:04:05.678Z",
+                    completedTime: null,
+                    durationSeconds: null,
+                    runCount: 1,
+                    cost: null,
+                },
+            ])
+        );
+        const reports = await listRunGroupsPaginatedV2({});
+        expect(reports.data[0]).not.toHaveProperty("cost");
     });
 
     test("filters report pages by target type", async () => {

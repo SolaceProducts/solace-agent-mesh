@@ -35,7 +35,7 @@ func resolveProjectOwner(
 		return project.UserID, true, nil
 	}
 	if sharing != nil {
-		hasAccess, accessErr := sharing.HasViewAccess(ctx, projectID, callerUserID)
+		hasAccess, accessErr := hasSharedProjectAccess(ctx, sharing, projectID, callerUserID)
 		if accessErr != nil {
 			return "", false, accessErr
 		}

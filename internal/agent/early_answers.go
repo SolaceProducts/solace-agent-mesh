@@ -20,10 +20,11 @@ type earlySlotKey struct {
 }
 
 type earlyAnswerSlot struct {
-	ownerUserID string
-	expiresAt   time.Time
-	answer      *a2a.UserInputResponseData
-	sender      hilSender
+	ownerUserID   string
+	approversOnly bool
+	expiresAt     time.Time
+	answer        *a2a.UserInputResponseData
+	sender        hilSender
 }
 
 type earlyAnswers struct {
@@ -53,6 +54,10 @@ func (e *earlyAnswers) pruneExpired() {
 }
 
 func (e *earlyAnswers) expect(taskID, requestID, ownerUserID string, timeout time.Duration) {
+	e.expectSlot(taskID, requestID, ownerUserID, false, timeout)
+}
+
+func (e *earlyAnswers) expectSlot(taskID, requestID, ownerUserID string, approversOnly bool, timeout time.Duration) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.pruneExpired()
@@ -67,7 +72,7 @@ func (e *earlyAnswers) expect(taskID, requestID, ownerUserID string, timeout tim
 		}
 		return
 	}
-	e.slots[key] = &earlyAnswerSlot{ownerUserID: ownerUserID, expiresAt: expiresAt}
+	e.slots[key] = &earlyAnswerSlot{ownerUserID: ownerUserID, approversOnly: approversOnly, expiresAt: expiresAt}
 }
 
 func (e *earlyAnswers) stashFrom(resp *a2a.UserInputResponseData, sender hilSender) (taskID string, found, refused bool) {
@@ -85,7 +90,7 @@ func (e *earlyAnswers) stashFrom(resp *a2a.UserInputResponseData, sender hilSend
 		if !found {
 			taskID, found = key.taskID, true
 		}
-		if !sender.mayAnswer(slot.ownerUserID) {
+		if !sender.mayAnswerCall(slot.ownerUserID, slot.approversOnly) {
 			continue
 		}
 		if e.afterOwnerCheck != nil {
@@ -142,6 +147,10 @@ func (e *earlyAnswers) forget(taskID, requestID string) *earlyAnswerSlot {
 
 func (a *Agent) expectEarlyAnswer(taskID, requestID, ownerUserID string, timeout time.Duration) {
 	a.early.expect(taskID, requestID, ownerUserID, timeout)
+}
+
+func (a *Agent) expectApproverAnswer(taskID, requestID string, timeout time.Duration) {
+	a.early.expectSlot(taskID, requestID, "", true, timeout)
 }
 
 func (a *Agent) stashEarlyAnswer(resp *a2a.UserInputResponseData, sender hilSender) hilDelivery {

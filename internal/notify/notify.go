@@ -165,7 +165,7 @@ func (n *NotifyCore) Start(ctx context.Context) error {
 	q, err := brk.CreateQueue(queueName, broker.QueueOptions{
 		Named:         true,
 		Exclusive:     false,
-		MaxRedelivery: 3,
+		MaxRedelivery: broker.DefaultMaxRedelivery,
 	})
 	if err != nil {
 		return fmt.Errorf("create notify request queue %q: %w", queueName, err)
@@ -452,10 +452,12 @@ func (n *NotifyCore) buildHandler() http.Handler {
 	if n.ext.AuthMiddleware != nil {
 		authMiddleware = n.ext.AuthMiddleware
 	}
+	httputil.WarnIfAllowsEveryOrigin(n.logger, n.cfg.CORSAllowedOrigins)
 	inner := http.MaxBytesHandler(api, 1<<20)
 	chained := httputil.Chain(
 		httputil.RequestIDMiddleware,
 		httputil.CORSMiddleware(n.cfg.CORSAllowedOrigins, n.corsRegex),
+		httputil.NonJSONOriginGuard(httputil.OriginMatcher(n.cfg.CORSAllowedOrigins, n.corsRegex)),
 		authMiddleware,
 		auth.RestrictAPIKeys(api, inner, nil),
 		n.adoptLoginRows,

@@ -61,6 +61,7 @@ func terminalTask(t *testing.T, brk *capturingBroker) a2a.Task {
 }
 
 func TestFailedStructuredNodeKeepsItsReason(t *testing.T) {
+	t.Parallel()
 	e, brk := newUsageFactsExecutorFailingFast(t, agentNodes(1), true)
 	subTasks := dispatchedSubTasks(t, e)
 
@@ -73,6 +74,7 @@ func TestFailedStructuredNodeKeepsItsReason(t *testing.T) {
 }
 
 func TestPartialFailureReachesTheTerminalTask(t *testing.T) {
+	t.Parallel()
 	e, brk := newUsageFactsExecutor(t, agentNodes(2))
 	subTasks := dispatchedSubTasks(t, e)
 

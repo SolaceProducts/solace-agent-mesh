@@ -18,8 +18,12 @@ var (
 		"timer":    features.KeyWorkflowDurableWaits,
 		"wait":     features.KeyWorkflowDurableWaits,
 	}
-	flagGatedWorkflowFields = map[string]string{"decision": features.KeyWorkflowDecisionNode}
-	flagGatedNodeFields     = map[string]map[string]string{
+	flagGatedWorkflowFields = map[string]string{
+		"decision": features.KeyWorkflowDecisionNode,
+		"volumes":  features.KeyVolumes,
+	}
+	flagGatedNodeFields = map[string]map[string]string{
+		"tool": {"volume_bindings": features.KeyVolumes},
 		"decision": {
 			"audio":            features.KeyDecisionMediaInput,
 			"video":            features.KeyDecisionMediaInput,

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/features"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/httputil"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/leader"
 	samlog "github.com/SolaceProducts/solace-agent-mesh/internal/logging"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/observability"
@@ -135,6 +136,11 @@ func run() error {
 		return err
 	}
 
+	registerOTLPTraces, err := bootstrap.InstallOTLPTraces(ctx, config.AsMap(fullCfg), appConfigs, componentName, logger)
+	if err != nil {
+		return err
+	}
+
 	appEntry := appConfigs[0]
 
 	brk, err := samapp.CreateBrokerFromConfig(samapp.FirstBrokerConfig(appConfigs), logger, componentName)
@@ -200,8 +206,11 @@ func run() error {
 	applyEnterpriseAuthDefaults(appConfigs, len(providersCatalog) > 0)
 
 	rt := runtime.NewRuntime(brk, nil, opts...)
-	bootstrap.ReportVolumeList(rt.Services().Volumes(), rt.Services().FeatureRegistry(), logger)
+	if volumeListErr := bootstrap.ReportVolumeList(rt.Services().Volumes(), rt.Services().FeatureRegistry(), logger); volumeListErr != nil {
+		return volumeListErr
+	}
 
+	registerOTLPTraces(rt)
 	registerOTLPLogs(rt)
 
 	rt.Register("extensions", &samembed.ExtensionComponent{EC: ec})
@@ -548,6 +557,7 @@ func stampMountedServices(gateways []*entrypoint.GatewayCore, notifyMounted bool
 
 func notifyAppConfigFor(namespace string, platformCfg, gatewayCfg map[string]any) map[string]any {
 	appConfig := map[string]any{"namespace": namespace}
+	httputil.CopyCORSConfig(appConfig, gatewayCfg, platformCfg)
 	nc := notifyConfigBlock(platformCfg, gatewayCfg)
 	if nc != nil {
 		appConfig["notify"] = nc

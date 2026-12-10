@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	entplatform "github.com/SolaceProducts/solace-agent-mesh/internal/platform/admin"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/runas"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/rbac"
 
 	_ "github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/eventmesh"
@@ -29,7 +30,7 @@ func TestEntrypoints_TestConnectionRefusesStoredSecretsForAChangedDestination(t 
 				"promptTemplate": "New order {payload}", "targetAgent": "OrderAgent",
 			}},
 		},
-	}, "user1")
+	}, runas.PlatformCaller("user1"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -55,6 +55,7 @@ func (f *fakeJev) sentOpenAIShape() bool {
 }
 
 func TestOpenAIDecisionNodeRoutesOnTheChosenOption(t *testing.T) {
+	t.Parallel()
 	jev := &fakeJev{respond: openAIDepartmentAnswer("tech", 0.9)}
 	run := newDecisionRun(t, openAIDecisionWorkflow, jev, true)
 	run.execute(t)
@@ -69,6 +70,7 @@ func TestOpenAIDecisionNodeRoutesOnTheChosenOption(t *testing.T) {
 }
 
 func TestOpenAIDecisionNodeEscalatesBelowMinConfidence(t *testing.T) {
+	t.Parallel()
 	jev := &fakeJev{respond: openAIDepartmentAnswer("billing", 0.42)}
 	run := newDecisionRun(t, openAIDecisionWorkflow, jev, true)
 	run.execute(t)
@@ -77,6 +79,7 @@ func TestOpenAIDecisionNodeEscalatesBelowMinConfidence(t *testing.T) {
 }
 
 func TestOpenAIRefusal(t *testing.T) {
+	t.Parallel()
 	t.Run("fails the node by default", func(t *testing.T) {
 		run := newDecisionRun(t, openAIDecisionWorkflow, &fakeJev{respond: openAIRefusal}, true)
 		run.execute(t)
@@ -103,6 +106,7 @@ func TestOpenAIRefusal(t *testing.T) {
 }
 
 func TestOpenAINoCreditsFailsTheNodeEvenWhenItEscalates(t *testing.T) {
+	t.Parallel()
 	jev := &fakeJev{status: http.StatusTooManyRequests, errorBody: `{"error":{"type":"insufficient_quota","code":"credit_balance_exhausted"}}`}
 	run := newDecisionRun(t, openAIEscalatingDecisionWorkflow, jev, true)
 	run.execute(t)
@@ -117,6 +121,7 @@ func TestOpenAINoCreditsFailsTheNodeEvenWhenItEscalates(t *testing.T) {
 }
 
 func TestAliasedOpenAIDecisionModel(t *testing.T) {
+	t.Parallel()
 	t.Run("calls the provider its binding names", func(t *testing.T) {
 		jev := &fakeJev{respond: openAIDepartmentAnswer("billing", 0.9)}
 		run := newDecisionRun(t, aliasedDecisionWorkflow, jev, true,
@@ -131,6 +136,7 @@ func TestAliasedOpenAIDecisionModel(t *testing.T) {
 }
 
 func TestAliasedDecisionEvaluatorRebuildsWhenTheProviderChanges(t *testing.T) {
+	t.Parallel()
 	jev := &fakeJev{}
 	jev.respond = func(map[string]any) string {
 		if jev.sentOpenAIShape() {
@@ -164,6 +170,7 @@ func TestAliasedDecisionEvaluatorRebuildsWhenTheProviderChanges(t *testing.T) {
 }
 
 func TestParseDecisionProviderAcceptsOpenAI(t *testing.T) {
+	t.Parallel()
 	cfg, err := ParseDecisionProvider(map[string]any{"provider": "openai", "api_key": "k"})
 	if err != nil {
 		t.Fatalf("ParseDecisionProvider: %v", err)
@@ -178,6 +185,7 @@ func TestParseDecisionProviderAcceptsOpenAI(t *testing.T) {
 }
 
 func TestDecisionNodeFlagOffSendsNothingForAnyProvider(t *testing.T) {
+	t.Parallel()
 	typesafeAlias := withRegistry(t, nil, "jev", func(url string) map[string]any { return registeredDecisionModel(url, "k") })
 	openAIAlias := withRegistry(t, nil, "jev", func(url string) map[string]any { return registeredOpenAIDecisionModel(url, "k") })
 	geminiAlias := withRegistry(t, nil, "jev", func(url string) map[string]any { return registeredGeminiDecisionModel(url, "k") })

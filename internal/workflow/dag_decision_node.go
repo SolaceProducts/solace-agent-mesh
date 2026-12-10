@@ -51,6 +51,7 @@ func (e *DAGExecutor) dispatchDecisionNode(ctx context.Context, node *NodeConfig
 
 func (e *DAGExecutor) invokeDecisionNode(node *NodeConfig, input map[string]any, routing NodeCompletion, outputs map[string]map[string]any) {
 	dispatchCtx := e.execCtx.ToolCtx
+	decideCtx := e.withStepSpan(dispatchCtx, e.routedStepSpan(routing))
 	evaluator := e.instance.decisions
 	iteration := routing.MapNodeID != "" || routing.LoopNodeID != ""
 	nodeLogger := e.logger.With("node", node.ID, "subTaskID", routing.SubTaskID)
@@ -104,7 +105,7 @@ func (e *DAGExecutor) invokeDecisionNode(node *NodeConfig, input map[string]any,
 			fail(mediaRefsErr)
 			return
 		}
-		output, err := e.decide(dispatchCtx, call)
+		output, err := e.decide(decideCtx, call)
 		if err != nil {
 			fail(err)
 			return

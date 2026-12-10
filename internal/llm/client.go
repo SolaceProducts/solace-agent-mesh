@@ -10,6 +10,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 )
 
 var ErrNoModel = errors.New("no model configured for this request")
@@ -126,6 +127,16 @@ type ChatMessage struct {
 	ContentBlocks []ContentBlock
 
 	WithheldBytes int64
+
+	Timestamp time.Time
+
+	ResultArtifact *ResultArtifactRef
+}
+
+type ResultArtifactRef struct {
+	Filename string
+	Version  int
+	Bytes    int64
 }
 
 type ContentBlock struct {
@@ -205,6 +216,11 @@ type Usage struct {
 	CacheWriteTokens    int
 	CacheWritesReported bool
 	ReasoningTokens     int
+
+	PromptImageTokens     *int
+	PromptAudioTokens     *int
+	CompletionImageTokens *int
+	CompletionAudioTokens *int
 }
 
 type TokenBuckets struct {

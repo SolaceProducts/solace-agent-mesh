@@ -62,6 +62,7 @@ func credentials(name, tok string) http.Header {
 }
 
 func TestAConnectCarryingAnOriginHeaderIsRefusedEvenWithAValidToken(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	header := credentials(agentName, token)
 	header.Set("Origin", "https://evil.example")
@@ -71,7 +72,28 @@ func TestAConnectCarryingAnOriginHeaderIsRefusedEvenWithAValidToken(t *testing.T
 	}
 }
 
+func TestAConnectAskingForAnotherProtocolUpgradeIsToldToUpgradeToWebSocket(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, nil, nil)
+	req, err := http.NewRequest(http.MethodGet, r.server.URL+"/v1/connect", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header = credentials(agentName, token)
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "h2c")
+	resp, err := r.server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUpgradeRequired || resp.Header.Get("Upgrade") != "websocket" {
+		t.Fatalf("status %d, Upgrade header %q", resp.StatusCode, resp.Header.Get("Upgrade"))
+	}
+}
+
 func TestADisabledAgentIsRefusedOnConnectEvenWithItsToken(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, map[string]any{"enabled": false}, nil)
 	c, resp := r.guardDial(credentials(agentName, token))
 	if c != nil || resp.StatusCode != http.StatusForbidden {
@@ -80,6 +102,7 @@ func TestADisabledAgentIsRefusedOnConnectEvenWithItsToken(t *testing.T) {
 }
 
 func TestOneAgentsTokenDoesNotOpenAnotherAgentsConnectionAndAnUnknownAgentIsRefused(t *testing.T) {
+	t.Parallel()
 	r := newRigAgents(t, []any{claimsAgent(nil), map[string]any{"name": peerName, "token_sha256": digest(peerToken)}}, nil)
 	for name, header := range map[string]http.Header{
 		"token of one agent, name of the other": credentials(peerName, token),
@@ -99,6 +122,7 @@ func TestOneAgentsTokenDoesNotOpenAnotherAgentsConnectionAndAnUnknownAgentIsRefu
 }
 
 func TestTheConnectionOverTheAgentsConnectionLimitIsClosedWithTheTooManyConnectionsCode(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	r.adapter.cfg.MaxConnectionsPerAgent = 2
 	r.connect()
@@ -116,6 +140,7 @@ func TestTheConnectionOverTheAgentsConnectionLimitIsClosedWithTheTooManyConnecti
 }
 
 func TestABinaryFrameClosesTheConnectionWithTheProtocolErrorCode(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	c := r.connect()
 	if err := c.ws.WriteMessage(websocket.BinaryMessage, []byte(`{"type":"consume"}`)); err != nil {
@@ -127,6 +152,7 @@ func TestABinaryFrameClosesTheConnectionWithTheProtocolErrorCode(t *testing.T) {
 }
 
 func TestAFrameOfExactlyTheFrameLimitIsAcceptedAndOneByteMoreClosesTheConnection(t *testing.T) {
+	t.Parallel()
 	const limit = 64 << 10
 	frameOf := func(size int) []byte {
 		const head, tail = `{"type":"no-such-type","pad":"`, `"}`

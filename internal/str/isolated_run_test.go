@@ -6,9 +6,11 @@
 package str
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -34,6 +36,12 @@ type fakeKube struct {
 	jobFailed bool
 	jobActive bool
 
+	jobDeletingForCreates int
+
+	createdJob []byte
+
+	createdSecret []byte
+
 	createDrops bool
 
 	pods string
@@ -43,6 +51,10 @@ type fakeKube struct {
 	finishAfterPodLists int
 
 	logFails bool
+
+	podLog string
+
+	podLogFor func(secret []byte) string
 }
 
 func (f *fakeKube) nextPods() string {
@@ -65,6 +77,18 @@ func (f *fakeKube) record(r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.requests = append(f.requests, r.Method+" "+r.URL.Path)
+}
+
+func (f *fakeKube) count(entry string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, r := range f.requests {
+		if r == entry {
+			n++
+		}
+	}
+	return n
 }
 
 func (f *fakeKube) saw(entry string) bool {
@@ -91,12 +115,20 @@ func (f *fakeKube) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-		if f.jobExists {
+		if f.jobExists || f.count("POST "+path) <= f.jobDeletingForCreates {
 			w.WriteHeader(http.StatusConflict)
 			return
 		}
+		body, _ := io.ReadAll(r.Body)
+		f.mu.Lock()
+		f.createdJob = body
+		f.mu.Unlock()
 		_, _ = w.Write([]byte(`{"metadata":{"name":"str-iso-abc","uid":"uid-1"}}`))
 	case r.Method == http.MethodGet && strings.Contains(path, "/jobs/"):
+		if f.jobDeletingForCreates > 0 && !f.saw("POST /api/v1/namespaces/sam/secrets") {
+			_, _ = w.Write([]byte(`{"metadata":{"uid":"uid-0","deletionTimestamp":"2030-01-01T00:00:00Z"},"status":{"active":1}}`))
+			return
+		}
 		if f.stillActive() {
 			_, _ = w.Write([]byte(`{"metadata":{"uid":"uid-1"},"status":{"active":1}}`))
 			return
@@ -123,8 +155,19 @@ func (f *fakeKube) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/plain")
-		_, _ = w.Write([]byte(fakePodLog))
+		podLog := f.podLog
+		if f.podLogFor != nil {
+			f.mu.Lock()
+			secret := f.createdSecret
+			f.mu.Unlock()
+			podLog = f.podLogFor(secret)
+		}
+		_, _ = w.Write([]byte(cmp.Or(podLog, fakePodLog)))
 	case r.Method == http.MethodPost && strings.HasSuffix(path, "/secrets"):
+		body, _ := io.ReadAll(r.Body)
+		f.mu.Lock()
+		f.createdSecret = body
+		f.mu.Unlock()
 		w.WriteHeader(http.StatusCreated)
 	case r.Method == http.MethodDelete:
 		w.WriteHeader(http.StatusOK)
@@ -143,6 +186,7 @@ func newFakeBackend(t *testing.T, kube *fakeKube) *isolatedBackend {
 		logger:           slog.Default(),
 		pollInterval:     10 * time.Millisecond,
 		fastPollInterval: 10 * time.Millisecond,
+		deletingJobWait:  time.Second,
 	}
 }
 
@@ -182,6 +226,61 @@ func TestIsolatedRun_AdoptsExistingJobOnConflict(t *testing.T) {
 	}
 	if !kube.saw("GET /apis/batch/v1/namespaces/sam/jobs/str-iso-abc") {
 		t.Errorf("existing job was not fetched: %v", kube.requests)
+	}
+}
+
+func TestIsolatedRun_JobBeingDeletedIsReplacedByANewJob(t *testing.T) {
+	kube := &fakeKube{jobDeletingForCreates: 2}
+	b := newFakeBackend(t, kube)
+	inv := testIsolatedInvocation()
+
+	outcome, err := b.run(context.Background(), inv, nil, slog.Default())
+	if err != nil {
+		t.Fatalf("run(%s) with the job of an earlier delivery being deleted = %v, want the result of a new job", inv.jobName, err)
+	}
+	if got, want := string(outcome.Result), `{"result": {"ok": true}, "error": ""}`; got != want {
+		t.Errorf("run(%s) result = %q, want %q", inv.jobName, got, want)
+	}
+	if got := kube.count("POST /apis/batch/v1/namespaces/sam/jobs"); got != 3 {
+		t.Errorf("run(%s) sent %d job creates, want 3: two refused while the old job was being deleted, then one accepted", inv.jobName, got)
+	}
+}
+
+func TestIsolatedRun_JobThatStaysInDeletionFailsTheCall(t *testing.T) {
+	kube := &fakeKube{jobDeletingForCreates: 1 << 30}
+	b := newFakeBackend(t, kube)
+	b.deletingJobWait = 50 * time.Millisecond
+	inv := testIsolatedInvocation()
+
+	_, err := b.run(context.Background(), inv, nil, slog.Default())
+	if !errors.Is(err, errIsolatedJobStillDeleting) {
+		t.Fatalf("run(%s) with a job that stays in deletion = %v, want %v", inv.jobName, err, errIsolatedJobStillDeleting)
+	}
+	if kube.saw("POST /api/v1/namespaces/sam/secrets") {
+		t.Errorf("run(%s) created a secret for a job it never created", inv.jobName)
+	}
+}
+
+func TestOwnPackageURL(t *testing.T) {
+	tests := []struct {
+		name          string
+		serveAddr     string
+		reachableAddr string
+		want          string
+		wantErr       bool
+	}{
+		{name: "port of the management address on the address this host reaches the target from", serveAddr: ":8090", reachableAddr: "127.0.0.1:443", want: "http://127.0.0.1:8090"},
+		{name: "bind host of the management address is ignored", serveAddr: "0.0.0.0:9000", reachableAddr: "127.0.0.1:443", want: "http://127.0.0.1:9000"},
+		{name: "management address without a port", serveAddr: "8090", reachableAddr: "127.0.0.1:443", wantErr: true},
+		{name: "target that cannot be dialled", serveAddr: ":8090", reachableAddr: "127.0.0.1", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ownPackageURL(tt.serveAddr, tt.reachableAddr)
+			if got != tt.want || (err != nil) != tt.wantErr {
+				t.Errorf("ownPackageURL(%q, %q) = %q, %v, want %q, error %t", tt.serveAddr, tt.reachableAddr, got, err, tt.want, tt.wantErr)
+			}
+		})
 	}
 }
 

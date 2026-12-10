@@ -46,7 +46,7 @@ func (s *agentState) runWake(ctx context.Context) {
 	var q broker.Queue
 	for q == nil {
 		var err error
-		q, err = brk.CreateQueue(name, broker.QueueOptions{Named: true, MaxRedelivery: 1, RespectTTL: true})
+		q, err = brk.CreateQueue(name, broker.QueueOptions{Named: true, MaxRedelivery: broker.DefaultMaxRedelivery, RespectTTL: true})
 		if err == nil {
 			err = brk.Subscribe(q, s.requestTopic())
 		}
@@ -59,7 +59,10 @@ func (s *agentState) runWake(ctx context.Context) {
 		}
 	}
 	s.wakeWatchOnce.Do(func() { close(s.wakeWatching) })
-	if s.cfg.Wake.OnStart {
+	if !s.awaitOtherAgentsCards(ctx) {
+		return
+	}
+	if s.cfg.Wake.OnStart && !s.yieldsItsName() {
 		s.startListing(true)
 	}
 	broker.RunReceiveLoop(ctx, brk, q, s.a.logger, broker.ReceiveLoopOptions{LoopName: "agent-link-wake"},
@@ -70,7 +73,7 @@ func (s *agentState) runWake(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			}
-			if !s.noteRequest(m) || s.isStopped() || s.hasConsumer() {
+			if s.yieldsItsName() || !s.noteRequest(m) || s.isStopped() || s.hasConsumer() {
 				return
 			}
 			if claim, claimed := s.claimWake(); claimed {
@@ -349,10 +352,10 @@ func (s *agentState) wake(entrypointCtx context.Context, claim uint64) {
 	if w.TokenURL != "" {
 		token, tokenErr := s.wakeBearer(ctx)
 		if tokenErr != nil {
+			s.releaseWake(claim)
 			if !s.wakeTargetWasRefused("token_url", tokenErr) {
 				s.a.logger.Warn("agent link wake token request failed", "agentName", s.cfg.Name, "error", withoutURL(tokenErr))
 			}
-			s.releaseWake(claim)
 			return
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -363,10 +366,10 @@ func (s *agentState) wake(entrypointCtx context.Context, claim uint64) {
 		switch {
 		case entrypointCtx.Err() != nil:
 		case ctx.Err() == nil:
+			s.releaseWake(claim)
 			if !s.wakeTargetWasRefused("url", err) {
 				s.a.logger.Warn("agent link wake call failed", "agentName", s.cfg.Name, "error", withoutURL(err))
 			}
-			s.releaseWake(claim)
 		case s.releaseWake(claim):
 			s.a.logger.Warn("agent link wake call timed out", "agentName", s.cfg.Name, "host", req.URL.Host,
 				"timeout", w.Timeout.String(), "error", withoutURL(err))
@@ -381,9 +384,9 @@ func (s *agentState) wake(entrypointCtx context.Context, claim uint64) {
 		s.mu.Unlock()
 	}
 	if resp.StatusCode >= 300 {
+		s.releaseWake(claim)
 		s.a.logger.Warn("agent link wake call refused", "agentName", s.cfg.Name, "httpStatus", resp.StatusCode,
 			"redirectNotFollowed", resp.StatusCode < 400)
-		s.releaseWake(claim)
 	}
 }
 

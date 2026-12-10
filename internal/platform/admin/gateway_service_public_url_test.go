@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"testing"
 
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/runas"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 )
 
@@ -39,7 +40,7 @@ func newGatewayServiceForPublicURLTest(t *testing.T, gwType string) (*GatewaySer
 		Type:        gwType,
 		Values:      values,
 	}
-	resp, err := svc.Create(context.Background(), req, "user1")
+	resp, err := svc.Create(context.Background(), req, runas.PlatformCaller("user1"))
 	if err != nil {
 		t.Fatalf("create gateway: %v", err)
 	}
@@ -50,7 +51,7 @@ func TestUpdateGateway_PublicURL_Set(t *testing.T) {
 	svc, id := newGatewayServiceForPublicURLTest(t, "teams")
 
 	req := UpdateGatewayRequest{PublicURL: new("https://teams.example.com/api/messages")}
-	resp, err := svc.Update(context.Background(), id, req, "user1")
+	resp, err := svc.Update(context.Background(), id, req, runas.PlatformCaller("user1"))
 	if err != nil {
 		t.Fatalf("update: %v", err)
 	}
@@ -70,11 +71,11 @@ func TestUpdateGateway_PublicURL_Set(t *testing.T) {
 func TestUpdateGateway_PublicURL_Clear_EmptyString(t *testing.T) {
 	svc, id := newGatewayServiceForPublicURLTest(t, "teams")
 
-	if _, err := svc.Update(context.Background(), id, UpdateGatewayRequest{PublicURL: new("https://teams.example.com")}, "user1"); err != nil {
+	if _, err := svc.Update(context.Background(), id, UpdateGatewayRequest{PublicURL: new("https://teams.example.com")}, runas.PlatformCaller("user1")); err != nil {
 		t.Fatalf("set: %v", err)
 	}
 
-	resp, err := svc.Update(context.Background(), id, UpdateGatewayRequest{PublicURL: new("")}, "user1")
+	resp, err := svc.Update(context.Background(), id, UpdateGatewayRequest{PublicURL: new("")}, runas.PlatformCaller("user1"))
 	if err != nil {
 		t.Fatalf("clear: %v", err)
 	}
@@ -94,11 +95,11 @@ func TestUpdateGateway_PublicURL_Clear_EmptyString(t *testing.T) {
 func TestUpdateGateway_PublicURL_Preserve_OmittedField(t *testing.T) {
 	svc, id := newGatewayServiceForPublicURLTest(t, "teams")
 
-	if _, err := svc.Update(context.Background(), id, UpdateGatewayRequest{PublicURL: new("https://a.example.com")}, "user1"); err != nil {
+	if _, err := svc.Update(context.Background(), id, UpdateGatewayRequest{PublicURL: new("https://a.example.com")}, runas.PlatformCaller("user1")); err != nil {
 		t.Fatalf("set: %v", err)
 	}
 
-	resp, err := svc.Update(context.Background(), id, UpdateGatewayRequest{Name: "new-name"}, "user2")
+	resp, err := svc.Update(context.Background(), id, UpdateGatewayRequest{Name: "new-name"}, runas.PlatformCaller("user2"))
 	if err != nil {
 		t.Fatalf("update name: %v", err)
 	}
@@ -119,7 +120,7 @@ func TestCreateGateway_PublicURL_HttpsOnly(t *testing.T) {
 				Name: "pub-url-create", Description: "Gateway for public URL testing", Type: "slack",
 				Values:    map[string]any{"bot_token": "xoxb-test", "app_token": "xapp-test"},
 				PublicURL: c,
-			}, "user1")
+			}, runas.PlatformCaller("user1"))
 			var ve *ValidationError
 			if !errors.As(err, &ve) {
 				t.Fatalf("err = %v (%T), want *ValidationError", err, err)
@@ -131,7 +132,7 @@ func TestCreateGateway_PublicURL_HttpsOnly(t *testing.T) {
 		Name: "pub-url-create", Description: "Gateway for public URL testing", Type: "slack",
 		Values:    map[string]any{"bot_token": "xoxb-test", "app_token": "xapp-test"},
 		PublicURL: "https://hooks.example.com/slack",
-	}, "user1")
+	}, runas.PlatformCaller("user1"))
 	if err != nil {
 		t.Fatalf("create with https publicUrl: %v", err)
 	}
@@ -152,7 +153,7 @@ func TestUpdateGateway_PublicURL_HttpsOnly(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c, func(t *testing.T) {
-			_, err := svc.Update(context.Background(), id, UpdateGatewayRequest{PublicURL: &c}, "user1")
+			_, err := svc.Update(context.Background(), id, UpdateGatewayRequest{PublicURL: &c}, runas.PlatformCaller("user1"))
 			if err == nil {
 				t.Fatalf("expected ValidationError for %q, got nil", c)
 			}

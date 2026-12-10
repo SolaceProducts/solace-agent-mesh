@@ -6,6 +6,7 @@
 package samcli
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"maps"
@@ -101,7 +102,7 @@ spec:
 `,
 }
 
-var roundTripWorkflowRunAs = map[string]string{
+var roundTripRunAsAccounts = map[string]string{
 	"rbac/roles/marker-workflow-invoke.yaml": `kind: rbacRole
 name: marker-workflow-invoke
 spec:
@@ -110,6 +111,12 @@ spec:
 `,
 	"rbac/system-users/marker-workflow-evals.yaml": `kind: systemUser
 name: marker-workflow-evals
+spec:
+  roleNames:
+    - marker-workflow-invoke
+`,
+	"rbac/system-users/marker-evals.yaml": `kind: systemUser
+name: marker-evals
 spec:
   roleNames:
     - marker-workflow-invoke
@@ -148,7 +155,7 @@ resources:
   rbacRoles: [marker-operator, marker-reader, marker-workflow-invoke]
   rbacGrants: [marker-readers]
   rbacClaimMappings: [marker-admins]
-  systemUsers: [marker-bot, marker-ci, marker-workflow-evals]
+  systemUsers: [marker-bot, marker-ci, marker-workflow-evals, marker-evals]
 platform:
   defaultRoles:
     roles: [marker-reader]
@@ -303,6 +310,212 @@ func TestConfig_PulledEvalKindsPlanNoChanges(t *testing.T) {
 	if !strings.Contains(rt.files["experiments/marker-experiment.yaml"], "modelConfigId: "+roundTripModelConfigID) ||
 		strings.Contains(rt.files["experiments/marker-experiment.yaml"], "alias:") {
 		t.Errorf("pulled experiment should name its model by modelConfigId alone:\n%s", rt.files["experiments/marker-experiment.yaml"])
+	}
+}
+
+const roundTripPickedAgent = `kind: agent
+name: marker-picked-agent
+description: Marker agent whose model is picked in the UI.
+spec:
+  systemPrompt: You are a marker agent.
+  modelProvider: [marker-model]
+`
+
+func TestConfig_ModelsPickedInTheUIArePulledByName(t *testing.T) {
+	rt := newRoundTrip(t)
+	rt.write("agents/marker-picked-agent.yaml", roundTripPickedAgent)
+	rt.write("manifests/marker.yaml", strings.ReplaceAll(rt.files["manifests/marker.yaml"], "agents: [marker-agent]", "agents: [marker-agent, marker-picked-agent]"))
+	rt.apply()
+	modelID, _ := rt.listed(platform.APIV2Prefix, "models", "marker-model")["id"].(string)
+	if modelID == "" {
+		t.Fatal("marker-model has no id after apply")
+	}
+	rt.sendJSON(http.MethodPut, "/agents/"+rt.idOf("/agents", "marker-picked-agent"), map[string]any{
+		"name":          "marker-picked-agent",
+		"description":   "Marker agent whose model is picked in the UI.",
+		"systemPrompt":  "You are a marker agent.",
+		"modelProvider": []string{modelID},
+	})
+	rt.sendJSON(http.MethodPatch, "/evaluations/evaluators/"+rt.idOf("/evaluations/evaluators", "marker-judge"), map[string]any{"model": modelID})
+	stored, _ := rt.getV2("/agents", "marker-picked-agent")["modelProvider"].([]any)
+	if len(stored) != 1 || stored[0] != modelID {
+		t.Fatalf("the platform stores modelProvider %v after the UI picked the model, want its ID %s", stored, modelID)
+	}
+
+	wantPlanned := map[string]string{"agent/marker-picked-agent": reconcile.ActionRedeploy, "evaluator/marker-judge": reconcile.ActionUnchanged}
+	assertPlanned := func(repo string) {
+		t.Helper()
+		planned := map[string]string{}
+		for _, op := range rt.plan().Changes {
+			planned[op.Kind+"/"+op.Name] = op.Action
+		}
+		for resource, want := range wantPlanned {
+			if got := planned[resource]; got != want {
+				t.Errorf("the plan of %s has %s as %q, want %q while the platform stores the model's ID (the agent only redeploys, since apply ran with --no-deploy)", repo, resource, got, want)
+			}
+		}
+	}
+	assertPlanned("the repo that names marker-model")
+
+	pulled := t.TempDir()
+	runSamForMarker(t, "pull", "config", "pull", "--url", rt.srv.URL, "--output", pulled, "--no-dotenv")
+	written := map[string]string{}
+	for _, rel := range []string{"agents/marker-picked-agent.yaml", "evaluators/marker-judge.yaml"} {
+		raw, err := os.ReadFile(filepath.Join(pulled, rel))
+		if err != nil {
+			t.Fatalf("pull wrote no %s: %v", rel, err)
+		}
+		if !strings.Contains(string(raw), "marker-model") || strings.Contains(string(raw), modelID) {
+			t.Errorf("pulled %s should name marker-model, never its platform ID %s:\n%s", rel, modelID, raw)
+		}
+		written[rel] = rt.files[rel]
+		rt.write(rel, string(raw))
+	}
+	assertPlanned("the pulled files")
+	for rel, content := range written {
+		rt.write(rel, content)
+	}
+
+	rt.write("agents/marker-picked-agent.yaml", strings.Replace(roundTripPickedAgent, "picked in the UI.", "picked in the UI, then described again.", 1))
+	rt.write("evaluators/marker-judge.yaml", strings.Replace(rt.files["evaluators/marker-judge.yaml"], "description: Marker judge", "description: Marker judge, described again", 1))
+	rt.apply()
+	stored, _ = rt.getV2("/agents", "marker-picked-agent")["modelProvider"].([]any)
+	if len(stored) != 1 || stored[0] != modelID {
+		t.Errorf("the agent stores modelProvider %v after an apply that changed only its description, want the ID %s the UI stored", stored, modelID)
+	}
+	if got := rt.getV2("/evaluations/evaluators", "marker-judge")["model"]; got != modelID {
+		t.Errorf("the evaluator stores model %v after an apply that changed only its description, want the ID %s the UI stored", got, modelID)
+	}
+}
+
+func TestConfig_ExperimentModelNamedInTheRepoIsStoredByID(t *testing.T) {
+	rt := newRoundTrip(t)
+	rt.write("experiments/marker-experiment.yaml", strings.Replace(rt.files["experiments/marker-experiment.yaml"],
+		"modelConfigId: "+roundTripModelConfigID, "modelConfigId: marker-model", 1))
+	rt.apply()
+	modelID, _ := rt.listed(platform.APIV2Prefix, "models", "marker-model")["id"].(string)
+	if modelID == "" {
+		t.Fatal("marker-model has no id after apply")
+	}
+	stored, _ := rt.getV2("/evaluations/experiments", "marker-experiment")["models"].([]any)
+	if len(stored) != 1 || stored[0].(map[string]any)["modelConfigId"] != modelID {
+		t.Fatalf("the platform stores models %v for the experiment that names marker-model, want the one model's ID %s", stored, modelID)
+	}
+	if entry := stored[0].(map[string]any); entry["alias"] != "marker-model" || entry["model"] != "gpt-4o" {
+		t.Errorf("the platform stores the model entry %v, want alias marker-model and model gpt-4o beside the ID, as the web UI stores them", entry)
+	}
+
+	rt.write("experiments/marker-experiment.yaml", strings.Replace(rt.files["experiments/marker-experiment.yaml"], "description: Marker experiment", "description: Marker experiment, described again", 1))
+	rt.apply()
+	stored, _ = rt.getV2("/evaluations/experiments", "marker-experiment")["models"].([]any)
+	if len(stored) != 1 || stored[0].(map[string]any)["alias"] != "marker-model" || stored[0].(map[string]any)["model"] != "gpt-4o" {
+		t.Errorf("the platform stores models %v after an apply that changed only the description, want alias marker-model and model gpt-4o kept beside the ID", stored)
+	}
+
+	planned := ""
+	for _, op := range rt.plan().Changes {
+		if op.Kind == "experiment" && op.Name == "marker-experiment" {
+			planned = op.Action
+		}
+	}
+	if planned != reconcile.ActionUnchanged {
+		t.Errorf("the plan of the repo that names marker-model has the experiment as %q, want unchanged while the platform stores the model's ID", planned)
+	}
+
+	pulled := t.TempDir()
+	runSamForMarker(t, "pull", "config", "pull", "--url", rt.srv.URL, "--output", pulled, "--no-dotenv")
+	raw, err := os.ReadFile(filepath.Join(pulled, "experiments", "marker-experiment.yaml"))
+	if err != nil {
+		t.Fatalf("pull wrote no experiment file: %v", err)
+	}
+	if !strings.Contains(string(raw), "    - modelConfigId: marker-model\n") || strings.Contains(string(raw), modelID) || strings.Contains(string(raw), "alias:") {
+		t.Errorf("the pulled experiment should name marker-model, with neither its platform ID %s nor its alias beside the name:\n%s", modelID, raw)
+	}
+}
+
+func TestConfig_PlanWarnsOfAModelIDFromAnotherInstall(t *testing.T) {
+	const foreignModelID = "0190f5e8-1b2c-7d3e-9f4a-5b6c7d8e9f0a"
+	rt := newRoundTrip(t)
+	rt.write("agents/marker-picked-agent.yaml", strings.Replace(roundTripPickedAgent, "[marker-model]", "["+foreignModelID+"]", 1))
+	rt.write("manifests/marker.yaml", strings.ReplaceAll(rt.files["manifests/marker.yaml"], "agents: [marker-agent]", "agents: [marker-agent, marker-picked-agent]"))
+	rt.write("evaluators/marker-judge.yaml", strings.Replace(rt.files["evaluators/marker-judge.yaml"], "model: marker-model", "model: "+foreignModelID, 1))
+
+	out := runSamForMarker(t, "plan", "config", "plan", "--manifest", rt.manifest, "--no-dotenv")
+	heldModelID := map[string]string{
+		`agent "marker-picked-agent"`:    foreignModelID,
+		`evaluator "marker-judge"`:       foreignModelID,
+		`experiment "marker-experiment"`: roundTripModelConfigID,
+	}
+	for referrer, modelID := range heldModelID {
+		warned := slices.ContainsFunc(strings.Split(out.text, "\n"), func(line string) bool {
+			return strings.Contains(line, referrer) && strings.Contains(line, "refers to the model ID "+modelID+", which names no model on this platform")
+		})
+		if !warned {
+			t.Errorf("plan of a repo that holds another install's model ID has no warning for %s:\n%s", referrer, out.text)
+		}
+	}
+}
+
+func TestConfig_PlanWarnsOfAModelIDOfThisInstall(t *testing.T) {
+	rt := newRoundTrip(t)
+	rt.apply()
+	modelID, _ := rt.listed(platform.APIV2Prefix, "models", "marker-model")["id"].(string)
+	if modelID == "" {
+		t.Fatal("marker-model has no id after apply")
+	}
+	for rel, edit := range map[string][2]string{
+		"agents/marker-agent.yaml":           {"modelProvider: [marker-model]", "modelProvider: [" + modelID + "]"},
+		"evaluators/marker-judge.yaml":       {"model: marker-model", "model: " + modelID},
+		"experiments/marker-experiment.yaml": {"modelConfigId: " + roundTripModelConfigID, "modelConfigId: " + modelID},
+	} {
+		if !strings.Contains(rt.files[rel], edit[0]) {
+			t.Fatalf("%s has no %q to replace with the model ID:\n%s", rel, edit[0], rt.files[rel])
+		}
+		rt.write(rel, strings.Replace(rt.files[rel], edit[0], edit[1], 1))
+	}
+
+	out := runSamForMarker(t, "plan", "config", "plan", "--manifest", rt.manifest, "--no-dotenv")
+	for _, referrer := range []string{`agent "marker-agent"`, `evaluator "marker-judge"`, `experiment "marker-experiment"`} {
+		warned := slices.ContainsFunc(strings.Split(out.text, "\n"), func(line string) bool {
+			return strings.Contains(line, referrer) && strings.Contains(line, `refers to the model "marker-model" by its ID `+modelID)
+		})
+		if !warned {
+			t.Errorf("plan of a repo that holds this install's model ID has no warning for %s:\n%s", referrer, out.text)
+		}
+	}
+}
+
+func TestConfig_PullWarnsOfAnEvaluatorModelLeftOutOfTheRepo(t *testing.T) {
+	rt := newRoundTrip(t)
+	rt.apply()
+	rt.sendJSON(http.MethodPatch, "/evaluations/evaluators/"+rt.idOf("/evaluations/evaluators", "marker-judge"), map[string]any{"model": "general"})
+
+	out := runSamForMarker(t, "pull", "config", "pull", "--url", rt.srv.URL, "--output", t.TempDir(), "--no-dotenv")
+	const want = `the model "general" is left out of the repo because it is not configured, and these evaluators use it: marker-judge; set the model up on each installation this repo is applied to`
+	if !strings.Contains(out.text, want) {
+		t.Errorf("pull of an evaluator on the unconfigured model general printed no warning %q:\n%s", want, out.text)
+	}
+}
+
+func (rt *roundTrip) sendJSON(method, path string, body map[string]any) {
+	rt.t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		rt.t.Fatalf("encode the %s %s body: %v", method, path, err)
+	}
+	req, err := http.NewRequestWithContext(rt.t.Context(), method, rt.srv.URL+platform.APIV2Prefix+path, bytes.NewReader(raw))
+	if err != nil {
+		rt.t.Fatalf("build %s %s: %v", method, path, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := rt.srv.Client().Do(req)
+	if err != nil {
+		rt.t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		answer, _ := io.ReadAll(resp.Body)
+		rt.t.Fatalf("%s %s: status %d: %s", method, path, resp.StatusCode, answer)
 	}
 }
 
@@ -702,7 +915,7 @@ func newRoundTrip(t *testing.T) *roundTrip {
 	for rel, content := range roundTripEval {
 		rt.write(rel, content)
 	}
-	for rel, content := range roundTripWorkflowRunAs {
+	for rel, content := range roundTripRunAsAccounts {
 		rt.write(rel, content)
 	}
 	rt.write("models/marker-mixed-case-model.yaml", roundTripMixedCaseModel)

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SolaceProducts/solace-agent-mesh/internal/apicontract"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/store"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/idgen"
 	"github.com/google/uuid"
@@ -173,19 +174,30 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 func writeErrorWithID(w http.ResponseWriter, status int, msg, errID string) {
 	logger := slog.Default().With("logger_name", "gateway-http")
 	switch {
+	case status == statusClientClosed:
+		logger.Debug(apicontract.MsgHTTPErrorResponse, "errorId", errID, "httpStatus", status)
 	case status >= 500:
-		logger.Error("http error response", "errorId", errID, "httpStatus", status)
+		logger.Error(apicontract.MsgHTTPErrorResponse, "errorId", errID, "httpStatus", status)
 	case status == http.StatusUnauthorized:
 		logger.Warn("http 401 unauthorized", "errorId", errID, "httpStatus", status, "message", msg)
 	case status == http.StatusForbidden:
 		logger.Warn("http 403 forbidden", "errorId", errID, "httpStatus", status, "message", msg)
 	default:
-		logger.Warn("http error response", "errorId", errID, "httpStatus", status, "message", msg)
+		logger.Warn(apicontract.MsgHTTPErrorResponse, "errorId", errID, "httpStatus", status, "message", msg)
 	}
 	writeJSON(w, status, ErrorResponse{
 		Message: msg,
 		ErrorID: errID,
 	})
+}
+
+func writeInternalError(w http.ResponseWriter, logger *slog.Logger, msg, logMsg string, err error, attrs ...any) {
+	if clientCanceled(err) {
+		writeError(w, statusClientClosed, msgRequestCanceled)
+		return
+	}
+	logger.Error(logMsg, append(attrs, "error", err)...)
+	writeError(w, http.StatusInternalServerError, msg)
 }
 
 func requireUUID(w http.ResponseWriter, value, fieldName string) bool {
@@ -217,6 +229,7 @@ type SessionResponse struct {
 	UpdatedTime              *string     `json:"updatedAt"`
 	LastViewedAt             *string     `json:"lastViewedAt"`
 	IsEphemeralTest          bool        `json:"isEphemeralTest"`
+	ShareScope               *string     `json:"shareScope"`
 }
 
 type CreateSessionRequest struct {

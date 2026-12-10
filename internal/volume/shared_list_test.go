@@ -375,7 +375,10 @@ func TestAListFileWrittenByAnEarlierReleaseIsAdopted(t *testing.T) {
 			if err != nil || len(sessionVolumes) != 1 {
 				t.Fatalf("session volumes from the earlier list: %v, err=%v", sessionVolumes, err)
 			}
-			linkedTo := t.TempDir()
+			linkedTo, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatalf("filepath.EvalSymlinks: %v", err)
+			}
 			linkedID, err := store.Create(t.Context(), CreateOptions{Name: "linked", UserID: "alice", CreatorType: CallerHuman, ExternalPath: linkedTo})
 			if err != nil {
 				t.Fatalf("create a linked volume in the adopted list: %v", err)
@@ -426,8 +429,8 @@ func TestASweepLeavesAVolumeRecreatedUnderItsIDAfterTheSweepListedIt(t *testing.
 		t.Fatalf("awe.Create: %v", err)
 	}
 
-	listedAsExpired, err := sweeper.expiredVolumeIDs(ctx)
-	if err != nil || len(listedAsExpired) != 1 || listedAsExpired[0] != slot.ID {
+	listedAsExpired, err := sweeper.expiredVolumes(ctx)
+	if err != nil || len(listedAsExpired) != 1 || listedAsExpired[0].id != slot.ID {
 		t.Fatalf("sweep listed %v (err %v), want [%s]", listedAsExpired, err, slot.ID)
 	}
 
@@ -450,8 +453,8 @@ func TestASweepLeavesAVolumeRecreatedUnderItsIDAfterTheSweepListedIt(t *testing.
 		t.Fatalf("os.WriteFile: %v", writeErr)
 	}
 
-	if removed := sweeper.removeThoseStillExpired(ctx, listedAsExpired); removed != 0 {
-		t.Errorf("sweep reports %d volumes removed, want 0: the only one it listed is live again", removed)
+	if removed := sweeper.removeThoseStillExpired(ctx, listedAsExpired); len(removed) != 0 {
+		t.Errorf("sweep reports %v removed, want none: the only one it listed is live again", removed)
 	}
 	if live, getErr := sweeper.Get(ctx, slot.ID); getErr != nil || live.IsExpired() {
 		t.Fatalf("the recreated volume after the sweep finished: %+v, err=%v", live, getErr)
@@ -967,5 +970,122 @@ func TestADirectorySetAsideIsNamedForTheMomentItWasSetAside(t *testing.T) {
 	setAside, ok := parseSetAsideDirectoryName(filepath.Base(aside))
 	if !ok || setAside.volumeID != id || setAside.at.Before(before) || setAside.at.After(after) {
 		t.Fatalf("set-aside name %s reads as %+v (ok=%v), want volume %s set aside between %v and %v", filepath.Base(aside), setAside, ok, id, before, after)
+	}
+}
+
+func TestASweepRemovesAnExpiredVolumeOnlyOnceNoTaskHoldsItsWriteLock(t *testing.T) {
+	t.Parallel()
+	lapsed := -time.Hour
+
+	for _, tc := range []struct {
+		name                 string
+		lockFor              time.Duration
+		wantRemovedFirst     int
+		releaseBeforeSecond  bool
+		wantRemovedAfterward int
+	}{
+		{name: "a task still writing", lockFor: time.Minute, releaseBeforeSecond: true, wantRemovedAfterward: 1},
+		{name: "a writer whose lock has lapsed", lockFor: -time.Minute, wantRemovedFirst: 1},
+	} {
+		lists := map[string]func(*testing.T) Service{
+			"database list":  func(t *testing.T) Service { return processesSharingOneVolumeList(t, 1)[0] },
+			"in-memory list": func(*testing.T) Service { return NewMemoryStore() },
+		}
+		for listName, open := range lists {
+			t.Run(tc.name+"/"+listName, func(t *testing.T) {
+				t.Parallel()
+				store := open(t)
+				ctx := t.Context()
+				const id = "vol-session-slot"
+				if _, err := store.Create(ctx, CreateOptions{ID: id, Name: "work", UserID: "alice", CreatorType: CallerAgent, TTL: &lapsed}); err != nil {
+					t.Fatalf("store.Create: %v", err)
+				}
+				if err := store.AcquireWriteLock(ctx, id, "task-1", tc.lockFor); err != nil {
+					t.Fatalf("store.AcquireWriteLock: %v", err)
+				}
+
+				removed, err := store.CleanupExpired(ctx)
+				if err != nil || len(removed) != tc.wantRemovedFirst {
+					t.Fatalf("first sweep = (%v, %v), want %d removed", removed, err, tc.wantRemovedFirst)
+				}
+				if _, getErr := store.Get(ctx, id); (getErr == nil) != (tc.wantRemovedFirst == 0) {
+					t.Fatalf("after the first sweep: get err=%v, want the volume kept=%v", getErr, tc.wantRemovedFirst == 0)
+				}
+				if !tc.releaseBeforeSecond {
+					return
+				}
+
+				if releaseErr := store.ReleaseWriteLock(ctx, id, "task-1"); releaseErr != nil {
+					t.Fatalf("store.ReleaseWriteLock: %v", releaseErr)
+				}
+				removed, err = store.CleanupExpired(ctx)
+				if err != nil || len(removed) != tc.wantRemovedAfterward {
+					t.Fatalf("sweep after the release = (%v, %v), want %d removed", removed, err, tc.wantRemovedAfterward)
+				}
+				if _, getErr := store.Get(ctx, id); !errors.Is(getErr, ErrNotFound) {
+					t.Fatalf("after the sweep that followed the release: get err=%v, want %v", getErr, ErrNotFound)
+				}
+			})
+		}
+	}
+}
+
+func TestAWriteLockReleasedUnderACancelledCallIsFreeForTheNextTask(t *testing.T) {
+	t.Parallel()
+	lists := map[string]func(*testing.T) Service{
+		"database list":  func(t *testing.T) Service { return processesSharingOneVolumeList(t, 1)[0] },
+		"in-memory list": func(*testing.T) Service { return NewMemoryStore() },
+	}
+	for listName, open := range lists {
+		t.Run(listName, func(t *testing.T) {
+			t.Parallel()
+			store := open(t)
+			const id = "vol-session-slot"
+			if _, err := store.Create(t.Context(), CreateOptions{ID: id, Name: "work", UserID: "alice", CreatorType: CallerAgent}); err != nil {
+				t.Fatalf("store.Create: %v", err)
+			}
+			call, cancelCall := context.WithCancel(t.Context())
+			if err := store.AcquireWriteLock(call, id, "task-1", time.Hour); err != nil {
+				t.Fatalf("store.AcquireWriteLock: %v", err)
+			}
+			cancelCall()
+
+			if err := store.ReleaseWriteLock(call, id, "task-1"); err != nil {
+				t.Fatalf("ReleaseWriteLock under a cancelled call = %v, want nil", err)
+			}
+			if err := store.AcquireWriteLock(t.Context(), id, "task-2", time.Hour); err != nil {
+				t.Fatalf("the next task's AcquireWriteLock = %v, want nil", err)
+			}
+		})
+	}
+}
+
+func TestALinkedPathThroughASymlinkedParentIsStoredResolved(t *testing.T) {
+	t.Parallel()
+	store := processesSharingOneVolumeList(t, 1)[0]
+	realParent := t.TempDir()
+	project := filepath.Join(realParent, "project")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatalf("os.MkdirAll: %v", err)
+	}
+	aliasParent := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(realParent, aliasParent); err != nil {
+		t.Fatalf("os.Symlink: %v", err)
+	}
+	want, err := filepath.EvalSymlinks(project)
+	if err != nil {
+		t.Fatalf("filepath.EvalSymlinks: %v", err)
+	}
+
+	id, err := store.Create(t.Context(), CreateOptions{Name: "work", UserID: "alice", CreatorType: CallerHuman, ExternalPath: filepath.Join(aliasParent, "project")})
+	if err != nil {
+		t.Fatalf("Create through a symlinked parent: %v", err)
+	}
+	stored, err := store.Get(t.Context(), id)
+	if err != nil || stored.ExternalPath != want {
+		t.Fatalf("stored linked volume = %+v, err=%v; want ExternalPath %q", stored, err, want)
+	}
+	if resolved, resolveErr := store.Resolve(t.Context(), id); resolveErr != nil || resolved != want {
+		t.Fatalf("Resolve = (%q, %v), want (%q, nil)", resolved, resolveErr, want)
 	}
 }

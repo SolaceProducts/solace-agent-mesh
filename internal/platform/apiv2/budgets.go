@@ -34,6 +34,7 @@ type Budget struct {
 	AssignedCount       int     `json:"assignedCount" example:"12"`
 	HiddenAssignedCount int     `json:"hiddenAssignedCount" example:"0"`
 	PendingCount        int     `json:"pendingCount" example:"2"`
+	ManagedBy           *string `json:"managedBy" example:"an automation"`
 	CreatedBy           string  `json:"createdBy" example:"jane.doe@example.com"`
 	CreatedTime         Instant `json:"createdTime"`
 	UpdatedBy           string  `json:"updatedBy" example:"jane.doe@example.com"`
@@ -88,15 +89,15 @@ func budgetRoutes(deps *entplatform.RouteDeps) []Route {
 			Handler: Handle(h.get, "Unable to get budget")},
 		{Method: http.MethodPatch, Path: budgetPathByID, Scope: rbac.ScopeBudgetUpdate, AllowAPIKey: true, Published: true, Stability: StabilityStable,
 			Doc: Doc{ID: "updateBudget", Summary: "Update a budget",
-				Text: "Changes the budget's name, amount or warning threshold. An empty body changes nothing and returns the budget.", Tag: budgetsTag},
+				Text: "Changes the budget's name, amount or warning threshold. An empty body changes nothing and returns the budget. The request fails with 409 for a budget whose managedBy is set.", Tag: budgetsTag},
 			Handler: Handle(h.update, msgUpdateBudget)},
 		{Method: http.MethodDelete, Path: budgetPathByID, Gate: GateBudgetDelete, AllowAPIKey: true, Published: true, Stability: StabilityStable,
 			Doc: Doc{ID: "deleteBudget", Summary: "Delete a budget",
-				Text: "Deletes a budget that is not its tier's default, with its assignments, pending ones included, so its users revert to the default. The mesh budget cannot be deleted.", Tag: budgetsTag},
+				Text: "Deletes a budget that is not its tier's default, with its assignments, pending ones included, so its users revert to the default. The mesh budget cannot be deleted. The request fails with 409 for a budget whose managedBy is set.", Tag: budgetsTag},
 			Handler: Handle(h.delete, "Unable to delete budget")},
 		{Method: http.MethodPut, Path: "/budgets/{id}/makeDefault", Scope: rbac.ScopeBudgetAssign, AllowAPIKey: true, Published: true, Stability: StabilityStable,
 			Doc: Doc{ID: "makeBudgetDefault", Summary: "Update a budget to be its tier's default",
-				Text: "Makes the budget the one that applies to every subject of its tier with no assignment of its own, in place of the previous default, and returns it. Making the current default the default changes nothing.", Tag: budgetsTag},
+				Text: "Makes the budget the one that applies to every subject of its tier with no assignment of its own, in place of the previous default, and returns it. Making the current default the default changes nothing. The request fails with 409 for a budget whose managedBy is set.", Tag: budgetsTag},
 			Handler: Handle(h.makeDefault, msgUpdateBudget)},
 	}
 }
@@ -199,6 +200,7 @@ func toBudget(b *entplatform.BudgetResponse) Budget {
 		AssignedCount:       b.AssignedCount,
 		HiddenAssignedCount: b.HiddenAssignedCount,
 		PendingCount:        b.PendingCount,
+		ManagedBy:           b.ManagedBy,
 		CreatedBy:           b.CreatedBy,
 		CreatedTime:         Instant(b.CreatedTime),
 		UpdatedBy:           b.UpdatedBy,

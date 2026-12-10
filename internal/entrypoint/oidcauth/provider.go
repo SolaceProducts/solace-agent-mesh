@@ -23,6 +23,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/chatclient"
+
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/oauth2"
 
@@ -73,6 +75,8 @@ type Provider struct {
 	userUpsertSem    chan struct{}
 
 	keyAuthority atomic.Pointer[apikey.Authority]
+
+	chatRecords *chatclient.Records
 
 	logger *slog.Logger
 }
@@ -270,6 +274,13 @@ func (p *Provider) Middleware() func(http.Handler) http.Handler {
 
 			identity, samErr := auth.ForSAMAccessToken(token, samTokenVerifier{p.signer}, NewScopeExpander(p.authzSvc))
 			if samErr == nil {
+				if identity.RefusedAtPath(r.URL.Path) {
+					p.logger.Warn("chat app token refused outside the chat API", "path", auth.LoggablePath(r))
+					p.logAuthEvent(r.Context(), identity.UserID(), false, authReasonChatTokenOutOfScope)
+					p.recordPreRouteReject(r, http.StatusForbidden)
+					auth.WriteErrorReq(w, r, http.StatusForbidden, auth.ErrorAuthorizationFailure, "This token is only valid for the chat API")
+					return
+				}
 				next.ServeHTTP(w, r.WithContext(auth.ContextWithSubject(r.Context(), identity)))
 				return
 			}
@@ -501,11 +512,11 @@ func (p *Provider) clearAccessCookie(w http.ResponseWriter) {
 }
 
 func (p *Provider) RegisterRoutes(mux *http.ServeMux) {
+	p.registerChatLoginRoutes(mux)
 	mux.HandleFunc("GET /api/v1/auth/login", p.handleLogin)
 	mux.HandleFunc("GET /api/v1/auth/callback", p.handleCallback)
 	mux.Handle("POST /api/v1/auth/refresh", httputil.RequireJSONMiddleware(http.HandlerFunc(p.handleRefresh)))
 	mux.Handle("POST /api/v1/auth/logout", httputil.RequireJSONMiddleware(http.HandlerFunc(p.handleLogout)))
-	mux.HandleFunc("GET /api/v1/csrf-token", auth.HandleCSRFToken)
 	mux.HandleFunc("GET /api/v1/auth/cli-config", p.handleCLIConfig)
 }
 
@@ -536,6 +547,7 @@ func (p *Provider) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	q := r.URL.Query()
+	p.clearChatLoginCookie(w)
 	if q.Get("response_mode") == cliResponseModeValue {
 		clean, err := IsLoopbackRedirectURI(q.Get("redirect_uri"))
 		if err != nil {
@@ -557,9 +569,16 @@ func (p *Provider) handleLogin(w http.ResponseWriter, r *http.Request) {
 	state, err := getOIDCStateCookie(r, p.config.SessionSecretKey)
 	if err != nil || state == "" {
 		state = generateState()
-		secure := p.cookieSecure()
-		setOIDCStateCookie(w, state, p.config.SessionSecretKey, secure)
+		setOIDCStateCookie(w, state, p.config.SessionSecretKey, p.cookieSecure())
 	}
+	p.redirectToIDP(w, r, native, q, state)
+}
+
+func (p *Provider) callbackURI() string {
+	return cmp.Or(p.config.ExternalAuthCallbackURI, p.config.FrontendServerURL+"/api/v1/auth/callback")
+}
+
+func (p *Provider) redirectToIDP(w http.ResponseWriter, r *http.Request, native *NativeOIDCClient, q url.Values, state string) {
 	authURL, err := native.AuthorizationURL(r.Context(), state, loginPromptOptions(q)...)
 	if err != nil {
 		p.logger.Warn("OIDC authorization URL unavailable; discovery not ready", "error", err)
@@ -578,6 +597,10 @@ func (p *Provider) handleCallback(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Provider) handleLocalCallback(w http.ResponseWriter, r *http.Request) {
+	if chat := p.chatLoginFrom(r); chat != nil {
+		p.handleChatCallback(w, r, chat)
+		return
+	}
 	logger := p.logger.With("flow", "webui_login")
 	ctx := r.Context()
 
@@ -606,12 +629,7 @@ func (p *Provider) handleLocalCallback(w http.ResponseWriter, r *http.Request) {
 		clearOIDCStateCookie(w, p.cookieSecure())
 	}
 
-	callbackURI := p.config.ExternalAuthCallbackURI
-	if callbackURI == "" {
-		callbackURI = p.config.FrontendServerURL + "/api/v1/auth/callback"
-	}
-
-	tokenResp, err := p.oidcClient.ExchangeCode(ctx, code, callbackURI, "")
+	tokenResp, err := p.oidcClient.ExchangeCode(ctx, code, p.callbackURI(), "")
 	if err != nil {
 		logger.Error("code exchange failed", "error", err)
 		p.logAuthEvent(ctx, "", false, authReasonOIDCCodeExchangeFail)
@@ -619,12 +637,13 @@ func (p *Provider) handleLocalCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	samToken, userInfo, roles, fail := p.mintFromOIDCResponse(ctx, w, tokenResp, "", "")
+	samToken, userInfo, roles, fail := p.mintFromOIDCResponse(ctx, tokenResp, "", "", "")
 	if fail != nil {
 		p.logAuthEvent(ctx, "", false, fail.reason)
 		p.writeCallbackError(w, r, fail)
 		return
 	}
+	p.setAccessCookie(w, samToken, int(p.config.SAMAccessToken.TTL().Seconds()))
 
 	p.logAuthEvent(ctx, p.resolveUserID(userInfo), true, authReasonOIDCLogin)
 	logger.Debug("user authenticated", "sub", userInfo.Sub, "roles", roles)
@@ -708,11 +727,12 @@ func (p *Provider) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	samToken, _, _, fail := p.mintFromOIDCResponse(ctx, w, tokenResp, " during refresh", sessionSubject)
+	samToken, _, _, fail := p.mintFromOIDCResponse(ctx, tokenResp, " during refresh", sessionSubject, "")
 	if fail != nil {
 		auth.WriteError(w, fail.status, fail.errType, fail.detail)
 		return
 	}
+	p.setAccessCookie(w, samToken, int(p.config.SAMAccessToken.TTL().Seconds()))
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"access_token":     tokenResp.AccessToken,
@@ -756,10 +776,10 @@ type authFailure struct {
 
 func (p *Provider) mintFromOIDCResponse(
 	ctx context.Context,
-	w http.ResponseWriter,
 	tokenResp *TokenResponse,
 	logPrefix string,
 	expectSubject string,
+	authMethod string,
 ) (samToken string, userInfo *UserInfo, roles []string, fail *authFailure) {
 	userInfo, err := p.oidcClient.GetUserInfo(ctx, tokenResp.AccessToken)
 	if err != nil {
@@ -824,6 +844,7 @@ func (p *Provider) mintFromOIDCResponse(
 		Scopes:         lookup.Scopes,
 		Provider:       p.config.ExternalAuthProvider,
 		PlatformUserID: cmp.Or(upserted.ID, lookup.MatchedUserID()),
+		AuthMethod:     authMethod,
 	}, p.config.SAMAccessToken.TTL())
 	if err != nil {
 		p.logger.Error("SAM token mint failed", "flow", logPrefix, "userID", userID, "error", err)
@@ -838,7 +859,6 @@ func (p *Provider) mintFromOIDCResponse(
 		})
 	}
 
-	p.setAccessCookie(w, samToken, int(p.config.SAMAccessToken.TTL().Seconds()))
 	return samToken, userInfo, roles, nil
 }
 

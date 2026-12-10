@@ -74,11 +74,17 @@ var llmCallSites = map[string]llmCallSite{
 		"mounted only when no RegisterRoutes extension is set, which no shipped binary does"},
 	"internal/workflow/decision_instance.go:WorkflowInstance.initDecisions": {2, "a decision node's inline endpoint " +
 		"and its aliased model; DAGExecutor.metered wraps either in NewMeteredEvaluator per call (decision)"},
-	"internal/decision/aliased/aliased.go:Evaluator.clientFor": {1, "a decision node's aliased model; " +
-		"DAGExecutor.metered wraps the aliased Evaluator in NewMeteredEvaluator per call (decision)"},
+	"internal/decision/aliased/aliased.go:Evaluator.clientFor": {1, "a decision node's aliased model, and an " +
+		"agent memory decision model; DAGExecutor.metered and Agent.attachMemoryDecisions wrap the aliased " +
+		"Evaluator in NewMeteredEvaluator per call (decision, tool)"},
+	"internal/agent/memory.go:Agent.buildMemoryDecisionEvaluator": {1, "an agent's memory decision model; " +
+		"Agent.attachMemoryDecisions wraps it in NewMeteredEvaluator per task (tool)"},
 
 	"internal/settings/models.go:TestConnection": {1, "first-run connection test in the desktop app and CLI, " +
 		"before any platform, ledger or broker exists"},
+
+	"internal/testing/harness/spend_ledger.go:SpendLedger.routeToolModelTo": {1, "the declarative harness's tool-named " +
+		"model on its mock image server; reached only as a binding the agent wraps in NewMeteredClient per call"},
 }
 
 func TestEveryLLMCallSiteIsAccountedFor(t *testing.T) {

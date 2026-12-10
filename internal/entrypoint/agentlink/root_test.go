@@ -26,6 +26,7 @@ var rootCases = map[string]struct {
 }
 
 func TestAPeerCallAndTheAgentsOwnSpendNameTheSameRoot(t *testing.T) {
+	t.Parallel()
 	for name, tc := range rootCases {
 		t.Run(name, func(t *testing.T) {
 			r, c := connectedRig(t, nil)

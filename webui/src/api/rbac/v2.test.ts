@@ -12,11 +12,13 @@ import {
     deleteRoleV2,
     getDefaultRolesV2,
     getRoleV2,
+    getServiceAccountDependentsV2,
     getUserRoleGrantsV2,
     getUserV2,
     listClaimMappingsV2,
     listComponentAccessUsersV2,
     listRolesV2,
+    listScopeCatalogV2,
     listSystemUsersV2,
     listUsersV2,
     setDefaultRolesV2,
@@ -121,6 +123,25 @@ describe("RBAC and users on /api/v2", () => {
     afterEach(() => {
         fetchMock.mockReset();
         vi.unstubAllGlobals();
+    });
+
+    test("listScopeCatalogV2 reads the whole catalog and reads a missing description as empty", async () => {
+        fetchMock.mockResolvedValueOnce(
+            json(
+                listPage([
+                    { scope: "connector:*:read", name: "View connectors", description: "View connector configurations.", resourceName: null, sensitive: false, elevated: false, featureEnabled: true },
+                    { scope: "activity:*:read", name: "View all users' activity", description: null, resourceName: null, sensitive: true, elevated: false, featureEnabled: false },
+                ])
+            )
+        );
+
+        const catalog = await listScopeCatalogV2();
+
+        expect(call(0).url).toBe("/api/v2/platform/rbac/scopes?pageNumber=1&pageSize=100");
+        expect(catalog).toEqual([
+            { scope: "connector:*:read", name: "View connectors", description: "View connector configurations.", sensitive: false, elevated: false, featureEnabled: true },
+            { scope: "activity:*:read", name: "View all users' activity", description: "", sensitive: true, elevated: false, featureEnabled: false },
+        ]);
     });
 
     test("listRolesV2 walks every page and maps each role onto the v1 model", async () => {
@@ -250,6 +271,15 @@ describe("RBAC and users on /api/v2", () => {
         expect(await setUserRoleGrantsV2("u1", [])).toEqual([]);
         expect([call(1).url, call(1).init?.method]).toEqual(["/api/v2/platform/users/u1/roleGrants", "PUT"]);
         expect(body(1)).toEqual({ roleIds: [] });
+    });
+
+    test("service account dependents are read with expand=dependents, and a response without them fails rather than reading as unused", async () => {
+        fetchMock.mockResolvedValueOnce(json({ data: { id: "s1", dependents: { entrypoints: [{ id: "e1", name: "hook", entrypointType: "webhook", saved: true, deployed: false }], evaluationExperiments: [{ id: "x1", name: "nightly" }] } } }));
+        fetchMock.mockResolvedValueOnce(json({ data: { id: "s1", dependents: null } }));
+
+        await expect(getServiceAccountDependentsV2("s1")).resolves.toEqual({ entrypoints: [{ id: "e1", name: "hook", entrypointType: "webhook", saved: true, deployed: false }], evaluationExperiments: [{ id: "x1", name: "nightly" }] });
+        expect(call().url).toBe("/api/v2/platform/rbac/serviceAccounts/s1?expand=dependents");
+        await expect(getServiceAccountDependentsV2("s1")).rejects.toThrow("The platform did not return the service account's dependents.");
     });
 
     test("system users come back as the picker's model", async () => {

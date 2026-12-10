@@ -29,13 +29,30 @@ type countingBroker struct {
 	directSubSeq        uint64
 	deletedQueues       []string
 	deprovisionedQueues []string
+	queueOptions        map[string]broker.QueueOptions
+	failSubscribeTo     string
+	failSubscribeQueue  string
 }
 
-func (b *countingBroker) CreateQueue(name string, _ broker.QueueOptions) (broker.Queue, error) {
+func (b *countingBroker) CreateQueue(name string, opts broker.QueueOptions) (broker.Queue, error) {
 	b.mu.Lock()
 	b.createdQueues = append(b.createdQueues, name)
+	if b.queueOptions == nil {
+		b.queueOptions = map[string]broker.QueueOptions{}
+	}
+	b.queueOptions[name] = opts
 	b.mu.Unlock()
 	return &broker.SimpleQueue{QName: name}, nil
+}
+
+func (b *countingBroker) Subscribe(q broker.Queue, topic string) error {
+	if b.failSubscribeTo != "" && topic == b.failSubscribeTo {
+		return errors.New("subscription refused")
+	}
+	if b.failSubscribeQueue != "" && q.Name() == b.failSubscribeQueue {
+		return errors.New("subscription refused")
+	}
+	return nil
 }
 
 func (b *countingBroker) CreateDirectSubscription() (broker.Queue, error) {
@@ -62,6 +79,7 @@ func (b *countingBroker) DeprovisionQueue(name string) error {
 }
 
 func TestWorkflow_OnlyOneDurableQueue(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{
 		Name:      "one-q-workflow",
 		Namespace: "test-ns",
@@ -101,6 +119,7 @@ func TestWorkflow_OnlyOneDurableQueue(t *testing.T) {
 }
 
 func TestWorkflow_RemoveDeprovisionsRequestQueue(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{
 		Name:      "remove-workflow",
 		Namespace: "test-ns",
@@ -122,13 +141,10 @@ func TestWorkflow_RemoveDeprovisionsRequestQueue(t *testing.T) {
 
 	brk.mu.Lock()
 	defer brk.mu.Unlock()
-	if len(brk.deprovisionedQueues) != 1 {
-		t.Fatalf("Workflow.Remove deprovisioned %d queues, want exactly 1 (request). Got: %v",
-			len(brk.deprovisionedQueues), brk.deprovisionedQueues)
-	}
-	if brk.deprovisionedQueues[0] != "test-ns/q/a2a/remove-workflow" {
-		t.Errorf("Workflow.Remove deprovisioned %q, want %q",
-			brk.deprovisionedQueues[0], "test-ns/q/a2a/remove-workflow")
+	want := []string{"test-ns/q/a2a/remove-workflow", "test-ns/q/workflow/step_replies/remove-workflow"}
+	if !slices.Equal(brk.deprovisionedQueues, want) {
+		t.Fatalf("Workflow.Remove deprovisioned %v, want %v: the request queue, and the step reply queue a checkpointing release may have left",
+			brk.deprovisionedQueues, want)
 	}
 }
 
@@ -165,6 +181,7 @@ func (b *publishingBroker) removalCards() int {
 }
 
 func TestWorkflow_RemovePublishesRemovalCard(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{
 		Name:      "removal-card-workflow",
 		Namespace: "test-ns",
@@ -204,6 +221,7 @@ func TestWorkflow_RemovePublishesRemovalCard(t *testing.T) {
 }
 
 func TestWorkflow_StopPublishesInstanceRemoval(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{
 		Name:      "stop-workflow",
 		Namespace: "test-ns",
@@ -241,6 +259,7 @@ func (*unreachableBroker) CreateDirectSubscription() (broker.Queue, error) {
 }
 
 func TestWorkflow_CardReportsBrokenDiscovery(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{
 		Name:      "discovery-health-workflow",
 		Namespace: "test-ns",
@@ -268,6 +287,7 @@ func TestWorkflow_CardReportsBrokenDiscovery(t *testing.T) {
 }
 
 func TestWorkflow_RemoveStillDeprovisionsWhenRemovalCardPublishFails(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{
 		Name:      "removal-publish-fails-workflow",
 		Namespace: "test-ns",
@@ -289,13 +309,14 @@ func TestWorkflow_RemoveStillDeprovisionsWhenRemovalCardPublishFails(t *testing.
 	}
 	brk.mu.Lock()
 	defer brk.mu.Unlock()
-	if len(brk.deprovisionedQueues) != 1 {
-		t.Errorf("Remove deprovisioned %d queues after the removal card failed, want 1: %v",
+	if len(brk.deprovisionedQueues) != 2 {
+		t.Errorf("Remove deprovisioned %d queues after the removal card failed, want 2: %v",
 			len(brk.deprovisionedQueues), brk.deprovisionedQueues)
 	}
 }
 
 func TestWorkflow_RemoveSucceedsWhenDeprovisionFails(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{
 		Name:      "deprovision-fails-workflow",
 		Namespace: "test-ns",
@@ -317,7 +338,7 @@ func TestWorkflow_RemoveSucceedsWhenDeprovisionFails(t *testing.T) {
 	}
 	brk.mu.Lock()
 	defer brk.mu.Unlock()
-	if len(brk.deprovisionedQueues) != 1 {
-		t.Errorf("Remove attempted %d deprovisions, want 1", len(brk.deprovisionedQueues))
+	if len(brk.deprovisionedQueues) != 2 {
+		t.Errorf("Remove attempted %d deprovisions, want 2: a failed request queue deprovision must not skip the step reply queue", len(brk.deprovisionedQueues))
 	}
 }

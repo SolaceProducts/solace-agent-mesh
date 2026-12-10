@@ -8,6 +8,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"maps"
 	"reflect"
 	"testing"
@@ -15,9 +16,11 @@ import (
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent/session"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/agentmemory"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
 	artmem "github.com/SolaceProducts/solace-agent-mesh/internal/artifact/memory"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/features"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/llm"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/tool"
 )
@@ -38,6 +41,7 @@ var perCallToolContextFields = map[string]string{
 	"AuthHeaders":           "the tool's auth wrapper",
 	"ApprovalReason":        "the approval gate",
 	"VolumeBindings":        "prepareToolCall, for a tool with volume parameters",
+	"RecordVolumeSaved":     "prepareToolCall, with the volume bindings it sets",
 	"NetworkBindings":       "prepareToolCall, for a tool with network parameters",
 	"AuthPromptUnavailable": "a workflow tool node, which builds its own context",
 }
@@ -50,7 +54,10 @@ func TestResumedToolContextKeepsWhatAStartingOneHas(t *testing.T) {
 	svc.brk = newMockBroker()
 	svc.authn = tokenAuthenticator{}
 	svc.arts = &artifact.ScopedService{Inner: artmem.New(), Scope: artifact.ScopeNamespace, Namespace: "test-ns"}
+	agent.cfg.AgentMemory = &AgentMemoryConfig{Enabled: true}
+	svc.agentMemory = agentmemory.NewService(agentmemory.NewInMemoryStore(), slog.New(slog.DiscardHandler))
 	svc.featureRegistry = durableResumeRegistry(true)
+	svc.featureRegistry.Register(features.Definition{Key: features.KeyAgentMemory, Default: true})
 	agent.checkpoints = newTaskCheckpointer(svc, agent.cfg.Name, newTestAgentBackstops(), agent.logger)
 	if agent.checkpoints == nil {
 		t.Fatal("this test's agent must checkpoint its pauses, or the fields only such an agent sets go unchecked")
@@ -61,6 +68,8 @@ func TestResumedToolContextKeepsWhatAStartingOneHas(t *testing.T) {
 		"volume_context":          []any{"vol-1"},
 		"project_id":              "proj-42",
 		"displaysTemplateSignals": true,
+		"workflow_name":           "wf-1",
+		"parentTaskId":            "run-1",
 	}
 	state, rc, earlyResp, err := agent.setupTask(t.Context(), "task-1", msg, a2a.UserProperties{
 		UserID:              inlineTestUser,
@@ -75,6 +84,7 @@ func TestResumedToolContextKeepsWhatAStartingOneHas(t *testing.T) {
 		RootNodeID:          "node-1",
 		Origin:              checkpointedOrigin,
 		CallDepth:           1,
+		DelegatingAgentName: "wf-1",
 		GatewayCapabilities: map[string]bool{tool.CapInteractiveUserInput: true},
 	}, taskDelivery{})
 	if err != nil || earlyResp != nil {

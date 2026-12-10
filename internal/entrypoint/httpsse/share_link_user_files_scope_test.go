@@ -162,8 +162,8 @@ func TestShareLinkLoadsTheVersionTheChatNames(t *testing.T) {
 	if rec := f.open(shareViewer, sessionScopedName); rec.Code != http.StatusOK {
 		t.Fatalf("open an ordinary file: %d", rec.Code)
 	}
-	if got := f.backend.versionLoaded(sessionScopedName); got != nil {
-		t.Errorf("an ordinary file was loaded at version %v, want its latest", *got)
+	if got := f.backend.versionLoaded(sessionScopedName); got == nil || *got != 0 {
+		t.Errorf("an ordinary file was loaded at version %v, want 0, the version the snapshot shows", got)
 	}
 }
 
@@ -290,7 +290,7 @@ func TestShareLinkAVersionWrittenBetweenTheDecisionAndTheCopyIsNotForked(t *test
 func TestShareArtifactScopePinsOnlyANameItAdmittedOnTheChatsStrength(t *testing.T) {
 	f := newShareUserFilesFixture(t, bubblesReferencing(referencedName))
 	h, link := f.h, &store.SharedLink{ShareID: "share-1", UserID: shareSharer, SessionID: f.sessionID}
-	scope := h.scopeFromStoredTasks(t.Context(), shareViewer, link)
+	scope := h.scopeFromStoredTasks(t.Context(), shareViewer, link, noShareCutoff)
 
 	if got := scope.pinnedVersion(referencedName); got != nil {
 		t.Errorf("pinned %d before any decision, want nil", *got)

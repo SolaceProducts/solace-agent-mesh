@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/auth"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/httputil"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/llm"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/spend"
@@ -36,9 +37,42 @@ func newTaskBuilderHandler(core *entrypoint.GatewayCore, logger *slog.Logger) *t
 	}
 }
 
-func (h *taskBuilderHandler) requestSpend(r *http.Request, model generalModel) *llm.SpendAttribution {
-	return h.core.RequestSpend(contextSubject(r), resolveUserID(r, h.core), httputil.ClientSurface(r),
+func (h *taskBuilderHandler) requestSpendFor(ctx context.Context, surface string, model generalModel) *llm.SpendAttribution {
+	caller, _ := auth.SubjectFromContext(ctx)
+	return h.core.RequestSpend(caller, resolveUserIDCtx(ctx, h.core), surface,
 		spend.SurfaceTaskBuilder, model.spendKey, model.configID, "")
+}
+
+func (h *taskBuilderHandler) converse(ctx context.Context, req *TaskBuilderChatRequest, surface string) (*TaskBuilderChatResponse, *scheduledFailure) {
+	if strings.TrimSpace(req.Message) == "" {
+		return nil, invalidTaskField("message", "message is required")
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	model := resolveGeneralModel(ctx, h.core)
+	resp, err := h.assistant.processMessage(ctx, req, model, h.requestSpendFor(ctx, surface, model))
+	if err != nil {
+		logAssistantLLMFailure(h.logger, "task builder LLM error", err)
+		refusal := entrypoint.BudgetRefusalText(err)
+		return &TaskBuilderChatResponse{
+			Message:     cmp.Or(refusal, "Something went wrong while processing that. Please try again."),
+			TaskUpdates: map[string]any{},
+			Confidence:  0.0,
+			ReadyToSave: false,
+			IsError:     true,
+			IsWarning:   refusal != "",
+		}, nil
+	}
+	return resp, nil
+}
+
+func (h *taskBuilderHandler) checkConflict(ctx context.Context, req *ValidateConflictRequest, surface string) *ValidateConflictResponse {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	model := resolveGeneralModel(ctx, h.core)
+	return h.assistant.validateConflict(ctx, req, model, h.requestSpendFor(ctx, surface, model))
 }
 
 func (h *taskBuilderHandler) handleChat(w http.ResponseWriter, r *http.Request) {
@@ -47,30 +81,11 @@ func (h *taskBuilderHandler) handleChat(w http.ResponseWriter, r *http.Request) 
 		badRequestFromDecode(w, err)
 		return
 	}
-	if strings.TrimSpace(req.Message) == "" {
-		writeError(w, http.StatusBadRequest, "message is required")
+	resp, fail := h.converse(r.Context(), &req, httputil.ClientSurface(r))
+	if fail != nil {
+		fail.write(w)
 		return
 	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-	defer cancel()
-
-	model := resolveGeneralModel(ctx, h.core)
-	resp, err := h.assistant.processMessage(ctx, &req, model, h.requestSpend(r, model))
-	if err != nil {
-		logAssistantLLMFailure(h.logger, "task builder LLM error", err)
-		refusal := entrypoint.BudgetRefusalText(err)
-		writeJSON(w, http.StatusOK, &TaskBuilderChatResponse{
-			Message:     cmp.Or(refusal, "Something went wrong while processing that. Please try again."),
-			TaskUpdates: map[string]any{},
-			Confidence:  0.0,
-			ReadyToSave: false,
-			IsError:     true,
-			IsWarning:   refusal != "",
-		})
-		return
-	}
-
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -84,8 +99,5 @@ func (h *taskBuilderHandler) handleValidateConflict(w http.ResponseWriter, r *ht
 		badRequestFromDecode(w, err)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-	defer cancel()
-	model := resolveGeneralModel(ctx, h.core)
-	writeJSON(w, http.StatusOK, h.assistant.validateConflict(ctx, &req, model, h.requestSpend(r, model)))
+	writeJSON(w, http.StatusOK, h.checkConflict(r.Context(), &req, httputil.ClientSurface(r)))
 }

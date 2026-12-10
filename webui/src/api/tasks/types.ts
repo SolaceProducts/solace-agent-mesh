@@ -21,6 +21,7 @@ export interface PersistedTaskRow {
     eventCount?: number;
     totalInputTokens?: number;
     totalOutputTokens?: number;
+    traceId?: string;
 }
 
 export interface TaskListFilters {
@@ -61,6 +62,7 @@ export const rowToTaskFE = (row: PersistedTaskRow): TaskFE => {
         eventCount: row.eventCount,
         inputTokens: row.totalInputTokens,
         outputTokens: row.totalOutputTokens,
+        traceId: row.traceId,
         needsHistoricalHydration: true,
     };
 };

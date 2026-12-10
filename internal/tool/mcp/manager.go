@@ -14,6 +14,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -413,6 +414,13 @@ func (m *Manager) ensureConnected(ctx context.Context, dc *directClient, toolCtx
 		return dc.mcp, nil
 	}
 
+	ctx, span := startCallSpan(ctx, methodInitialize, "", dc.cfg)
+	client, err := m.connectDirectLocked(ctx, dc, toolCtx)
+	span.end(err)
+	return client, err
+}
+
+func (m *Manager) connectDirectLocked(ctx context.Context, dc *directClient, toolCtx *tool.Context) (*mcpclient.Client, error) {
 	if dc.authFetch == nil && dc.authHandler != nil && toolCtx != nil {
 		ah := dc.authHandler
 		tc := toolCtx
@@ -422,13 +430,13 @@ func (m *Manager) ensureConnected(ctx context.Context, dc *directClient, toolCtx
 	}
 
 	var baseTransport http.RoundTripper
-	if dc.cfg.HasSSLConfig() {
-		sslClient, err := dc.cfg.BuildHTTPClient()
+	if dc.cfg.needsOwnHTTPClient() {
+		ownClient, err := dc.cfg.BuildHTTPClient()
 		if err != nil {
 			dc.authFetch = nil
 			return nil, fmt.Errorf("lazy connect %q: build HTTP client: %w", dc.cfg.ClientID, err)
 		}
-		baseTransport = sslClient.Transport
+		baseTransport = ownClient.Transport
 	}
 	if baseTransport == nil {
 		baseTransport = http.DefaultTransport
@@ -443,13 +451,13 @@ func (m *Manager) ensureConnected(ctx context.Context, dc *directClient, toolCtx
 				base:  baseTransport,
 			},
 		}
-	case dc.cfg.HasSSLConfig():
+	case dc.cfg.needsOwnHTTPClient():
 		httpClient = &http.Client{Transport: baseTransport}
 	default:
 		httpClient = &http.Client{Transport: http.DefaultTransport}
 	}
 
-	httpClient.Transport = wrapWithByteCap(httpClient.Transport, dc.cfg, m.logger)
+	httpClient.Transport = withClientSpans(wrapWithByteCap(httpClient.Transport, dc.cfg, m.logger))
 
 	var tr transport.Interface
 	var err error
@@ -482,7 +490,7 @@ func (m *Manager) ensureConnected(ctx context.Context, dc *directClient, toolCtx
 	connectCtx, cancel := context.WithTimeout(ctx, directConnectTimeout)
 	defer cancel()
 
-	transportCtx := context.WithoutCancel(ctx)
+	transportCtx := detachedFromSpan(context.WithoutCancel(ctx))
 
 	client := mcpclient.NewClient(tr)
 	if startErr := client.Start(transportCtx); startErr != nil {
@@ -562,7 +570,7 @@ func (m *Manager) directHTTPClient(cfg *ToolsetConfig) (*http.Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("build HTTP client: %w", err)
 	}
-	httpClient.Transport = wrapWithByteCap(httpClient.Transport, cfg, m.logger)
+	httpClient.Transport = withClientSpans(wrapWithByteCap(httpClient.Transport, cfg, m.logger))
 	return httpClient, nil
 }
 
@@ -598,7 +606,7 @@ func newTransportOn(cfg *ToolsetConfig, httpClient *http.Client) (transport.Inte
 }
 
 func connectsDirectly(cfg *ToolsetConfig) bool {
-	return cfg.HasSSLConfig() && (cfg.ConnectionType == connTypeSSE || cfg.ConnectionType == connTypeStreamableHTTP)
+	return cfg.needsOwnHTTPClient() && (cfg.ConnectionType == connTypeSSE || cfg.ConnectionType == connTypeStreamableHTTP)
 }
 
 func (m *Manager) legacyVersionServed(cfg *ToolsetConfig) string {
@@ -695,6 +703,18 @@ func (m *Manager) ProtocolVersion(cfg *ToolsetConfig) string {
 }
 
 func (m *Manager) DiscoverTools(cfg *ToolsetConfig) ([]*MCPTool, error) {
+	tools, err := m.discoverTools(cfg)
+	if err == nil && len(tools) > 0 {
+		if unbound := unboundFixedArguments(cfg.FixedArguments, tools); len(unbound) > 0 {
+			m.logger.Warn("fixed arguments match no tool's input schema; they are not sent",
+				"clientID", cfg.ClientID,
+				"arguments", unbound)
+		}
+	}
+	return tools, err
+}
+
+func (m *Manager) discoverTools(cfg *ToolsetConfig) ([]*MCPTool, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
@@ -820,7 +840,13 @@ func serverForLog(cfg *ToolsetConfig) string {
 	return cfg.Command
 }
 
+const requestIDsAboveMCPGoCounter = int64(1) << 30
+
 var requestIDCounter atomic.Int64
+
+func nextRawRequestID() int64 {
+	return requestIDsAboveMCPGoCounter + requestIDCounter.Add(1)
+}
 
 func (m *Manager) ExecuteToolRaw(ctx context.Context, bifrostName string, args map[string]any) (*rawCallToolResult, error) {
 	return m.ExecuteToolRawWithHeaders(ctx, bifrostName, args, nil, nil)
@@ -883,6 +909,9 @@ func (m *Manager) ExecuteToolRawWithHeaders(ctx context.Context, bifrostName str
 	originalName := strings.TrimPrefix(bifrostName, client.Name+"-")
 
 	call := callInfo{def: bifrostToolDef(toolDef)}
+	if client.ExecutionConfig != nil {
+		call.cfg = m.toolsetConfig(client.ExecutionConfig.ID)
+	}
 	result, callErr := m.sendRawToolCall(ctx, conn, bifrostName, originalName, arguments, headers, call)
 	failure := classifySessionFailure(callErr)
 	if failure == sessionAlive || client.ExecutionConfig == nil {
@@ -913,7 +942,7 @@ func (m *Manager) executeDirect(
 ) (*rawCallToolResult, error) {
 	originalName := strings.TrimPrefix(bifrostName, clientID+"-")
 	clientInfo := directClientInfo(dc.cfg)
-	call := callInfo{clientInfo: &clientInfo}
+	call := callInfo{clientInfo: &clientInfo, cfg: dc.cfg}
 	if def, ok := dc.tools[originalName]; ok {
 		call.def = &def
 	}
@@ -978,21 +1007,26 @@ func (m *Manager) sendRawToolCall(
 	arguments map[string]any,
 	headers http.Header,
 	call callInfo,
-) (*rawCallToolResult, error) {
+) (result *rawCallToolResult, err error) {
+	ctx, span := startCallSpan(ctx, methodToolsCall, originalName, call.cfg)
+	defer func() { span.end(err) }()
+
 	tr := conn.GetTransport()
 	params := mcpgo.CallToolParams{
 		Name:      originalName,
 		Arguments: arguments,
 	}
-	headers, err := addProtocolMeta(conn, &params, headers, call)
+	headers, err = addProtocolMeta(ctx, conn, &params, headers, call)
 	if err != nil {
 		return nil, fmt.Errorf(toolCallFailedFormat, bifrostName, err)
 	}
-	reqID := requestIDCounter.Add(1)
+	headers = withTraceContext(ctx, headers)
+	reqID := nextRawRequestID()
+	span.describeCall(conn, strconv.FormatInt(reqID, 10))
 	rpcReq := transport.JSONRPCRequest{
 		JSONRPC: "2.0",
 		ID:      mcpgo.NewRequestId(reqID),
-		Method:  "tools/call",
+		Method:  methodToolsCall,
 		Params:  params,
 		Header:  headers,
 	}
@@ -1012,15 +1046,19 @@ func (m *Manager) sendRawToolCall(
 			return nil, fmt.Errorf(toolCallFailedFormat, bifrostName,
 				&transportError{err: fmt.Errorf("%w: %s", errSessionMissing, rpcResp.Error.Message)})
 		}
+		span.rpcError(rpcResp.Error.Code, rpcResp.Error.Message)
 		return nil, fmt.Errorf("MCP tool %q RPC error: code=%d %s", bifrostName, rpcResp.Error.Code, rpcResp.Error.Message)
 	}
 
-	result, err := parseCallToolResultRaw(rpcResp.Result)
+	result, err = parseCallToolResultRaw(rpcResp.Result)
 	if errors.Is(err, errInputRequired) {
 		return nil, fmt.Errorf("MCP tool %q: %w", bifrostName, err)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("parse MCP tool %q result: %w", bifrostName, err)
+	}
+	if result.IsError {
+		span.toolError()
 	}
 	return result, nil
 }

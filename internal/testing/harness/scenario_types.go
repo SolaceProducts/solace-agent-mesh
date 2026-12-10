@@ -28,11 +28,15 @@ type TestScenario struct {
 	SetupArtifacts         []SetupArtifact  `yaml:"setup_artifacts"`
 	ConfigOverrides        *ConfigOverrides `yaml:"test_runner_config_overrides"`
 
+	SetupAgentMemories []SetupAgentMemory `yaml:"setup_agent_memories"`
+
 	ExpectedCompletionTimeoutSeconds int                    `yaml:"expected_completion_timeout_seconds"`
 	ExpectedArtifacts                []ArtifactAssertion    `yaml:"expected_artifacts"`
 	ExpectedVolumeState              []VolumeStateAssertion `yaml:"expected_volume_state"`
 
 	PrimedImageResponses []PrimedImageResponse `yaml:"primed_image_generation_responses"`
+
+	PrimedTranscriptionResponses []PrimedImageResponse `yaml:"primed_transcription_responses"`
 
 	MockGeminiMode string `yaml:"mock_gemini_mode"`
 
@@ -613,6 +617,8 @@ type AgentConfigOverride struct {
 
 	AutoSummarization *AutoSummarizationOverride `yaml:"auto_summarization"`
 
+	AgentMemory *AgentMemoryOverride `yaml:"agent_memory"`
+
 	Skills []TestSkillConfig `yaml:"skills"`
 
 	UseRealSkills []string `yaml:"use_real_skills"`
@@ -622,6 +628,20 @@ type AgentConfigOverride struct {
 	ToolVolumeBindings map[string]map[string]string `yaml:"tool_volume_bindings"`
 
 	SetupVolumes []SetupVolume `yaml:"setup_volumes"`
+}
+
+type AgentMemoryOverride struct {
+	Enabled        bool `yaml:"enabled"`
+	DigestMaxChars int  `yaml:"digest_max_chars"`
+	MaxEntries     int  `yaml:"max_entries"`
+	MaxEntryChars  int  `yaml:"max_entry_chars"`
+}
+
+type SetupAgentMemory struct {
+	UserID        string `yaml:"user_id"`
+	Kind          string `yaml:"kind"`
+	Content       string `yaml:"content"`
+	WrittenByUser bool   `yaml:"written_by_user"`
 }
 
 type AutoSummarizationOverride struct {

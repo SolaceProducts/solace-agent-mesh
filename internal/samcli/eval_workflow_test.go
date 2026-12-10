@@ -102,7 +102,7 @@ func TestRunVerdictGatesOnTheKnownCosts(t *testing.T) {
 		{"over the ceiling", priced("0.3", "0.3000000001"), ceiling("0.60"), "cost at least 0.600000, over --max-cost 0.60", 0},
 		{"an unknown cost under the ceiling", append(priced("0.1"), unknown), ceiling("1"), "", 1},
 		{"known costs over the ceiling beside an unknown one", append(priced("0.6", "0.6"), unknown), ceiling("1"), "cost at least 1.200000", 1},
-		{"every cost unknown", []evalplatform.RunResultResponse{unknown, unknown}, ceiling("0"), "", 2},
+		{"every cost unknown, so the ceiling could not be checked", []evalplatform.RunResultResponse{unknown, unknown}, ceiling("100"), "no trial's cost is known, so --max-cost 100 could not be checked; the credential may lack the *:*:read_usage scope", 2},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

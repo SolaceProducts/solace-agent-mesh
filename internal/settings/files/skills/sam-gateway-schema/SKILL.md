@@ -120,6 +120,20 @@ cors_allowed_origins:             # CORS allowed origins (list of strings).
 sse_max_queue_size: 200           # Max SSE event queue per connection.
 ```
 
+An empty or missing `cors_allowed_origins` (with no `cors_allowed_origin_regex`) means same-origin only; list the browser origins (or `cors_allowed_origin_regex`). Avoid `"*"`: with credentials it lets any page read responses, and since the same list decides which sites may send cookie-authenticated form posts and uploads, it also lets every site send those.
+
+### Custom chat apps on their own domain
+```yaml
+chat_clients:                     # Registered chat apps. Needs a gateway database.
+  - client_id: my-chat-app         # OAuth client_id: letters, digits, . _ ~ - (max 128).
+    redirect_uris:                 # Exact match; https only (localhost excepted); no wildcards or fragments.
+      - "https://chat.example.com/callback"
+```
+
+The origins of an app's `redirect_uris` are the only origins allowed to call `/api/v2/chat` from a browser (without credentials). An app whose API calls come from a different site than its login callback registers a second redirect URI on that site.
+
+The app logs in at `GET /api/v2/chat/oauth/authorize` (OAuth 2.0 authorization_code with PKCE S256) and redeems the code at `POST /api/v2/chat/oauth/token`. The web UI's CORS policy is unchanged.
+
 ### Limits
 ```yaml
 gateway_max_upload_size_bytes: 50000000       # Max single file upload (50MB).

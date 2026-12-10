@@ -54,13 +54,18 @@ func newDataPlaneBroker(appConfig map[string]any, cfg *Config, gatewayID string,
 	if !broker.SolaceSupported {
 		return nil, fmt.Errorf("event mesh gateway requires a Solace broker, which is not available in this build (compiled with the nosolace tag); deploy on a Solace-enabled build or enable dev_mode on the event mesh broker config")
 	}
-	return observability.NewInstrumentedBroker(broker.NewSolaceBroker(broker.SolaceBrokerConfig{
-		BrokerURL:     cfg.BrokerConfig.BrokerURL,
-		VPN:           cfg.BrokerConfig.VPN,
-		Username:      cfg.BrokerConfig.Username,
-		Password:      cfg.BrokerConfig.Password,
-		TLSSkipVerify: cfg.BrokerConfig.TLSSkipVerify,
-	}, logger.With("broker", "dataplane"))), nil
+	return observability.NewInstrumentedBroker(broker.NewSolaceBroker(dataPlaneSolaceConfig(cfg), logger.With("broker", "dataplane"))), nil
+}
+
+func dataPlaneSolaceConfig(cfg *Config) broker.SolaceBrokerConfig {
+	return broker.SolaceBrokerConfig{
+		BrokerURL:                    cfg.BrokerConfig.BrokerURL,
+		VPN:                          cfg.BrokerConfig.VPN,
+		Username:                     cfg.BrokerConfig.Username,
+		Password:                     cfg.BrokerConfig.Password,
+		TLSSkipVerify:                cfg.BrokerConfig.TLSSkipVerify,
+		CreationTraceContextFallback: true,
+	}
 }
 
 var removeHandlerBrokerFor = newDataPlaneBroker
@@ -86,7 +91,7 @@ func removeHandlerQueues(ctx context.Context, appConfig map[string]any) error {
 			logger.Warn("data plane broker disconnect error", "error", err)
 		}
 	}()
-	return deprovisionHandlerQueues(brk, namespace, gatewayID, cfg.EventHandlers)
+	return joinWithheldQueueRemoval(ctx, brk, namespace, gatewayID, deprovisionHandlerQueues(brk, namespace, gatewayID, cfg.EventHandlers))
 }
 
 func deprovisionHandlerQueues(brk broker.Broker, namespace, gatewayID string, handlers []*EventHandlerConfig) error {
@@ -125,6 +130,8 @@ type EventMeshAdapter struct {
 	handlerQueues []broker.Queue
 
 	teardown atomic.Bool
+
+	withheld []withheldExtension
 
 	health health.State
 }
@@ -173,6 +180,7 @@ func (a *EventMeshAdapter) Init(ctx context.Context, core *entrypoint.GatewayCor
 		a.ingress = newDBIngressStore(core.Store(), core.GatewayID())
 	}
 	a.ensureIngress()
+	a.initWithheld()
 	if a.artifacts == nil {
 		a.artifacts = core.Services().Artifacts()
 	}
@@ -270,6 +278,7 @@ func (a *EventMeshAdapter) Start(ctx context.Context) error {
 
 	firstAttempt := make(chan struct{})
 	a.wg.Go(func() { a.connectAndServe(childCtx, firstAttempt) })
+	a.startWithheld(childCtx)
 	select {
 	case <-firstAttempt:
 	case <-time.After(firstConnectWait):
@@ -368,6 +377,7 @@ func (a *EventMeshAdapter) Stop(ctx context.Context) error {
 	a.held.drainAll()
 
 	a.cleanupHandlerQueues()
+	a.stopWithheld()
 
 	if a.dataBroker != nil {
 		if err := a.dataBroker.Disconnect(ctx); err != nil {
@@ -388,12 +398,15 @@ func (a *EventMeshAdapter) cleanupHandlerQueues() {
 	a.handlerQueues = nil
 }
 
-func (a *EventMeshAdapter) DeprovisionAdapterQueues(_ context.Context) error {
+func (a *EventMeshAdapter) DeprovisionAdapterQueues(ctx context.Context) error {
 	if a.dataBroker == nil || a.cfg == nil || a.core == nil {
 		return nil
 	}
 	a.teardown.Store(true)
-	return deprovisionHandlerQueues(a.dataBroker, a.core.Namespace(), a.core.GatewayID(), a.cfg.EventHandlers)
+	return errors.Join(
+		deprovisionHandlerQueues(a.dataBroker, a.core.Namespace(), a.core.GatewayID(), a.cfg.EventHandlers),
+		a.deprovisionWithheld(ctx),
+	)
 }
 
 func (a *EventMeshAdapter) bindAndRunExistingQueue(ctx context.Context, handler *EventHandlerConfig) {

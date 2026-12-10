@@ -6,6 +6,7 @@
 package workflow
 
 import (
+	"errors"
 	"fmt"
 	"math/rand"
 	"strings"
@@ -16,6 +17,7 @@ import (
 )
 
 func TestDecideDespiteStale_FailsClosed(t *testing.T) {
+	t.Parallel()
 	const ref = "{{n.output.missing}}"
 
 	cases := map[string]struct {
@@ -46,7 +48,76 @@ func TestDecideDespiteStale_FailsClosed(t *testing.T) {
 	}
 }
 
+func TestDecideUnresolved_NestingPastParserLimitFailsClosed(t *testing.T) {
+	t.Parallel()
+	const ref = "{{n.output.missing}}"
+	cond := nestedInParens("'"+ref+"' == 'x'", 10_001)
+	for name, decide := range map[string]func(string, []string) (bool, bool, error){
+		"stale reference": decideDespiteStale,
+		"missing input":   decideDespiteMissingInputs,
+	} {
+		t.Run(name, func(t *testing.T) {
+			matched, ok, why := decide(cond, []string{ref})
+			if ok || matched {
+				t.Fatalf("matched, ok = %v, %v; a condition the parser refuses must fail closed", matched, ok)
+			}
+			if why == nil || !strings.Contains(why.Error(), "does not parse") ||
+				!strings.Contains(why.Error(), "nesting depth") {
+				t.Errorf("why = %v, want a parse failure naming the nesting depth", why)
+			}
+			var invalid *invalidExpressionError
+			if !errors.As(why, &invalid) {
+				t.Errorf("why = %T, want an invalidExpressionError so callers report a broken expression", why)
+			}
+		})
+	}
+
+	matched, ok, why := decideDespiteStale(nestedInParens("'"+ref+"' == 'x' or true", 100), []string{ref})
+	if !ok || !matched {
+		t.Errorf("matched, ok, why = %v, %v, %v at ordinary nesting; it must still decide", matched, ok, why)
+	}
+}
+
+func TestEvaluateCondition_UnresolvedReferenceNestedPastParserLimit(t *testing.T) {
+	t.Parallel()
+	cond := nestedInParens(`'{{find_user.output.mcp_structured_content}}' == '{}'`, 10_001)
+	matched, err := EvaluateCondition(cond, presentNodeOutputs())
+	if err == nil {
+		t.Fatal("expected an error for an unresolved condition nested past the parser's depth limit")
+	}
+	if !errors.Is(err, ErrUnresolvedReference) {
+		t.Errorf("err = %v, want ErrUnresolvedReference", err)
+	}
+	if !strings.Contains(err.Error(), "nesting depth") {
+		t.Errorf("error = %.300v, want it to mention the nesting depth", err)
+	}
+	if matched {
+		t.Error("a condition that fails to parse must not match")
+	}
+}
+
+func TestDecideDespiteStale_ConcatenationPastMemoryBudgetFailsClosed(t *testing.T) {
+	t.Parallel()
+	const ref = "{{n.output.missing}}"
+	huge := strings.Repeat("a", 1_000_001)
+	cond := `'` + ref + `' == 'x' or ('` + huge + `' + '` + huge + `') == 'y'`
+	matched, ok, why := decideDespiteStale(cond, []string{ref})
+	if ok || matched {
+		t.Fatalf("matched, ok = %v, %v; a concatenation over the memory budget must fail closed", matched, ok)
+	}
+	if why == nil || !strings.Contains(why.Error(), "memory budget exceeded") {
+		t.Errorf("why = %.300v, want it to mention the memory budget", why)
+	}
+
+	small := `'` + ref + `' == 'x' or ('foo' + 'bar') == 'foobar'`
+	matched, ok, why = decideDespiteStale(small, []string{ref})
+	if !ok || !matched {
+		t.Errorf("matched, ok, why = %v, %v, %v; a small concatenation must still decide", matched, ok, why)
+	}
+}
+
 func TestDecideDespiteStale_EvaluationFailuresFailClosed(t *testing.T) {
+	t.Parallel()
 	const ref = "{{n.output.missing}}"
 	for name, cond := range map[string]string{
 		"vm.Run failure":     `'` + ref + `' == 'x' and null`,
@@ -66,6 +137,7 @@ func TestDecideDespiteStale_EvaluationFailuresFailClosed(t *testing.T) {
 }
 
 func TestDecideDespiteStale_RefusesPastTheAtomCap(t *testing.T) {
+	t.Parallel()
 	agreeingArms := func(n int) (string, []string) {
 		var arms, stale []string
 		for i := range n {
@@ -95,6 +167,7 @@ func TestDecideDespiteStale_RefusesPastTheAtomCap(t *testing.T) {
 }
 
 func TestDecideDespiteStale_AnswersOnlyWhenTheStaleAtomCannotMatter(t *testing.T) {
+	t.Parallel()
 	const ref = "{{n.output.missing}}"
 
 	matched, ok, _ := decideDespiteStale(`'`+ref+`' == 'x' or 'live' == 'live'`, []string{ref})
@@ -131,6 +204,7 @@ func threeValued(t *testing.T, cond string) (matched, ok bool) {
 }
 
 func TestDecideThreeValued_Connectives(t *testing.T) {
+	t.Parallel()
 	const u = `'{{s}}' == 'x'`
 	cases := []struct {
 		cond     string
@@ -164,6 +238,7 @@ func TestDecideThreeValued_Connectives(t *testing.T) {
 }
 
 func TestDecideThreeValued_NeverContradictsTheTruthTable(t *testing.T) {
+	t.Parallel()
 	const u = `'{{s}}' == 'x'`
 	const v = `'{{s}}' != 'y'`
 	conds := []string{
@@ -211,6 +286,7 @@ func genCondition(r *rand.Rand, depth int, atoms *int) string {
 }
 
 func TestDecideThreeValued_GeneratedNeverContradictsTheTruthTable(t *testing.T) {
+	t.Parallel()
 	r := rand.New(rand.NewSource(1))
 	definite := 0
 	for range 5000 {

@@ -11,7 +11,10 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/SolaceProducts/solace-agent-mesh/internal/modelclient"
+
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/awe/bindings"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/budget"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/budgetwatch"
@@ -36,10 +39,14 @@ type SpendLedger struct {
 	DecisionConfigID  string
 	DecisionModelName string
 	ModelConfigID     string
+	ToolModel         *platstore.ModelConfiguration
 	FlushInterval     time.Duration
 	EnforceBudget     bool
 	GateGatewayOnly   bool
 
+	ToolModelOnImageServer bool
+
+	toolClient  *modelclient.Client
 	logger      *slog.Logger
 	publisher   *spend.Publisher
 	governor    *governor.Governor
@@ -106,7 +113,35 @@ func (l *SpendLedger) bindings(client llm.Client) runtime.ModelBindings {
 	if l == nil {
 		return nil
 	}
-	return aliasBinding{alias: l.ModelAlias, modelName: l.ModelName, configID: l.ModelConfigID, client: client, decisionAlias: l.DecisionAlias, decisionConfigID: l.DecisionConfigID, decisionModelName: l.DecisionModelName, decisionURL: l.decisionURL}
+	toolClient := client
+	if l.toolClient != nil {
+		toolClient = l.toolClient.Client
+	}
+	return aliasBinding{alias: l.ModelAlias, modelName: l.ModelName, configID: l.ModelConfigID, client: client, toolModel: l.ToolModel, toolClient: toolClient,
+		decisionAlias: l.DecisionAlias, decisionConfigID: l.DecisionConfigID, decisionModelName: l.DecisionModelName, decisionURL: l.decisionURL}
+}
+
+func (l *SpendLedger) routeToolModelTo(ctx context.Context, url string, logger *slog.Logger) error {
+	if l == nil || !l.ToolModelOnImageServer || l.ToolModel == nil {
+		return nil
+	}
+	client, err := modelclient.Build(ctx, map[string]any{
+		"model":    l.ToolModel.Provider + "/" + l.ToolModel.ModelName,
+		"api_base": url + providerAPIPath(l.ToolModel.Provider),
+		"api_key":  "test-key",
+	}, modelclient.Options{Logger: logger})
+	if err != nil {
+		return fmt.Errorf("build the tool model's client: %w", err)
+	}
+	l.toolClient = client
+	return nil
+}
+
+func providerAPIPath(provider string) string {
+	if provider == "gemini" {
+		return "/v1beta"
+	}
+	return ""
 }
 
 func (l *SpendLedger) routeDecisionsTo(url string) {
@@ -158,6 +193,9 @@ func (l *SpendLedger) attach(ag *agent.Agent) {
 }
 
 func (l *SpendLedger) stop(ctx context.Context) {
+	if l != nil && l.toolClient != nil {
+		l.toolClient.Shutdown()
+	}
 	if l == nil || l.governor == nil {
 		return
 	}
@@ -180,21 +218,44 @@ func (l *SpendLedger) stop(ctx context.Context) {
 
 type aliasBinding struct {
 	alias, modelName, configID                                      string
-	client                                                          llm.Client
+	client, toolClient                                              llm.Client
+	toolModel                                                       *platstore.ModelConfiguration
 	decisionAlias, decisionConfigID, decisionModelName, decisionURL string
 }
 
 func (b aliasBinding) ModelClient(alias string) (llm.Client, error) {
 	if alias != b.alias {
-		return nil, fmt.Errorf("no binding for alias %q", alias)
+		return nil, fmt.Errorf("%w: %q", bindings.ErrAliasUnbound, alias)
 	}
 	return b.client, nil
+}
+
+func (b aliasBinding) ResolveWithRawOrFetch(ctx context.Context, alias string) (llm.Client, map[string]any, error) {
+	if alias != "" && alias == b.decisionAlias {
+		return nil, nil, fmt.Errorf("%w: %q", bindings.ErrNotChatModel, alias)
+	}
+	client, err := b.ResolveOrFetch(ctx, alias)
+	if err != nil {
+		return nil, nil, err
+	}
+	raw, err := b.ResolveRawOrFetch(ctx, alias)
+	if err != nil {
+		return nil, nil, err
+	}
+	return client, raw, nil
 }
 
 func (aliasBinding) GrantTokens() llm.GrantTokens { return nil }
 
 func (b aliasBinding) ResolveOrFetch(_ context.Context, alias string) (llm.Client, error) {
+	if b.fetchesToolModel(alias) {
+		return b.toolClient, nil
+	}
 	return b.ModelClient(alias)
+}
+
+func (b aliasBinding) fetchesToolModel(alias string) bool {
+	return b.toolModel != nil && alias == b.toolModel.Alias
 }
 
 func (b aliasBinding) ResolveRawOrFetch(_ context.Context, alias string) (map[string]any, error) {
@@ -204,8 +265,11 @@ func (b aliasBinding) ResolveRawOrFetch(_ context.Context, alias string) (map[st
 			samapp.ModelConfigIDKey: b.decisionConfigID, "model": b.decisionModelName,
 		}, nil
 	}
+	if b.fetchesToolModel(alias) {
+		return map[string]any{"model": b.toolModel.ModelName, samapp.ModelConfigIDKey: b.toolModel.ID}, nil
+	}
 	if alias != b.alias {
-		return nil, fmt.Errorf("no binding for alias %q", alias)
+		return nil, fmt.Errorf("%w: %q", bindings.ErrAliasUnbound, alias)
 	}
 	return map[string]any{"model": b.modelName, samapp.ModelConfigIDKey: b.configID}, nil
 }

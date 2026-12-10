@@ -7,9 +7,11 @@
 import * as matchers from "@testing-library/jest-dom/matchers";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 
 import { gatewaysApi } from "@/api/gateways";
+
+import { NO_RUN_AS_ACCOUNTS_MESSAGE, RUN_AS_CHOICE_REQUIRED_MESSAGE, RUN_AS_LOAD_ERROR_MESSAGE } from "@/utils/runAsMessages";
 
 import { NO_BROWSER_FILL } from "@/forms";
 import { generatedServiceAccountKey } from "@/forms/testing/generatedKey";
@@ -21,9 +23,12 @@ import { GoogleChatEdit } from "./GoogleChatEdit";
 
 expect.extend(matchers);
 
+const runAsChoices = vi.hoisted(() => ({ accounts: [{ value: "helpdesk", displayName: "Helpdesk" }], isError: false, isLoaded: true, isLoading: false, defaultAccountName: null as string | null }));
+
 vi.mock("../hooks", async importActual => ({
     ...(await importActual<typeof import("../hooks")>()),
     useAgentOptions: () => [{ name: "orchestrator-broker", displayName: "Orchestrator", deploymentStatus: "deployed" }],
+    useSystemUserOptions: () => runAsChoices,
 }));
 
 const schemaInfo: GatewaySchema = { type: "google_chat", name: "Google Chat", description: "", schema: {}, yamlTemplatePath: "", requiredEnvVars: [], warning: "Requires a Google Workspace Chat app and a service account for it." };
@@ -154,26 +159,26 @@ describe("GoogleChatEdit", () => {
         expect(screen.queryByTestId("field-values.endpoint_url")).not.toBeInTheDocument();
     });
 
-    test("on create the URL endpoint starts as google-chat after the entrypoint address", async () => {
+    test("on create the webhook path starts as google-chat after the entrypoint address", async () => {
         renderCreate();
         expect(await screen.findByText("https://sam.example.com/gw/")).toBeInTheDocument();
         expect(box("field-slug")).toHaveValue("google-chat");
     });
 
-    test("on create the name leaves the URL endpoint alone", async () => {
+    test("on create the name leaves the webhook path alone", async () => {
         renderCreate();
         await userEvent.type(within(await screen.findByTestId("field-name")).getByRole("textbox"), "HR Bot");
         expect(box("field-slug")).toHaveValue("google-chat");
     });
 
-    test("create refuses a URL endpoint another entrypoint already uses, on the field and without a request", async () => {
+    test("create refuses a webhook path another entrypoint already uses, on the field and without a request", async () => {
         const getAll = vi.spyOn(gatewaysApi, "getAll").mockResolvedValue([{ ...storedGateway, id: "gw-2", slug: "google-chat", name: "Existing" }]);
         const onSubmit = renderCreate();
         await waitFor(() => expect(getAll).toHaveBeenCalled());
         await fillCreate("google-chat");
         await userEvent.click(screen.getByRole("button", { name: "Save" }));
 
-        expect(await within(screen.getByTestId("field-slug")).findByText("Another entrypoint already uses this URL endpoint. Choose a different one.")).toBeInTheDocument();
+        expect(await within(screen.getByTestId("field-slug")).findByText("Another entrypoint already uses this webhook path. Choose a different one.")).toBeInTheDocument();
         expect(onSubmit).not.toHaveBeenCalled();
     });
 
@@ -231,5 +236,144 @@ describe("GoogleChatEdit", () => {
 
         await expect(within(field).findByText("Enter a whole number from 0 to 100")).resolves.toBeInTheDocument();
         expect(onSubmit).not.toHaveBeenCalled();
+    });
+});
+
+describe("GoogleChatEdit Run As", () => {
+    const RUN_AS_ON = { featureFlags: { rbac: true, service_accounts: true }, configContextValues: { googleChatEndpointBase: "https://sam.example.com", configUseAuthorization: true } };
+
+    test("choosing a service account on an edit sends only that change", async () => {
+        const onSubmit = vi.fn().mockResolvedValue(undefined);
+        renderWithProviders(
+            <GoogleChatEdit schemaInfo={schemaInfo} initialGatewayToEdit={{ ...storedGateway, values: { ...storedGateway.values, run_as: "" } }} isNew={false} onSubmit={onSubmit} footer={<button type="submit">Save</button>} />,
+            RUN_AS_ON
+        );
+
+        await userEvent.click(await screen.findByRole("combobox", { name: "Run As Service Account" }));
+        await userEvent.click(await screen.findByRole("option", { name: "helpdesk" }));
+        await userEvent.click(screen.getByRole("button", { name: "Save" }));
+
+        await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+        expect(onSubmit.mock.calls[0][0].values).toStrictEqual({ run_as: "helpdesk" });
+    });
+
+    test("turning real user identity off on an edit stored with it on asks for a Run As choice instead of saving the default", async () => {
+        const onSubmit = vi.fn().mockResolvedValue(undefined);
+        renderWithProviders(
+            <GoogleChatEdit
+                schemaInfo={schemaInfo}
+                initialGatewayToEdit={{ ...storedGateway, values: { ...storedGateway.values, use_user_identity_in_channels: true, run_as: "" } }}
+                isNew={false}
+                onSubmit={onSubmit}
+                footer={<button type="submit">Save</button>}
+            />,
+            RUN_AS_ON
+        );
+
+        await userEvent.click(within(await screen.findByTestId("field-values.use_user_identity_in_channels")).getByRole("checkbox"));
+        await userEvent.click(screen.getByRole("button", { name: "Save" }));
+
+        expect(await within(screen.getByTestId("field-values.run_as")).findByText(RUN_AS_CHOICE_REQUIRED_MESSAGE)).toBeInTheDocument();
+        expect(onSubmit).not.toHaveBeenCalled();
+    });
+
+    test("a new entrypoint left on the default is refused under the input when the default is not offered", async () => {
+        const onSubmit = vi.fn().mockResolvedValue(undefined);
+        renderWithProviders(<GoogleChatEdit schemaInfo={schemaInfo} isNew onSubmit={onSubmit} footer={<button type="submit">Save</button>} />, RUN_AS_ON);
+        await fillCreate("hr-bot");
+
+        await userEvent.click(screen.getByRole("button", { name: "Save" }));
+
+        expect(await within(screen.getByTestId("field-values.run_as")).findByText(RUN_AS_CHOICE_REQUIRED_MESSAGE)).toBeInTheDocument();
+        const picker = screen.getByRole("combobox", { name: "Run As Service Account" });
+        expect(picker).toHaveAttribute("aria-invalid", "true");
+        expect(picker).toHaveAttribute("aria-required", "true");
+        expect(onSubmit).not.toHaveBeenCalled();
+    });
+
+    test("a new entrypoint is pre-filled with the default when it is offered and saves with it", async () => {
+        runAsChoices.accounts = [{ value: "default", displayName: "Default" }, ...runAsChoices.accounts];
+        runAsChoices.defaultAccountName = "default";
+        onTestFinished(() => {
+            runAsChoices.accounts = runAsChoices.accounts.slice(1);
+            runAsChoices.defaultAccountName = null;
+        });
+        const onSubmit = vi.fn().mockResolvedValue(undefined);
+        renderWithProviders(<GoogleChatEdit schemaInfo={schemaInfo} isNew onSubmit={onSubmit} footer={<button type="submit">Save</button>} />, RUN_AS_ON);
+        await fillCreate("hr-bot");
+
+        await userEvent.click(screen.getByRole("button", { name: "Save" }));
+
+        await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+        expect(onSubmit.mock.calls[0][0].values.run_as).toBe("default");
+    });
+
+    test("choosing real user identity on a new entrypoint does not save the pre-filled default", async () => {
+        runAsChoices.accounts = [{ value: "default", displayName: "Default" }, ...runAsChoices.accounts];
+        runAsChoices.defaultAccountName = "default";
+        onTestFinished(() => {
+            runAsChoices.accounts = runAsChoices.accounts.slice(1);
+            runAsChoices.defaultAccountName = null;
+        });
+        const onSubmit = vi.fn().mockResolvedValue(undefined);
+        renderWithProviders(<GoogleChatEdit schemaInfo={schemaInfo} isNew onSubmit={onSubmit} footer={<button type="submit">Save</button>} />, RUN_AS_ON);
+        await fillCreate("hr-bot");
+        await waitFor(() => expect(within(screen.getByTestId("field-values.run_as")).getByRole("combobox")).toHaveTextContent(/^default$/));
+
+        await userEvent.click(within(screen.getByTestId("field-values.use_user_identity_in_channels")).getByRole("checkbox"));
+        await waitFor(() => expect(screen.queryByTestId("field-values.run_as")).not.toBeInTheDocument());
+        await userEvent.click(screen.getByRole("button", { name: "Save" }));
+
+        await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+        expect(onSubmit.mock.calls[0][0].values.run_as).toBe("");
+    });
+
+    test("with no account available, a new entrypoint warns until real user identity is chosen", async () => {
+        const offered = runAsChoices.accounts;
+        runAsChoices.accounts = [];
+        onTestFinished(() => {
+            runAsChoices.accounts = offered;
+        });
+        renderWithProviders(<GoogleChatEdit schemaInfo={schemaInfo} isNew onSubmit={vi.fn()} footer={<button type="submit">Save</button>} />, RUN_AS_ON);
+        expect(await screen.findByTestId("noRunAsAccountsWarning")).toHaveTextContent(NO_RUN_AS_ACCOUNTS_MESSAGE);
+        expect(screen.getByRole("combobox", { name: "Run As Service Account" })).toBeDisabled();
+
+        await userEvent.click(within(screen.getByTestId("field-values.use_user_identity_in_channels")).getByRole("checkbox"));
+
+        expect(screen.queryByTestId("noRunAsAccountsWarning")).not.toBeInTheDocument();
+    });
+
+    test("a failed account list shows a banner above the field, and a new entrypoint is refused until a choice is made", async () => {
+        Object.assign(runAsChoices, { isError: true, isLoaded: false });
+        onTestFinished(() => {
+            Object.assign(runAsChoices, { isError: false, isLoaded: true });
+        });
+        const onSubmit = vi.fn().mockResolvedValue(undefined);
+        renderWithProviders(<GoogleChatEdit schemaInfo={schemaInfo} isNew onSubmit={onSubmit} footer={<button type="submit">Save</button>} />, RUN_AS_ON);
+        expect(await screen.findByTestId("runAsLoadError")).toHaveTextContent(RUN_AS_LOAD_ERROR_MESSAGE);
+        await fillCreate("hr-bot");
+
+        await userEvent.click(screen.getByRole("button", { name: "Save" }));
+
+        expect(await within(screen.getByTestId("field-values.run_as")).findByText(RUN_AS_CHOICE_REQUIRED_MESSAGE)).toBeInTheDocument();
+        expect(onSubmit).not.toHaveBeenCalled();
+    });
+
+    test("while the account list is still loading, the form is not shown, so it cannot be saved before the default is pre-filled", () => {
+        Object.assign(runAsChoices, { isLoading: true, isLoaded: false });
+        onTestFinished(() => {
+            Object.assign(runAsChoices, { isLoading: false, isLoaded: true });
+        });
+        renderWithProviders(<GoogleChatEdit schemaInfo={schemaInfo} isNew onSubmit={vi.fn()} footer={<button type="submit">Save</button>} />, RUN_AS_ON);
+
+        expect(screen.queryByTestId("field-name")).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
+    });
+
+    test("the field is not shown while service accounts are off", async () => {
+        renderEdit();
+
+        await screen.findByTestId("field-name");
+        expect(screen.queryByTestId("field-values.run_as")).not.toBeInTheDocument();
     });
 });

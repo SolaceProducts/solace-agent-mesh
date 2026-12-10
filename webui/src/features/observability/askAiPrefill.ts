@@ -3,6 +3,8 @@
 // Use of this software is governed by the Business Source License (BUSL-1.1)
 // included in the LICENSE file.
 
+import { withoutPromptVariables } from "@/utils/activityMonitor";
+
 import { type DashboardDatePreset, type DateRange, formatRangeLabel } from "./dashboardFilters";
 
 export interface AskAiPrefillFilters {
@@ -18,6 +20,6 @@ function timeframeClause(range: DateRange, presets: AskAiPrefillFilters["presets
 }
 
 export function buildAskAiPrefill({ range, presets, subjectLabel }: AskAiPrefillFilters): string {
-    const subjectClause = subjectLabel ? ` to ${subjectLabel}` : "";
+    const subjectClause = subjectLabel ? ` to ${withoutPromptVariables(subjectLabel)}` : "";
     return `Tell me about feedback given${subjectClause}${timeframeClause(range, presets)}`;
 }

@@ -32,6 +32,7 @@ type Connector struct {
 	Description        *string                      `json:"description" example:"The orders service used by the fulfilment agent"`
 	Values             map[string]any               `json:"values" example:"{\"specification_url\":\"https://api.example.com/openapi.json\"}"`
 	AgentCount         int                          `json:"agentCount" example:"2"`
+	LiveAgentCount     int                          `json:"liveAgentCount" example:"1"`
 	HasResource        bool                         `json:"hasResource" example:"true"`
 	ContentHash        *string                      `json:"contentHash" example:"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"`
 	Warnings           []string                     `json:"warnings" example:"[\"specification_url is not reachable from the platform\"]"`
@@ -142,7 +143,8 @@ func connectorCRUDRoutes(h *connectorHandler) []Route {
 func (h *connectorHandler) list(ctx context.Context, req listConnectorsRequest) (List[Connector], error) {
 	filter := store.ConnectorFilter{
 		Type: req.ConnectorType, Subtype: req.ConnectorSubtype, Name: req.Name,
-		ExcludeTypes: h.hiddenTypesExcludedInSQL(),
+		ExcludeTypes:    h.hiddenTypesExcludedInSQL(),
+		ExcludeSubtypes: entplatform.HiddenConnectorSubtypes(h.featureRegistry),
 	}
 	resp, err := h.svc.ListPaginated(ctx, req.Page.Number, req.Page.Size, filter, connectorOrder(req.Sort))
 	if err != nil {
@@ -185,6 +187,10 @@ func (h *connectorHandler) create(ctx context.Context, req CreateConnectorReques
 	if entplatform.ConnectorTypeHidden(h.featureRegistry, req.ConnectorType) {
 		return Connector{}, &CallerError{Status: http.StatusUnprocessableEntity, Message: msgValidationFailed,
 			Details: map[string][]string{"connectorType": {req.ConnectorType + " connectors are not enabled on this deployment"}}}
+	}
+	if entplatform.ConnectorSubtypeHidden(h.featureRegistry, req.ConnectorType, req.ConnectorSubtype) {
+		return Connector{}, &CallerError{Status: http.StatusUnprocessableEntity, Message: msgValidationFailed,
+			Details: map[string][]string{"connectorSubtype": {"Connector subtype " + req.ConnectorType + "/" + req.ConnectorSubtype + " is not enabled on this deployment. Turn on its feature flag in the platform service."}}}
 	}
 	if err := entplatform.ValidateConnectorTypeSubtype(req.ConnectorType, req.ConnectorSubtype); err != nil {
 		return Connector{}, entplatform.OnField(err, "connectorSubtype")
@@ -311,6 +317,7 @@ func toConnector(c *entplatform.ConnectorResponse) Connector {
 		Description:        NullIfZero(c.Description),
 		Values:             redactedValuesFailClosed(c.Type, c.Subtype, c.Values),
 		AgentCount:         c.AgentCount,
+		LiveAgentCount:     c.LiveAgentCount,
 		HasResource:        c.HasResource,
 		ContentHash:        NullIfZero(c.ContentHash),
 		Warnings:           nonNilList(c.Warnings),

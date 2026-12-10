@@ -119,6 +119,8 @@ func (a *APIKeyAuthority) Validate(ctx context.Context, keyHash string) (apikey.
 
 const reasonReservedBuiltIn = "owner is a reserved built-in service account"
 
+const reasonLiveAgentPrincipal = "owner is a Live Agent's identity"
+
 func ownerIneligibleReason(owner *store.User) (string, bool) {
 	switch {
 	case !owner.Active:
@@ -131,6 +133,8 @@ func ownerIneligibleReason(owner *store.User) (string, bool) {
 		return "owner subject lacks the system prefix", false
 	case rbac.IsReservedSystemUserSub(owner.Sub):
 		return reasonReservedBuiltIn, false
+	case rbac.IsLiveAgentPrincipal(owner.Sub):
+		return reasonLiveAgentPrincipal, false
 	}
 	return "", true
 }

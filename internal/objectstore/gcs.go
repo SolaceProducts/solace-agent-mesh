@@ -23,7 +23,7 @@ func newGCSFromConfig(cfg map[string]any) (*Client, error) {
 		return nil, fmt.Errorf("gcs: bucket_name is required (or set OBJECT_STORAGE_BUCKET_NAME)")
 	}
 
-	var opts []option.ClientOption
+	opts := []option.ClientOption{option.WithTelemetryDisabled()}
 
 	if credJSON := os.Getenv("GCS_CREDENTIALS_JSON"); credJSON != "" {
 		opts = append(opts, option.WithCredentialsJSON([]byte(credJSON))) //nolint:staticcheck // deprecated but no replacement available yet

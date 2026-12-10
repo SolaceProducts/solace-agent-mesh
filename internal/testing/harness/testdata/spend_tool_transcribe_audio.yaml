@@ -1,0 +1,63 @@
+test_case_id: "spend_tool_transcribe_audio_001"
+description: "TestAgent calls transcribe_audio on the media-model configuration; the transcription runs through the agent's metered client and is booked to the tool at that configuration's price."
+tags: ["spend", "image_tools"]
+skip_intermediate_events: true
+
+setup_artifacts:
+  - filename: "test_audio.wav"
+    content_base64: "UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA="
+    mime_type: "audio/wav"
+
+gateway_input:
+  target_agent_name: "TestAgent"
+  user_identity: "spend_user@example.com"
+  tool_configs:
+    transcribe_audio:
+      model: "media-model"
+  prompt:
+    parts:
+      - text: "Transcribe test_audio.wav"
+
+primed_transcription_responses:
+  - response: '{"text": "hello there", "usage": {"type": "tokens", "input_tokens": 200, "output_tokens": 22, "total_tokens": 222}}'
+
+llm_interactions:
+  - static_response:
+      choices:
+        - message:
+            role: "assistant"
+            tool_calls:
+              - id: "call_transcribe_audio"
+                type: "function"
+                function:
+                  name: "transcribe_audio"
+                  arguments: '{"input_audio": "test_audio.wav"}'
+      usage: {prompt_tokens: 100, completion_tokens: 11, total_tokens: 111}
+
+  - static_response:
+      choices:
+        - message:
+            role: "assistant"
+            content: "The recording says hello there."
+      usage: {prompt_tokens: 300, completion_tokens: 33, total_tokens: 333}
+
+expected_gateway_output:
+  - type: "final_response"
+    kind: task
+    id: '*'
+    contextId: session_spend_tool_transcribe_audio_001
+    status:
+      state: "completed"
+      message:
+        kind: message
+        messageId: '*'
+        role: agent
+        parts:
+          - type: "text"
+            text_contains:
+              - "hello there"
+
+expected_artifacts:
+  - filename: "test_audio_transcription.txt"
+    mime_type: "text/plain"
+    expected_content_text: "hello there"

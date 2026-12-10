@@ -6,12 +6,16 @@
 package entrypoint
 
 import (
+	"io"
 	"mime"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -345,5 +349,192 @@ func TestSPAHandler_ScriptsAreJavaScriptWhenTheOSMapsThemToPlainText(t *testing.
 		if ct := rec.Header().Get("Content-Type"); ct != javaScriptContentType {
 			t.Errorf("GET %s: Content-Type = %q, want %q", p, ct, javaScriptContentType)
 		}
+	}
+}
+
+func TestSPAHandler_MissingHashedAssetRedirectsWithATryCounter(t *testing.T) {
+	t.Parallel()
+	h := SPAHandler(fstest.MapFS{
+		"index.html":              {Data: []byte("<!DOCTYPE html><html></html>")},
+		"assets/main-NEW12345.js": {Data: []byte("// js")},
+	})
+
+	for _, tc := range []struct {
+		method, target, wantLocation string
+	}{
+		{http.MethodGet, "/assets/main-OLD12345.js", "?try=1"},
+		{http.MethodHead, "/assets/main-OLD12345.js", "?try=1"},
+		{http.MethodGet, "/assets/main-OLD12345.js?try=1", "?try=2"},
+		{http.MethodGet, "/assets/main-OLD12345.js?try=11", "?try=12"},
+		{http.MethodGet, "/assets/main-OLD12345.js?try=soon", "?try=1"},
+		{http.MethodGet, "/assets/main-OLD12345.js?v=3", "?try=1&v=3"},
+		{http.MethodGet, "/assets/main-OLD12345.css", "?try=1"},
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.target, nil))
+
+		if rec.Code != http.StatusTemporaryRedirect {
+			t.Errorf("%s %s: got %d, want 307", tc.method, tc.target, rec.Code)
+		}
+		if got := rec.Header().Get("Location"); got != tc.wantLocation {
+			t.Errorf("%s %s: Location = %q, want %q", tc.method, tc.target, got, tc.wantLocation)
+		}
+		if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("%s %s: Cache-Control = %q, want no-store so the next load asks again", tc.method, tc.target, got)
+		}
+	}
+}
+
+func TestSPAHandler_MissingHashedAsset404sOnceTheTriesAreUsedUp(t *testing.T) {
+	t.Parallel()
+	h := SPAHandler(fstest.MapFS{"index.html": {Data: []byte("<!DOCTYPE html><html></html>")}})
+
+	for _, target := range []string{
+		"/assets/main-OLD12345.js?try=12",
+		"/assets/main-OLD12345.js?try=400",
+		"/assets/main-OLD12345.js?try=-1",
+		"/assets/logo.png",
+		"/main-OLD12345.js",
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("GET %s: got %d, want 404", target, rec.Code)
+		}
+		if got := rec.Header().Get("Location"); got != "" {
+			t.Errorf("GET %s: Location = %q, want none", target, got)
+		}
+		if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("GET %s: Cache-Control = %q, want no-store", target, got)
+		}
+	}
+
+	redirects := 0
+	target := "/assets/main-OLD12345.js"
+	for {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		if rec.Code != http.StatusTemporaryRedirect {
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("GET %s: got %d, want 404 at the end of the redirects", target, rec.Code)
+			}
+			break
+		}
+		redirects++
+		if redirects > maxAssetRetries {
+			t.Fatalf("still redirecting after %d tries", redirects)
+		}
+		next, err := url.Parse(rec.Header().Get("Location"))
+		if err != nil {
+			t.Fatalf("Location %q: %v", rec.Header().Get("Location"), err)
+		}
+		target = httptest.NewRequest(http.MethodGet, target, nil).URL.ResolveReference(next).String()
+	}
+	if redirects != maxAssetRetries {
+		t.Errorf("a file no pod has was redirected %d times, want %d", redirects, maxAssetRetries)
+	}
+}
+
+func TestSPAHandler_BrowserGetsTheOtherVersionsAssetDuringARollout(t *testing.T) {
+	t.Parallel()
+	oldPod := SPAHandler(fstest.MapFS{
+		"index.html":              {Data: []byte("<!DOCTYPE html><html></html>")},
+		"assets/main-OLD12345.js": {Data: []byte("// old build")},
+	})
+	newPod := SPAHandler(fstest.MapFS{
+		"index.html":              {Data: []byte("<!DOCTYPE html><html></html>")},
+		"assets/main-NEW12345.js": {Data: []byte("// new build")},
+	})
+	var requests atomic.Int64
+	ingress := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1)%3 == 0 {
+			oldPod.ServeHTTP(w, r)
+			return
+		}
+		newPod.ServeHTTP(w, r)
+	}))
+	t.Cleanup(ingress.Close)
+
+	for _, tc := range []struct{ path, wantBody string }{
+		{"/assets/main-OLD12345.js", "// old build"},
+		{"/assets/main-NEW12345.js", "// new build"},
+	} {
+		resp, err := ingress.Client().Get(ingress.URL + tc.path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", tc.path, err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		if closeErr := resp.Body.Close(); err != nil || closeErr != nil {
+			t.Fatalf("GET %s: read body: %v, close: %v", tc.path, err, closeErr)
+		}
+		if resp.StatusCode != http.StatusOK || string(body) != tc.wantBody {
+			t.Errorf("GET %s: got %d %q, want 200 %q", tc.path, resp.StatusCode, body, tc.wantBody)
+		}
+		if got := resp.Header.Get("Cache-Control"); got != immutableCacheControl {
+			t.Errorf("GET %s: Cache-Control = %q, want the asset's own", tc.path, got)
+		}
+	}
+}
+
+func balancePerConnection(t *testing.T, backends ...*httptest.Server) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for accepted := 0; ; accepted++ {
+			client, acceptErr := listener.Accept()
+			if acceptErr != nil {
+				return
+			}
+			backend, dialErr := net.Dial("tcp", backends[accepted%len(backends)].Listener.Addr().String())
+			if dialErr != nil {
+				_ = client.Close()
+				continue
+			}
+			go func() {
+				_, _ = io.Copy(backend, client)
+				_ = backend.Close()
+			}()
+			go func() {
+				_, _ = io.Copy(client, backend)
+				_ = client.Close()
+			}()
+		}
+	}()
+	return "http://" + listener.Addr().String()
+}
+
+func TestSPAHandler_RetryOpensANewConnectionSoAPerConnectionBalancerPicksAgain(t *testing.T) {
+	t.Parallel()
+	newPod := httptest.NewServer(SPAHandler(fstest.MapFS{
+		"index.html":              {Data: []byte("<!DOCTYPE html><html></html>")},
+		"assets/main-NEW12345.js": {Data: []byte("// new build")},
+	}))
+	t.Cleanup(newPod.Close)
+	oldPod := httptest.NewServer(SPAHandler(fstest.MapFS{
+		"index.html":              {Data: []byte("<!DOCTYPE html><html></html>")},
+		"assets/main-OLD12345.js": {Data: []byte("// old build")},
+	}))
+	t.Cleanup(oldPod.Close)
+	balancer := balancePerConnection(t, newPod, oldPod)
+
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
+	browser := &http.Client{Transport: transport}
+
+	resp, err := browser.Get(balancer + "/assets/main-OLD12345.js")
+	if err != nil {
+		t.Fatalf("GET the old build's script: %v", err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if closeErr := resp.Body.Close(); err != nil || closeErr != nil {
+		t.Fatalf("read body: %v, close: %v", err, closeErr)
+	}
+	if resp.StatusCode != http.StatusOK || string(body) != "// old build" {
+		t.Errorf("got %d %q, want 200 from the pod that has the file", resp.StatusCode, body)
 	}
 }

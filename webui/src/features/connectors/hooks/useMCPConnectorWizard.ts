@@ -10,11 +10,11 @@ import type { Connector } from "@/types";
 
 import { buildOAuthInitiateRequest, parseKeyValuePairs } from "../utils/authConfigBuilder";
 
-import { validateAndAdvanceFromToolsStep } from "./useConnectorWizard";
+import { isMCPConnectorWizard, validateAndAdvanceFromToolsStep } from "./useConnectorWizard";
 import { useMCPOAuth } from "./useMCPOAuth";
 
 interface UseMCPConnectorWizardProps {
-    schemaInfo: { type: string };
+    schemaInfo: { type: string; subtype?: string };
     initialConnectorToEdit?: Connector;
     formValues: Record<string, any>;
     getValues: UseFormGetValues<any>;
@@ -30,7 +30,7 @@ export const useMCPConnectorWizard = ({ schemaInfo, initialConnectorToEdit, form
     const [wizardStep, setWizardStep] = useState<"config" | "tools" | "review">("config");
     const { startOAuthFlow, discoverTools, isAuthenticating, isDiscovering, error: oauthError, sessionId, setError: setOAuthError } = useMCPOAuth();
 
-    const isMCPWizard = schemaInfo?.type === "mcp";
+    const isMCPWizard = isMCPConnectorWizard(schemaInfo);
 
     const isEditing = initialConnectorToEdit?.id && initialConnectorToEdit.id !== "new";
 

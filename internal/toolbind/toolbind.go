@@ -68,19 +68,23 @@ func Advice(tool string) string {
 	return "check the exact snake_case name against the groups in the tool schema, or use tool_type: builtin-group with the group that owns it"
 }
 
-func FindingAdvice(tool string) string {
+func FindingAdvice(tool string) (cause, step string) {
 	switch r, skill := routeOf(tool); r {
 	case routeSkill:
-		return fmt.Sprintf("the built-in skill %s provides it: remove it from this configuration and attach the skill %s to the agent", skill, skill)
+		return fmt.Sprintf("the built-in skill %s provides it", skill),
+			fmt.Sprintf("remove it from this configuration and attach the skill %s to the agent", skill)
 	case routeConnector:
 		runtime := ConnectorRuntimes[tool]
-		return fmt.Sprintf("it is the runtime behind %s connectors (`type: %s`), not a tool an agent is given by name: remove it from this configuration and attach a %s connector to the agent", runtime.Label, runtime.Type, runtime.Label)
+		return fmt.Sprintf("it is the runtime behind %s connectors (`type: %s`), not a tool an agent is given by name", runtime.Label, runtime.Type),
+			fmt.Sprintf("remove it from this configuration and attach a %s connector to the agent", runtime.Label)
 	case routeAutoRegistered:
-		return fmt.Sprintf("%s, so the configuration need not name it", autoRegisteredAvailability(tool))
+		return autoRegisteredAvailability(tool), "the configuration need not name it"
 	case routeUngrouped:
-		return "it is an in-process tool that belongs to no built-in group, so no toolset grants it and an agent's tools: list cannot be edited: declare it in the front matter tools: of a custom skill the agent attaches (tool_type: builtin), or remove it from this configuration"
+		return "it is an in-process tool that belongs to no built-in group, so no toolset grants it and an agent's tools: list cannot be edited",
+			"declare it in the front matter tools: of a custom skill the agent attaches (tool_type: builtin), or remove it from this configuration"
 	}
-	return "nothing this agent is given provides it: if a toolset on this deployment provides it, grant that toolset to the agent; otherwise remove it from this configuration, or replace it with a tool the agent has"
+	return "nothing this agent is given provides it",
+		"if a toolset on this deployment provides it, grant that toolset to the agent; otherwise remove it from this configuration, or replace it with a tool the agent has"
 }
 
 func autoRegisteredAvailability(tool string) string {

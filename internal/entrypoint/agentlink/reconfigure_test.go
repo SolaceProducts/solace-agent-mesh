@@ -334,7 +334,7 @@ func (l *linkRig) refusal(name, tok string) connectRefusal {
 
 func closedWith(t *testing.T, c *client, code int) {
 	t.Helper()
-	if closed := c.closed(); closed.Code != code {
+	if closed := closedWithin(t, c); closed.Code != code {
 		t.Fatalf("the connection closed with %d (%s), want %d", closed.Code, closed.Text, code)
 	}
 }
@@ -686,9 +686,10 @@ func TestARemovedRequestDrivenAgentIsNoLongerWatchedOrWokenAndItsFlowsAreRelease
 }
 
 func TestReconfigureWithTheSameAgentsTouchesNothing(t *testing.T) {
-	l := newLinkRig(t, linkPlan{agents: []map[string]any{
-		linkAgent(agentName, map[string]any{"peers": []any{peerName, "payments"}}), linkAgent(billingDesk),
-	}})
+	asConfigured := map[string]any{"peers": []any{peerName, "payments"}, "allowed_tool_scopes": []any{"agent:claims:*", "agent:billing:*"}}
+	inAnotherOrder := map[string]any{"peers": []any{"payments", peerName}, "allowed_tool_scopes": []any{"agent:billing:*", "agent:claims:*"}}
+	withAnEmptyScopeList := map[string]any{"allowed_tool_scopes": []any{}}
+	l := newLinkRig(t, linkPlan{agents: []map[string]any{linkAgent(agentName, asConfigured), linkAgent(billingDesk)}})
 	claims := l.serving(agentName)
 	acknowledge(claims, l.deliver(claims, agentName, "T1"))
 	waitFor(t, func() bool { return l.flows.cards.Load() >= 1 && l.brk.acks.Load() == 1 })
@@ -697,8 +698,8 @@ func TestReconfigureWithTheSameAgentsTouchesNothing(t *testing.T) {
 	releasedQueues, releasedSubscriptions := l.flows.releasedQueues(), l.flows.releasedDirectSubscriptions()
 	answers := l.listen(responseTopic("T1"))
 
-	l.reconfigure(linkAgent(agentName, map[string]any{"peers": []any{peerName, "payments"}}), linkAgent(billingDesk))
-	l.reconfigure(linkAgent(billingDesk), linkAgent(agentName, map[string]any{"peers": []any{"payments", peerName}}))
+	l.reconfigure(linkAgent(agentName, asConfigured), linkAgent(billingDesk))
+	l.reconfigure(linkAgent(billingDesk, withAnEmptyScopeList), linkAgent(agentName, inAnotherOrder))
 
 	if now := l.adapter.roster.all(); !slices.Equal(now, running) {
 		t.Fatal("an agent was replaced by a config that changes nothing")
@@ -733,6 +734,27 @@ func TestAnAgentWhoseSettingsChangedReconnectsWithItsTokenAndKeepsItsCard(t *tes
 	if shown := l.adapter.agent(agentName).displayName(); shown != "Claims Desk" {
 		t.Fatalf("the restarted agent is shown as %q, want its new display name", shown)
 	}
+	l.deliver(again, agentName, "T1")
+}
+
+func TestAnAgentWhoseAllowedToolScopesWereTightenedRestartsAndIsHeldToTheNewList(t *testing.T) {
+	l := newLinkRig(t, linkPlan{agents: []map[string]any{
+		linkAgent(agentName, map[string]any{"allowed_tool_scopes": []any{"agent:claims:*", "agent:billing:*"}})}})
+	claims := l.serving(agentName)
+	claims.send(describeWithToolScopes("agent:billing:use"))
+	claims.quiet()
+
+	l.reconfigure(linkAgent(agentName, map[string]any{"allowed_tool_scopes": []any{"agent:claims:*"}}))
+
+	closedWith(t, claims, websocket.CloseServiceRestart)
+	again := l.connectAs(agentName, tokenOf(agentName))
+	again.send(describeWithToolScopes("agent:billing:use"))
+	refused := again.next(typeError)
+	if refused.Frame != typeDescribe || refused.Code != errCodeForbidden || !strings.HasSuffix(refused.Message, "agent:billing:use") {
+		t.Fatalf("a description naming a scope the new list leaves out: %s", refused.Raw)
+	}
+	again.send(describeWithToolScopes("agent:claims:use"))
+	l.startConsuming(again, agentName)
 	l.deliver(again, agentName, "T1")
 }
 

@@ -823,7 +823,7 @@ func TestPublisher_ANilPublisherDiscardsEverything(t *testing.T) {
 }
 
 func TestRecordingClient_EveryAttributionFieldReachesTheEventAndEveryCallerKnownEventFieldHasOne(t *testing.T) {
-	recordedByTheClient := map[string]bool{"SchemaVersion": true, "ID": true, "CompletedTime": true, "ModelName": true, "Tokens": true, "AttemptCount": true, "CacheWritesReported": true}
+	recordedByTheClient := map[string]bool{"SchemaVersion": true, "ID": true, "CompletedTime": true, "ModelName": true, "Tokens": true, "AttemptCount": true, "CacheWritesReported": true, "ModalityTokens": true}
 	pairs := map[string]string{
 		"UserID": "UserSub", "AgentID": "AgentName", "WorkflowID": "WorkflowName",
 		"RootID": "RootName", "EntrypointID": "EntrypointName",
@@ -950,5 +950,40 @@ func TestRecordingClient_WhetherTheProviderReportedCacheWritesReachesTheEvent(t 
 				}
 			})
 		}
+	}
+}
+
+func TestRecordingClient_TheImageAndAudioCountsAProviderReportedReachTheEvent(t *testing.T) {
+	usage := *cachedUsage
+	usage.PromptImageTokens, usage.PromptAudioTokens = new(258), new(0)
+	reported := &ModalityTokens{InputImage: new(int64(258)), InputAudio: new(int64(0))}
+	cases := map[string]struct {
+		usage *llm.Usage
+		want  *ModalityTokens
+		call  func(llm.Client, *llm.ChatRequest)
+		inner func(*llm.Usage) llm.Client
+	}{
+		"unary": {&usage, reported, unaryCall, func(u *llm.Usage) llm.Client {
+			return &scriptedClient{resp: &llm.ChatResponse{Usage: u}}
+		}},
+		"stream": {&usage, reported, drainCall, func(u *llm.Usage) llm.Client {
+			return &scriptedClient{chunks: []llm.StreamChunk{{ContentDelta: "hi"}, {FinishReason: "stop", Usage: u}}}
+		}},
+		"no breakdown reported": {cachedUsage, nil, unaryCall, func(u *llm.Usage) llm.Client {
+			return &scriptedClient{resp: &llm.ChatResponse{Usage: u}}
+		}},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			bus := newSpendBus(t)
+			pub := bus.publisher(t)
+
+			c.call(NewRecordingClient(c.inner(c.usage), "bound", pub), &llm.ChatRequest{Model: "m", Spend: attribution()})
+
+			events := bus.published(t, pub)
+			if len(events) != 1 || !reflect.DeepEqual(events[0].ModalityTokens, c.want) {
+				t.Fatalf("events = %+v, want one with modality tokens %+v", events, c.want)
+			}
+		})
 	}
 }

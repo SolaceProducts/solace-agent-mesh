@@ -184,7 +184,7 @@ func applyAndReplan(t *testing.T, c *Client, desired []resolve.ResolvedResource)
 		if err != nil {
 			t.Fatalf("list evaluators: %v", err)
 		}
-		p, err := planEvaluators(desired, actual)
+		p, err := planEvaluators(desired, actual, nil)
 		if err != nil {
 			t.Fatalf("planEvaluators: %v", err)
 		}

@@ -14,7 +14,7 @@ pip install "sam-link-sdk[adk]"     # google-adk and litellm
 ADK builds an agent and its `Runner` once, not per task, and takes plugins per `Runner`. Add the step reporter where
 the `Runner` is built, and run each task with `run_agent`:
 
-This is the whole agent, `examples/minimal_adk.py`. Set `OPENAI_API_KEY` (and `OPENAI_BASE_URL` for an OpenAI-compatible endpoint) and the SAM variables from the [quick start](../../README.md#quick-start), then run it with `python minimal_adk.py`:
+This is the whole agent, `examples/minimal_adk.py`. Set `OPENAI_API_KEY` (and `OPENAI_BASE_URL` for an OpenAI-compatible endpoint) and the Solace Agent Mesh variables from the [quick start](../../README.md#quick-start), then run it with `python minimal_adk.py`:
 
 ```python
 import asyncio
@@ -63,12 +63,12 @@ refuses a tool the user lacks the scopes for. Keyword arguments: `input`, `inclu
 request's instructions), `max_model_calls` (10: set as the `run_config`'s `max_llm_calls`, so a run that reaches it fails
 the task saying so), `stream_text` (default True, see Streaming) and `run_config` (passed to `run_async`; its
 `max_llm_calls` is replaced by `max_model_calls`). ADK keeps the conversation in its session service, so there is no
-`memory`. The SAM session is the ADK session id, so follow-up turns in one chat keep the conversation in ADK's
+`memory`. The Agent Mesh session is the ADK session id, so follow-up turns in one chat keep the conversation in ADK's
 session service; a run-based task (a peer call or a workflow node) gets its own session, deleted when it finishes. The
-SAM user is the ADK user (`ctx.user_id`), so what ADK keeps per user, `user:` state and its memory service, is each
+Agent Mesh user is the ADK user (`ctx.user_id`), so what ADK keeps per user, `user:` state and its memory service, is each
 user's own and never reaches another user's chats (the example keeps the policy a user last looked up in
 `user:last_policy`). `examples/claims_triage_adk.py` is the claims-triage agent; it uses ADK's `LiteLlm`,
-so the SAM `.env` model string works as it is.
+so the Agent Mesh `.env` model string works as it is.
 
 ## Steps
 
@@ -83,7 +83,7 @@ so the SAM `.env` model string works as it is.
 - **Token usage** from `usage_metadata`: prompt (which holds the cached content) and tool-use prompt tokens as input,
   candidates and, from Gemini itself, thoughts tokens as output, and through LiteLLM the cache writes ADK puts on the
   response. LiteLLM reads a provider's `prompt_tokens` and `completion_tokens` with a default of 0 and recomputes the
-  total, so a provider that renamed them reaches the adapter as a usage of zeros: SAM records no usage for the call,
+  total, so a provider that renamed them reaches the adapter as a usage of zeros: Agent Mesh records no usage for the call,
   and the adapter cannot tell it from a provider that reports none, so it logs no `token usage unread` warning
   ([behaviour.md](../behaviour.md)).
 - **Errors:** an exception inside an ADK plugin aborts the run, so the plugin swallows its own failures. A tool

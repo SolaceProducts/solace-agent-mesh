@@ -24,6 +24,7 @@ func discardLogger() *slog.Logger {
 }
 
 func TestExtractWorkflowInput_SchedulerDataPartShape(t *testing.T) {
+	t.Parallel()
 	w := &WorkflowInstance{}
 	msg := a2a.Message{
 		Kind: "message",
@@ -55,6 +56,7 @@ func TestExtractWorkflowInput_SchedulerDataPartShape(t *testing.T) {
 }
 
 func TestExtractWorkflowInput_SchemaAdvertisingPartIsNotInput(t *testing.T) {
+	t.Parallel()
 	w := &WorkflowInstance{}
 	msg := a2a.Message{
 		Kind: "message",
@@ -83,6 +85,7 @@ func TestExtractWorkflowInput_SchemaAdvertisingPartIsNotInput(t *testing.T) {
 }
 
 func TestExtractWorkflowInput_TextOnly(t *testing.T) {
+	t.Parallel()
 	w := &WorkflowInstance{}
 	msg := a2a.Message{
 		Kind:  "message",
@@ -102,6 +105,7 @@ func TestExtractWorkflowInput_TextOnly(t *testing.T) {
 }
 
 func TestExtractWorkflowInput_NonMapDataFallsThrough(t *testing.T) {
+	t.Parallel()
 	w := &WorkflowInstance{}
 	msg := a2a.Message{
 		Kind: "message",
@@ -127,6 +131,7 @@ func newArtifactInputWorkflow(scope string) (*WorkflowInstance, *artifact.Scoped
 }
 
 func TestExtractWorkflowInput_GatewayLocatorURI(t *testing.T) {
+	t.Parallel()
 	for _, scope := range []string{artifact.ScopeNamespace, "app"} {
 		t.Run(scope, func(t *testing.T) {
 			w, art := newArtifactInputWorkflow(scope)
@@ -161,6 +166,7 @@ func TestExtractWorkflowInput_GatewayLocatorURI(t *testing.T) {
 }
 
 func TestExtractWorkflowInput_PeerShorthandURI(t *testing.T) {
+	t.Parallel()
 	w, art := newArtifactInputWorkflow("app")
 	loc := art.Resolve("OrderWorkflow", "user-1", "ctx-1", "wi_order.json")
 	version, err := art.Inner.Save(t.Context(), loc, []byte(`{"order_id":"ORD-2"}`), "application/json")
@@ -195,6 +201,7 @@ func saveJSONArtifact(t *testing.T, art *artifact.ScopedService, loc artifact.Lo
 }
 
 func TestLoadArtifactFromURI_RefusesAnotherUsersArtifact(t *testing.T) {
+	t.Parallel()
 	w, art := newArtifactInputWorkflow(artifact.ScopeNamespace)
 	victimLoc := art.Resolve("", "user-2", "victim-session", "profile.json")
 	saveJSONArtifact(t, art, victimLoc, `{"secret":"x"}`)
@@ -217,6 +224,7 @@ func TestLoadArtifactFromURI_RefusesAnotherUsersArtifact(t *testing.T) {
 }
 
 func TestArtifactLoadFailureLevel(t *testing.T) {
+	t.Parallel()
 	refused := fmt.Errorf("%w: %q", errForeignUserArtifact, "profile.json")
 	if got := artifactLoadFailureLevel(refused); got != slog.LevelWarn {
 		t.Errorf("level for a refused cross-user reference = %v, want WARN", got)
@@ -227,6 +235,7 @@ func TestArtifactLoadFailureLevel(t *testing.T) {
 }
 
 func TestLoadArtifactFromURI_OwnerMatchIgnoresCase(t *testing.T) {
+	t.Parallel()
 	w, art := newArtifactInputWorkflow(artifact.ScopeNamespace)
 	loc := art.Resolve("", "Alice@Example.com", "s1", "order.json")
 	saveJSONArtifact(t, art, loc, `{"order_id":"ORD-3"}`)
@@ -243,6 +252,7 @@ func TestLoadArtifactFromURI_OwnerMatchIgnoresCase(t *testing.T) {
 }
 
 func TestLoadArtifactFromURI_HonoursLocatorVersion(t *testing.T) {
+	t.Parallel()
 	w, art := newArtifactInputWorkflow(artifact.ScopeNamespace)
 	loc := art.Resolve("", "user-1", "s1", "order.json")
 	saveJSONArtifact(t, art, loc, `{"order_id":"v0"}`)
@@ -260,6 +270,7 @@ func TestLoadArtifactFromURI_HonoursLocatorVersion(t *testing.T) {
 }
 
 func TestExtractNodeOutput_AgentReplyLocatorURI(t *testing.T) {
+	t.Parallel()
 	w, art := newArtifactInputWorkflow("app")
 	agentLoc := art.Resolve("NodeAgent", "user-1", "agent-session", "answer.json")
 	saveJSONArtifact(t, art, agentLoc, `{"answer":42}`)
@@ -287,6 +298,7 @@ func TestExtractNodeOutput_AgentReplyLocatorURI(t *testing.T) {
 }
 
 func TestLoadArtifactFromURI_MissingArtifactNamesTheFile(t *testing.T) {
+	t.Parallel()
 	w, _ := newArtifactInputWorkflow(artifact.ScopeNamespace)
 
 	_, err := w.loadArtifactFromURI(t.Context(), "artifact://ns/user-1/absent-session/order.json",

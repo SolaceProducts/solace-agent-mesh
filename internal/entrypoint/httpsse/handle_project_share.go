@@ -42,7 +42,7 @@ func (h *projectShareHandler) handleGetShares(w http.ResponseWriter, r *http.Req
 	svc := h.core.ProjectSharing()
 	if strings.ToLower(project.UserID) != userID {
 		if svc != nil {
-			hasAccess, accessErr := svc.HasViewAccess(r.Context(), projectID, userID)
+			hasAccess, accessErr := hasSharedProjectAccess(r.Context(), svc, projectID, userID)
 			if accessErr != nil {
 				h.logger.Error("check shared access error", "error", accessErr)
 				writeError(w, http.StatusInternalServerError, "internal error")

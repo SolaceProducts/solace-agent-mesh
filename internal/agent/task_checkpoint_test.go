@@ -29,6 +29,7 @@ var rebuiltTaskStateFields = map[string]string{
 	"resumeRequested":  "per-process note that a resume arrived while a turn held the claim; a resuming replica starts its own turn, so nothing is owed",
 	"publishHandoff":   "per-process handoff between the pausing turn and an instant last delivery; the next pause arms it again",
 	"resumedFromPause": "per-process note that this replica has resumed the task once, so its request message is long acked; a resuming replica sets it when it starts its own turn. The request message is acked at the first pause unless that pause could not be checkpointed, so the field means no request can be held, not that one was acked",
+	"turn":             "per-process span of the running turn; a resuming replica starts its own turn span from the stored traceparent",
 	"requestHold":      "per-process hold on the request message of a task whose pause could not be checkpointed; a resuming replica holds no request message",
 	"teardownStarted": "per-process election of the party performing a cancel's teardown; a resuming replica holds its own election. " +
 		"Deliberately NOT persisted: carrying it would tell a successor the teardown was already performed by a process that is gone",
@@ -60,6 +61,8 @@ var persistedTaskStateFieldFor = map[string]string{
 	"usageFacts":           "UsageFacts",
 	"pauseReplayed":        "PauseReplayed",
 	"finishAfterArtifacts": "FinishAfterArtifacts",
+	"priorToolReads":       "PriorToolReads",
+	"lastBatchToolReads":   "LastBatchToolReads",
 	"toolSaves":            "ToolSaves",
 	"runFacts":             "PendingRunFacts",
 	"sealedAuthToken":      "SealedAuthToken",
@@ -536,6 +539,9 @@ func TestCheckpointBlobCarriesNoSecrets(t *testing.T) {
 func TestRoundTripAssignsEveryPersistedField(t *testing.T) {
 	original := fullTaskState()
 	original.finishAfterArtifacts = true
+	original.priorToolReads = true
+	original.lastBatchToolReads = true
+	original.KeepsRunSession = true
 	blob, err := marshalTaskState(original)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -578,6 +584,7 @@ func maximalPendingCall() *PendingToolCall {
 		Kind:           PendingCallAuth,
 		Index:          2,
 		SubTaskID:      "sub-every",
+		DelegatedTo:    "peer-every",
 		HILRequestID:   "hil-every",
 		Timeout:        90 * time.Second,
 		Result:         tool.OK("already answered"),

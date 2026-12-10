@@ -16,6 +16,7 @@ import (
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/control"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/dbutil"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/idgen"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/rbac"
@@ -523,7 +524,7 @@ func (s *WorkflowDeploymentService) undeployHere(ctx context.Context, workflowID
 		return fmt.Errorf("look up workflow %s: %w", workflowID, err)
 	}
 	if workflow == nil {
-		return fmt.Errorf("workflow not found: %s", workflowID)
+		return nil
 	}
 
 	deployment := &store.WorkflowDeployment{
@@ -552,6 +553,12 @@ func (s *WorkflowDeploymentService) undeployHere(ctx context.Context, workflowID
 	if recErr := s.deploymentRepo.Create(ctx, deployment); recErr != nil {
 		if outcome := s.leader.duplicateInsertOutcome(ctx, store.IntentKindWorkflow, deployment.ID, recErr); outcome != nil {
 			return outcome
+		}
+		if dbutil.IsForeignKeyViolation(recErr) {
+			s.logger.Info("undeploy not recorded: the workflow was deleted meanwhile",
+				"workflowID", workflowID, "deploymentID", deployment.ID)
+			s.leader.end(ctx, deployment.ID)
+			return nil
 		}
 		return fmt.Errorf("record undeploy for %s: %w", workflowID, recErr)
 	}

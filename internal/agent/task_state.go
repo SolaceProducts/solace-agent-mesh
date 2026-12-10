@@ -34,18 +34,22 @@ const (
 	PendingCallAuth
 	PendingCallRemoteTool
 	PendingCallToolApproval
+	PendingCallApproverApproval
+	PendingCallVolumePick
 
-	highestPendingCallKind = PendingCallToolApproval
+	highestPendingCallKind = PendingCallVolumePick
 )
 
 var pendingCallKindNames = map[PendingCallKind]string{
-	PendingCallPeer:         "peer",
-	PendingCallWorkflow:     "workflow",
-	PendingCallHILApproval:  "hil_approval",
-	PendingCallHILAsk:       "hil_ask",
-	PendingCallAuth:         "auth",
-	PendingCallRemoteTool:   "remote_tool",
-	PendingCallToolApproval: "tool_approval",
+	PendingCallPeer:             "peer",
+	PendingCallWorkflow:         "workflow",
+	PendingCallHILApproval:      "hil_approval",
+	PendingCallHILAsk:           "hil_ask",
+	PendingCallAuth:             "auth",
+	PendingCallRemoteTool:       "remote_tool",
+	PendingCallToolApproval:     "tool_approval",
+	PendingCallApproverApproval: "approver_approval",
+	PendingCallVolumePick:       "volume_pick",
 }
 
 func (k PendingCallKind) String() string {
@@ -56,7 +60,19 @@ func (k PendingCallKind) String() string {
 }
 
 func (k PendingCallKind) waitsOnPerson() bool {
-	return k == PendingCallHILApproval || k == PendingCallHILAsk || k == PendingCallToolApproval
+	return k == PendingCallHILApproval || k == PendingCallHILAsk || k.holdsToolCall()
+}
+
+func (k PendingCallKind) holdsToolCall() bool {
+	return k.isToolApproval() || k == PendingCallVolumePick
+}
+
+func (k PendingCallKind) isToolApproval() bool {
+	return k == PendingCallToolApproval || k == PendingCallApproverApproval
+}
+
+func (k PendingCallKind) answeredOnlyByApprovers() bool {
+	return k == PendingCallApproverApproval
 }
 
 func parsePendingCallKind(name string) (PendingCallKind, bool) {
@@ -74,6 +90,7 @@ type PendingToolCall struct {
 	Kind           PendingCallKind
 	Index          int
 	SubTaskID      string
+	DelegatedTo    string
 	HILRequestID   string
 	Timeout        time.Duration
 	TimeoutTimer   *time.Timer
@@ -98,12 +115,14 @@ type TaskExecutionState struct {
 	Identity                *auth.Identity
 	OriginalSessionID       string
 	IsRunBased              bool
+	KeepsRunSession         bool
 	CallerDisplaysTemplates bool
 	DisplaysTemplateSignals bool
 	QuietEndAllowed         bool
 	endedQuietly            bool
 	GatewayMetadata         map[string]string
 	kind                    string
+	turn                    *turnSpan
 
 	Messages          []llm.ChatMessage
 	HistoryOffset     int
@@ -164,6 +183,9 @@ type TaskExecutionState struct {
 
 	finishAfterArtifacts bool
 
+	priorToolReads     bool
+	lastBatchToolReads bool
+
 	repeatFailures repeatedFailures
 
 	PausedAssistantMsg  llm.ChatMessage
@@ -195,6 +217,14 @@ type TaskExecutionState struct {
 	authMu sync.Mutex
 
 	pendingAuthOutcome *authOutcome
+}
+
+func (s *TaskExecutionState) sessionEndsWithTask() bool {
+	return (s.IsRunBased && !s.KeepsRunSession) || s.StructuredCtx != nil || evalTrial(s.UserProps)
+}
+
+func evalTrial(up a2a.UserProperties) bool {
+	return up.ClientID == a2a.EvalGatewayID
 }
 
 func (s *TaskExecutionState) recordCallUsage(model string, u llm.Usage) {

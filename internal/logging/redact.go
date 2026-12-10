@@ -15,7 +15,7 @@ import (
 var (
 	urlWithQuery    = regexp.MustCompile(`(https?://[^\s"'?]+)\?[^\s"']*`)
 	urlWithUserinfo = regexp.MustCompile(`(https?://)[^/\s"']+@`)
-	leadingUserinfo = regexp.MustCompile(`^((?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//)?[^/@\s]+@`)
+	leadingUserinfo = regexp.MustCompile(`^((?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//)?[^/\s]+@`)
 )
 
 func RedactURLQueries(s string) string {
@@ -24,7 +24,7 @@ func RedactURLQueries(s string) string {
 }
 
 func RedactURL(s string) string {
-	if u, err := url.Parse(s); err == nil && u.Scheme != "" {
+	if u, err := url.Parse(s); err == nil && u.Scheme != "" && u.Opaque == "" {
 		u.RawQuery = ""
 		if u.User != nil {
 			u.User = url.User("xxxxx")

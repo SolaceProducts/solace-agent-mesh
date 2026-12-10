@@ -22,6 +22,7 @@ type SkillDetailResponse struct {
 	Tags            []string        `json:"tags,omitempty"`
 	Origin          string          `json:"origin" cfgapply:"read-only"`
 	DiscoveryStatus string          `json:"discoveryStatus" cfgapply:"read-only"`
+	DiscoveryErrors []string        `json:"discoveryErrors,omitempty" cfgapply:"read-only"`
 	HasReferences   bool            `json:"hasReferences" cfgapply:"read-only"`
 	HasAssets       bool            `json:"hasAssets" cfgapply:"read-only"`
 	HasTools        bool            `json:"hasTools" cfgapply:"read-only"`
@@ -32,6 +33,7 @@ type SkillDetailResponse struct {
 	Toolsets        []string        `json:"toolsets,omitempty" cfgapply:"read-only"`
 	ContentHash     string          `json:"contentHash" cfgapply:"read-only"`
 	Agents          []SkillAgentRef `json:"agents" cfgapply:"read-only"`
+	LiveAgentCount  int             `json:"liveAgentCount" cfgapply:"read-only"`
 	ConfigSummary   *ConfigSummary  `json:"configSummary,omitempty" cfgapply:"read-only"`
 	CreatedBy       string          `json:"createdBy" cfgapply:"read-only"`
 	UpdatedBy       string          `json:"updatedBy" cfgapply:"read-only"`

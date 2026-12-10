@@ -15,6 +15,8 @@ import { PaginationControls } from "@/common";
 
 import { createExperimentModelLookup, exampleLabel, isWorkflowRow, MODEL_COLORS, scoreBgClass, trialProblem, trialsDisagree, trialVerdicts } from "../utils";
 
+import { type TrialCostView, trialsCostView } from "./evalCost";
+import { Explained } from "./Explained";
 import { ScoreCellContent, type ScoreCellState } from "./ScoreCellContent";
 
 export interface ExampleRow {
@@ -42,6 +44,7 @@ interface ExamplesTableProps {
     readonly visibleEvaluatorNames?: string[];
     readonly onRowClick?: (row: ExampleRow, exampleNumber: number) => void;
     readonly selectedRowKey?: string | null;
+    readonly showCost: boolean;
 }
 
 function rowHasInputFile(row: ExampleRow): boolean {
@@ -101,7 +104,12 @@ export function buildExampleRows(resultsByModel: Record<string, EvalRunResult[]>
 
 const PAGE_SIZE = 10;
 
-export function ExamplesTable({ resultsByModel, models, allModels, evaluatorNameMap, experimentModels, visibleEvaluatorNames, onRowClick, selectedRowKey }: ExamplesTableProps) {
+export function TrialCostCell({ cost }: { readonly cost: TrialCostView | undefined }) {
+    if (!cost) return <span className="text-(--secondary-text-wMain)">…</span>;
+    return <Explained text={cost.text} reason={cost.reason} standIn={cost.unpriced} />;
+}
+
+export function ExamplesTable({ resultsByModel, models, allModels, evaluatorNameMap, experimentModels, visibleEvaluatorNames, onRowClick, selectedRowKey, showCost }: ExamplesTableProps) {
     const { aliasFor, rawModelFor } = createExperimentModelLookup(experimentModels);
 
     const rows = useMemo(() => buildExampleRows(resultsByModel, models), [resultsByModel, models]);
@@ -159,25 +167,32 @@ export function ExamplesTable({ resultsByModel, models, allModels, evaluatorName
                                         {rows.some(isWorkflowRow) ? "Example" : "Prompt"}
                                     </TableHead>
                                     {models.map(m => (
-                                        <TableHead key={m} colSpan={Math.max(1, visibleEvaluatorIds.length)} className="border-l-2 text-center font-semibold">
+                                        <TableHead key={m} colSpan={Math.max(1, visibleEvaluatorIds.length) + (showCost ? 1 : 0)} className="border-l-2 text-center font-semibold">
                                             {renderModelHeader(m)}
                                         </TableHead>
                                     ))}
                                 </TableRow>
                                 <TableRow className="hover:bg-transparent">
-                                    {models.map(m =>
-                                        visibleEvaluatorIds.length === 0 ? (
-                                            <TableHead key={`${m}-empty`} className="border-l text-center font-normal text-(--secondary-text-wMain)">
-                                                —
-                                            </TableHead>
-                                        ) : (
-                                            visibleEvaluatorIds.map((evId, evIdx) => (
-                                                <TableHead key={`${m}-${evId}`} className={cn("min-w-[90px] text-center text-xs font-normal text-(--secondary-text-wMain)", evIdx === 0 ? "border-l-2" : "border-l")}>
-                                                    {evaluatorNameMap.get(evId) ?? evId}
-                                                </TableHead>
-                                            ))
-                                        )
-                                    )}
+                                    {models.map(m => [
+                                        ...(visibleEvaluatorIds.length === 0
+                                            ? [
+                                                  <TableHead key={`${m}-empty`} className="border-l text-center font-normal text-(--secondary-text-wMain)">
+                                                      —
+                                                  </TableHead>,
+                                              ]
+                                            : visibleEvaluatorIds.map((evId, evIdx) => (
+                                                  <TableHead key={`${m}-${evId}`} className={cn("min-w-[90px] text-center text-xs font-normal text-(--secondary-text-wMain)", evIdx === 0 ? "border-l-2" : "border-l")}>
+                                                      {evaluatorNameMap.get(evId) ?? evId}
+                                                  </TableHead>
+                                              ))),
+                                        ...(showCost
+                                            ? [
+                                                  <TableHead key={`${m}-cost`} className="min-w-[90px] border-l text-center text-xs font-normal text-(--secondary-text-wMain)">
+                                                      Cost
+                                                  </TableHead>,
+                                              ]
+                                            : []),
+                                    ])}
                                 </TableRow>
                             </TableHeader>
                             <TableBody borderLastRow>
@@ -209,14 +224,20 @@ export function ExamplesTable({ resultsByModel, models, allModels, evaluatorName
                                             </TableCell>
                                             {models.map(m => {
                                                 const trials = row.perModelTrials[m];
+                                                const costCell = (
+                                                    <TableCell key={`${m}-cost`} data-testid={`example-cost-${row.key}-${m}`} className="border-l text-center text-sm">
+                                                        <TrialCostCell cost={trialsCostView(trials)} />
+                                                    </TableCell>
+                                                );
                                                 if (visibleEvaluatorIds.length === 0) {
-                                                    return (
+                                                    return [
                                                         <TableCell key={m} className="border-l text-center text-xs text-(--secondary-text-wMain)">
                                                             —
-                                                        </TableCell>
-                                                    );
+                                                        </TableCell>,
+                                                        ...(showCost ? [costCell] : []),
+                                                    ];
                                                 }
-                                                return visibleEvaluatorIds.map((evId, evIdx) => {
+                                                const scoreCells = visibleEvaluatorIds.map((evId, evIdx) => {
                                                     const cell = aggregateCell(trials, evId);
                                                     const verdicts = trialVerdicts(trials, evId);
                                                     return (
@@ -239,6 +260,7 @@ export function ExamplesTable({ resultsByModel, models, allModels, evaluatorName
                                                         </TableCell>
                                                     );
                                                 });
+                                                return [...scoreCells, ...(showCost ? [costCell] : [])];
                                             })}
                                         </TableRow>
                                     );

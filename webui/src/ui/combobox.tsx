@@ -9,19 +9,10 @@ import type { ReactNode } from "react";
 
 import { cn } from "@/utils";
 
+import { useWheelScroll } from "./hooks/useWheelScroll";
 import { Input } from "./input";
 import { LifecycleBadge } from "./lifecycleBadge";
 import { Popover, PopoverAnchor, PopoverContent } from "./popover";
-
-const WHEEL_LINE_HEIGHT_PX = 16;
-
-const NON_PASSIVE_CAPTURE_OPTIONS: AddEventListenerOptions = { capture: true, passive: false };
-
-const wheelDeltaToPixels = (e: WheelEvent, el: HTMLElement): number => {
-    if (e.deltaMode === WheelEvent.DOM_DELTA_LINE) return e.deltaY * WHEEL_LINE_HEIGHT_PX;
-    if (e.deltaMode === WheelEvent.DOM_DELTA_PAGE) return e.deltaY * el.clientHeight;
-    return e.deltaY;
-};
 
 export interface ComboBoxItem {
     id: string;
@@ -241,21 +232,7 @@ export const ComboBox = ({
         </button>
     );
 
-    useEffect(() => {
-        if (!isOpen) return;
-        const onWheel = (e: WheelEvent) => {
-            const el = dropdownRef.current;
-            if (!el || !(e.target instanceof Node) || !el.contains(e.target)) return;
-            const maxScroll = el.scrollHeight - el.clientHeight;
-            if (maxScroll <= 0) return;
-            const next = Math.max(0, Math.min(maxScroll, el.scrollTop + wheelDeltaToPixels(e, el)));
-            if (next === el.scrollTop) return;
-            el.scrollTop = next;
-            e.preventDefault();
-        };
-        document.addEventListener("wheel", onWheel, NON_PASSIVE_CAPTURE_OPTIONS);
-        return () => document.removeEventListener("wheel", onWheel, { capture: true });
-    }, [isOpen]);
+    useWheelScroll(dropdownRef, isOpen);
 
     return (
         <Popover open={isOpen} onOpenChange={open => !open && setIsOpen(false)}>

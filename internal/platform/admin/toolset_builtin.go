@@ -10,8 +10,12 @@ import "context"
 func (s *ToolsetService) GetBuiltin(ctx context.Context, id string) (*ToolsetResponse, error) {
 	for _, b := range visibleBuiltinToolsets(s.featureRegistry) {
 		if b.ID == id {
+			filter, err := s.ownAgentFilter(ctx)
+			if err != nil {
+				return nil, err
+			}
 			one := []ToolsetResponse{b}
-			s.attachBuiltinToolsetAgents(ctx, one)
+			s.attachBuiltinToolsetAgents(ctx, filter, one)
 			return &one[0], nil
 		}
 	}

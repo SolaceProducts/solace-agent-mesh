@@ -43,6 +43,7 @@ const (
 	DetailRemoteCardKeysUnavailable detail = "A trusted key set for the peer agent's card could not be fetched, so its signature could not be checked. Check the trusted key URLs. Retrying automatically."
 	DetailToolSourceUnavailable     detail = "A connector's tools could not be loaded at startup. An unreachable MCP server is retried and its tools load once it responds; otherwise fix the connector, then redeploy the agent."
 	DetailEventBrokerUnreachable    detail = "The entrypoint cannot reach the event broker it bridges. Retrying automatically."
+	DetailWorkflowStoreUnavailable  detail = "The workflow store database is unavailable, so workflow runs are not checkpointed and a restart runs them again from the start. Retrying automatically."
 )
 
 const StartFailedProblemID = "entrypoint:start"

@@ -54,6 +54,7 @@ func waitForCondition(t *testing.T, timeout time.Duration, cond func() bool, fai
 }
 
 func TestWorkflowReceiveLoop_ProvisionCooldownDegradesThenRecovers(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{
 		Name:      "cooldown-workflow",
 		Namespace: "test-ns",
@@ -84,6 +85,7 @@ func TestWorkflowReceiveLoop_ProvisionCooldownDegradesThenRecovers(t *testing.T)
 }
 
 func TestWorkflowReceiveLoop_UnplannedQueueLossIsFatal(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{
 		Name:      "queue-loss-workflow",
 		Namespace: "test-ns",
@@ -111,6 +113,7 @@ func TestWorkflowReceiveLoop_UnplannedQueueLossIsFatal(t *testing.T) {
 }
 
 func TestWorkflowStart_ClearsHealth(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{
 		Name:      "restart-workflow",
 		Namespace: "test-ns",

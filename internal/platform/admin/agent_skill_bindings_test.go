@@ -59,7 +59,7 @@ func TestBuildAgentSkillRows_HappyPath(t *testing.T) {
 			ConfigValues: map[string]map[string]any{
 				"render": {"api_key": "sk-override", "model_id": "gpt-4"},
 			},
-		}}, f.skillRepo)
+		}}, f.skillRepo, nil)
 	if err != nil {
 		t.Fatalf("buildAgentSkillRows: %v", err)
 	}
@@ -88,7 +88,7 @@ func TestBuildAgentSkillRows_HappyPath(t *testing.T) {
 func TestBuildAgentSkillRows_NoBindingProducesNullColumn(t *testing.T) {
 	t.Parallel()
 	f := newAgentSkillBindingsFixture(t)
-	rows, err := buildAgentSkillRows(t.Context(), f.agentID, []string{f.skill.ID}, nil, f.skillRepo)
+	rows, err := buildAgentSkillRows(t.Context(), f.agentID, []string{f.skill.ID}, nil, f.skillRepo, nil)
 	if err != nil {
 		t.Fatalf("buildAgentSkillRows: %v", err)
 	}
@@ -110,7 +110,7 @@ func TestBuildAgentSkillRows_RejectsStaleSkillID(t *testing.T) {
 			ConfigValues: map[string]map[string]any{
 				"render": {"api_key": "sk-stale"},
 			},
-		}}, f.skillRepo)
+		}}, f.skillRepo, nil)
 	var verr *ValidationError
 	if !errors.As(err, &verr) {
 		t.Fatalf("expected ValidationError, got %T: %v", err, err)
@@ -141,7 +141,7 @@ func TestBuildAgentSkillRows_REDACTEDRoundTripPreservesSecret(t *testing.T) {
 			ConfigValues: map[string]map[string]any{
 				"render": {"api_key": redactedSentinel, "model_id": "gpt-5"},
 			},
-		}}, f.skillRepo)
+		}}, f.skillRepo, nil)
 	if err != nil {
 		t.Fatalf("buildAgentSkillRows: %v", err)
 	}
@@ -170,7 +170,7 @@ func TestBuildAgentSkillRows_RejectsUnknownToolAndField(t *testing.T) {
 				"ghost":  {"x": "y"},
 				"render": {"unknown_field": "ignore"},
 			},
-		}}, f.skillRepo)
+		}}, f.skillRepo, nil)
 	var verr *ValidationError
 	if !errors.As(err, &verr) {
 		t.Fatalf("expected ValidationError, got %T: %v", err, err)
@@ -192,7 +192,7 @@ func TestBuildAgentSkillRows_ResolvesByName(t *testing.T) {
 			ConfigValues: map[string]map[string]any{
 				"render": {"api_key": "sk-byname"},
 			},
-		}}, f.skillRepo)
+		}}, f.skillRepo, nil)
 	if err != nil {
 		t.Fatalf("buildAgentSkillRows: %v", err)
 	}
@@ -421,7 +421,7 @@ func TestBuildAgentSkillRows_SentinelForToolWithNoPriorIsDropped(t *testing.T) {
 				"render": {"api_key": redactedSentinel, "model_id": "gpt-4"},
 				"export": {"token": redactedSentinel, "format": "csv"},
 			},
-		}}, f.skillRepo)
+		}}, f.skillRepo, nil)
 	if err != nil {
 		t.Fatalf("buildAgentSkillRows: %v", err)
 	}
@@ -459,7 +459,7 @@ func TestBuildAgentSkillRows_SkillNotInSet_NameOnly(t *testing.T) {
 			ConfigValues: map[string]map[string]any{
 				"render": {"api_key": "sk-attempt"},
 			},
-		}}, f.skillRepo)
+		}}, f.skillRepo, nil)
 	var verr *ValidationError
 	if !errors.As(err, &verr) {
 		t.Fatalf("expected ValidationError, got %T: %v", err, err)
@@ -469,7 +469,7 @@ func TestBuildAgentSkillRows_SkillNotInSet_NameOnly(t *testing.T) {
 func TestBuildAgentSkillRows_EmptyBindingsListNoError(t *testing.T) {
 	t.Parallel()
 	f := newAgentSkillBindingsFixture(t)
-	rows, err := buildAgentSkillRows(t.Context(), f.agentID, []string{f.skill.ID}, []SkillConfigBinding{}, f.skillRepo)
+	rows, err := buildAgentSkillRows(t.Context(), f.agentID, []string{f.skill.ID}, []SkillConfigBinding{}, f.skillRepo, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

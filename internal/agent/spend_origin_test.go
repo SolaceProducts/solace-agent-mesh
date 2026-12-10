@@ -193,6 +193,52 @@ func TestSetupTask_ReadsTheSpendOriginFromTheFirstHop(t *testing.T) {
 	}
 }
 
+func TestToolContextNamesTheWorkflowRunOnlyOnAWorkflowNodeTask(t *testing.T) {
+	const workflowInstance = "workflow_0190c7a2_5f4e_7b3a_9d21_3c8e5a1b7f61"
+	withMetadata := func(kv map[string]any) a2a.Message {
+		msg := newUserMessage("hi")
+		msg.Metadata = kv
+		return msg
+	}
+	for _, tc := range []struct {
+		name       string
+		delegating string
+		msg        a2a.Message
+		want       string
+	}{
+		{
+			name:       "deployed workflow node",
+			delegating: workflowInstance,
+			msg:        withMetadata(map[string]any{"workflow_name": workflowInstance, "node_id": "build", "parentTaskId": "run-1"}),
+			want:       "run-1",
+		},
+		{
+			name:       "YAML-defined workflow node",
+			delegating: "nightly-report",
+			msg:        withMetadata(map[string]any{"workflow_name": "nightly-report", "node_id": "build", "parentTaskId": "run-2"}),
+			want:       "run-2",
+		},
+		{
+			name:       "task delegated by a peer agent",
+			delegating: "some-peer-agent",
+			msg:        withMetadata(map[string]any{"parentTaskId": "task-parent"}),
+		},
+		{
+			name:       "workflow identity naming a different workflow than the delegating agent",
+			delegating: "some-peer-agent",
+			msg:        withMetadata(map[string]any{"workflow_name": workflowInstance, "parentTaskId": "run-1"}),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agent, _, _ := newTestAgent(&llm.ChatResponse{Content: "ok"})
+			_, toolCtx := setupTaskContext(t, agent, tc.msg, a2a.UserProperties{Trigger: a2a.TriggerInteractive, DelegatingAgentName: tc.delegating})
+			if toolCtx.WorkflowRunID != tc.want {
+				t.Errorf("tool context WorkflowRunID = %q, want %q", toolCtx.WorkflowRunID, tc.want)
+			}
+		})
+	}
+}
+
 func TestResumedToolContextCarriesTheRoot(t *testing.T) {
 	agent := newTestAgentWithStubTool(t, "stubtool", stubPendingAuthWithCred("cred-x"))
 	state := newTestTaskState(agent)

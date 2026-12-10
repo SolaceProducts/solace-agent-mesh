@@ -522,7 +522,7 @@ func (e *Executor) applyPlatformAgent(ctx context.Context, name string, d *contr
 	switch {
 	case d == nil:
 		if running != "" {
-			if err := e.removeInstance(ctx, name, removeForUndeploy); err != nil {
+			if err := e.removeInstance(ctx, name, removeAbsent); err != nil {
 				e.logger.Warn("agent no longer deployed not stopped on this AWE; the next check retries", "name", name, "error", err)
 				return
 			}

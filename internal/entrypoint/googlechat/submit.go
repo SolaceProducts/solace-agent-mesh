@@ -86,6 +86,8 @@ func (a *Adapter) trySubmit(ev *inboundEvent, sender *auth.Subject) (processResu
 		}
 		a.postNotice(ev.SpaceName, ev.ThreadName, msgMisconfiguredAgent)
 		return processResult{outcome: outcomeDeclined}, taxonomy.RejectAgentNotFound
+	case target.Refused() && target.RefusalReason == taxonomy.RejectAccessUnconfirmed:
+		return processResult{outcome: outcomeTransient, decline: target.Refusal}, target.RefusalReason
 	case target.Refused():
 		return processResult{outcome: outcomeUnauthorized, decline: target.Refusal}, target.RefusalReason
 	case target.Name == "":

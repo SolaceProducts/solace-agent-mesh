@@ -179,6 +179,21 @@ func TestPlanBudgets_UndeclaredMeshIsNeverPruned(t *testing.T) {
 	wantOps(t, "kept", plan.Kept)
 }
 
+func TestPlanBudgets_ABudgetManagedElsewhereIsNeverPrunedOrClaimed(t *testing.T) {
+	stored := withBudget(seededBudgets(), wire.BudgetResponse{ID: "m1", Name: "Order Watch limit", SubjectType: store.BudgetSubjectUser,
+		AssignedCount: 1, ManagedBy: new("Order Watch")})
+
+	plan := mustPlanBudgets(t, []resolve.ResolvedResource{userBudget("Default User", nil)}, stored)
+	wantOps(t, "deletes", plan.Deletes)
+	wantOps(t, "kept", plan.Kept)
+	wantOps(t, "unchanged", plan.Unchanged, "Default User")
+
+	_, err := planBudgets([]resolve.ResolvedResource{userBudget("order watch LIMIT", "5")}, stored)
+	if err == nil || !strings.Contains(err.Error(), "managed by Order Watch") || !strings.Contains(err.Error(), `"order watch LIMIT"`) {
+		t.Fatalf("declaring a managed budget's name = %v, want an error naming the budget and its manager", err)
+	}
+}
+
 func TestPlanBudgets_PlanErrors(t *testing.T) {
 	stored := withBudget(seededBudgets(), wire.BudgetResponse{ID: "e1", Name: "Engineering", SubjectType: store.BudgetSubjectUser})
 	isDefault := func(r resolve.ResolvedResource, v bool) resolve.ResolvedResource {

@@ -219,7 +219,9 @@ func (c *countingAuditLogger) LogShareLevelChange(_ context.Context, _ auth.Shar
 func (c *countingAuditLogger) LogShareRevoke(_ context.Context, _ auth.ShareRevokeEvent)           {}
 func (c *countingAuditLogger) LogTemplateDeleted(_ context.Context, _ auth.TemplateDeletedEvent)   {}
 func (c *countingAuditLogger) LogActivationChange(_ context.Context, _ auth.ActivationChangeEvent) {}
-func (c *countingAuditLogger) LogConsentChange(_ context.Context, _ auth.ConsentChangeEvent)       {}
+
+func (*countingAuditLogger) LogVolumeChange(_ context.Context, _ auth.VolumeChangeEvent)     {}
+func (c *countingAuditLogger) LogConsentChange(_ context.Context, _ auth.ConsentChangeEvent) {}
 func (c *countingAuditLogger) LogToolExecution(_ context.Context, _ auth.ToolExecutionEvent) {
 	c.executionsN.Add(1)
 }

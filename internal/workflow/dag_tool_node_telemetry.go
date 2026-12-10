@@ -135,6 +135,10 @@ func outcomeResult(result *tool.Result, dispatchErr, saveErr, nodeErr error) *to
 	case result.Status == tool.StatusError || result.Status == tool.StatusFailed:
 		return result
 	}
+	return pendingNotSupportedResult()
+}
+
+func pendingNotSupportedResult() *tool.Result {
 	return tool.Error("the tool returned a pending result, which a workflow tool node cannot service",
 		tool.WithErrorCode(taxonomy.ErrorCodePendingNotSupported))
 }
@@ -265,6 +269,7 @@ func (e *DAGExecutor) refuseToolIteration(node *NodeConfig, routing NodeCompleti
 		return
 	}
 	routing.SubTaskID = cmp.Or(routing.SubTaskID, idgen.New())
+	e.traceRefusedTool(node, routing, nil, err)
 	e.refuseInOrder(e.newToolNodeTelemetry(node, routing), nil, tool.PreDispatchFailure(err))
 }
 

@@ -1,0 +1,129 @@
+test_case_id: usage_report_admin
+description: >
+  An agent bound to the activity_reporting toolset answers a cost question with
+  report_usage, read over the broker control protocol from the harness
+  platform's real usage service. The Go test seeds the spend ledger and checks
+  the summary's total against the usage service; this scenario pins how an
+  unpriced model reads.
+tags:
+  - enterprise_platform
+requires_gateway_mode: "broker"
+
+setup_platform: {}
+
+gateway_input:
+  target_agent_name: "TestAgent"
+  enterprise:
+    user_scopes:
+      - "*:*:*"
+  parts:
+    - type: "text"
+      text: "USAGE-CANARY-question what did our agents cost this month"
+
+llm_interactions:
+  - step_id: "summary"
+    static_response:
+      choices:
+        - message:
+            role: "assistant"
+            tool_calls:
+              - id: "call_summary"
+                type: "function"
+                function:
+                  name: "report_usage"
+                  arguments: '{"period": "this_month"}'
+          finish_reason: "tool_calls"
+    expected_request:
+      tools_present:
+        - "report_usage"
+
+  - step_id: "unpriced_model"
+    static_response:
+      choices:
+        - message:
+            role: "assistant"
+            tool_calls:
+              - id: "call_model"
+                type: "function"
+                function:
+                  name: "report_usage"
+                  arguments: '{"period": "this_month", "model": "usage-canary-unpriced-model"}'
+          finish_reason: "tool_calls"
+    expected_request:
+      expected_tool_responses_in_llm_messages:
+        - tool_name: "report_usage"
+          response_contains:
+            - "«artifact_content:usage_report_this_month.md:"
+            - "**Cost for this month**"
+            - "- **LLM calls:** 3 across"
+            - "1 out of 3 calls in the selected period used a model with no price set."
+          response_not_contains:
+            - "$0.00"
+
+  - step_id: "platform_agent"
+    static_response:
+      choices:
+        - message:
+            role: "assistant"
+            tool_calls:
+              - id: "call_platform_agent"
+                type: "function"
+                function:
+                  name: "report_usage"
+                  arguments: '{"period": "this_month", "agent": "usage-canary-platform-agent"}'
+          finish_reason: "tool_calls"
+
+  - step_id: "booked_agent"
+    static_response:
+      choices:
+        - message:
+            role: "assistant"
+            tool_calls:
+              - id: "call_booked_agent"
+                type: "function"
+                function:
+                  name: "report_usage"
+                  arguments: '{"period": "this_month", "agent": "usage-canary-booked-agent"}'
+          finish_reason: "tool_calls"
+
+  - step_id: "agent_breakdown"
+    static_response:
+      choices:
+        - message:
+            role: "assistant"
+            tool_calls:
+              - id: "call_breakdown"
+                type: "function"
+                function:
+                  name: "report_usage"
+                  arguments: '{"period": "this_month", "breakdown": "agents"}'
+          finish_reason: "tool_calls"
+
+  - step_id: "final_response"
+    static_response:
+      choices:
+        - message:
+            role: "assistant"
+            content: "Here is this month's cost."
+          finish_reason: "stop"
+
+expected_gateway_output:
+  - type: "final_response"
+    task_state: "completed"
+    content_parts:
+      - type: "text"
+        text_contains:
+          - "this month's cost"
+
+assert_logs_omit:
+  - description: "no subject report_usage is asked about or lists, no figure it reports, and not the user's question reach a log record"
+    markers:
+      - "usage-canary-unpriced-model"
+      - "usage-canary-platform-agent"
+      - "usage-canary-booked-agent"
+      - "USAGE-CANARY-question"
+      - "12345.11"
+      - "12,345.11"
+      - "12388.32"
+      - "12,388.32"
+    require_present: "tool=report_usage"

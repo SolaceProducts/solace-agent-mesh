@@ -58,16 +58,16 @@ func volumeAppend(_ context.Context, params volumeAppendParams, tc *sdk.ToolCont
 
 	f, err := os.OpenFile(absPath, os.O_APPEND|os.O_WRONLY|syscallNoFollow(), 0)
 	if err != nil {
-		return sdk.Error(fmt.Sprintf("open %s for append: %v", params.Path, err)), nil
+		return writeFailure(err, fmt.Sprintf("open %s for append: %v", params.Path, err)), nil
 	}
 
 	n, writeErr := f.WriteString(params.Content)
 	if writeErr != nil {
 		_ = f.Close()
-		return sdk.Error(fmt.Sprintf("append %s: %v", params.Path, writeErr)), nil
+		return writeFailure(writeErr, fmt.Sprintf("append %s: %v", params.Path, writeErr)), nil
 	}
 	if closeErr := f.Close(); closeErr != nil {
-		return sdk.Error(fmt.Sprintf("close %s after append: %v", params.Path, closeErr)), nil
+		return writeFailure(closeErr, fmt.Sprintf("close %s after append: %v", params.Path, closeErr)), nil
 	}
 	return sdk.OK(fmt.Sprintf("appended %d bytes to %s\n", n, params.Path)), nil
 }

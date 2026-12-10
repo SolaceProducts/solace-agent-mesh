@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/features"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/runas"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 
 	_ "github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/whatsapp"
@@ -72,7 +73,7 @@ func TestCreate_RejectsWhatsAppWhenFlagOff(t *testing.T) {
 		Description: "E2E test gateway for fixture purposes",
 		Name:        "blocked-whatsapp",
 		Type:        "whatsapp",
-	}, "test-user")
+	}, runas.PlatformCaller("test-user"))
 	if err == nil {
 		t.Fatal("Create with type=whatsapp must fail when flag is off")
 	}
@@ -98,7 +99,7 @@ func TestCreate_AllowsWhatsAppPastGateWhenFlagOn(t *testing.T) {
 			"app_secret":      "appsecret",
 			"verify_token":    "verifytoken",
 		},
-	}, "test-user")
+	}, runas.PlatformCaller("test-user"))
 	if err != nil {
 		t.Fatalf("flag-on Create of a fully-credentialed whatsapp gateway should succeed, got: %v", err)
 	}

@@ -5,7 +5,7 @@
 
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { http, HttpResponse } from "msw";
-import { expect, screen, userEvent, within } from "storybook/test";
+import { expect, screen, userEvent, waitFor, within } from "storybook/test";
 
 import { GatewayEditPage } from "@/features/entrypoints/GatewayEditPage";
 
@@ -292,6 +292,47 @@ const handlersTestConnectionFailed = withDefaults(
     })
 );
 
+const newEntrypointContext = {
+    useLoaderData: () => {
+        const hash = window.location.hash;
+        if (!hash.includes("?type=event_mesh")) {
+            window.location.hash = hash.includes("?") ? hash + "&type=event_mesh" : hash + "?type=event_mesh";
+        }
+        return { isNew: true };
+    },
+    gatewaySchemas: mockGatewaySchemas,
+    navigate: (path: string) => {
+        alert(`Navigate to: ${path}`);
+    },
+    addNotification: (message: string) => {
+        alert(`Notification: ${message}`);
+    },
+};
+
+const editEntrypointContext = {
+    useLoaderData: () => ({ gatewayId: "gateway-6", isNew: false }),
+    gatewaySchemas: mockGatewaySchemas,
+    navigate: (path: string) => {
+        alert(`Navigate to: ${path}`);
+    },
+    addNotification: (message: string) => {
+        alert(`Notification: ${message}`);
+    },
+};
+
+type Canvas = ReturnType<typeof within>;
+
+const fillNameAndDescription = async (canvas: Canvas) => {
+    const [nameInput, descriptionInput] = await canvas.findAllByRole("textbox");
+    await userEvent.type(nameInput, "Orders Entrypoint");
+    await userEvent.type(descriptionInput, "Routes order events to agents.");
+};
+
+const continueToEventRules = async (canvas: Canvas) => {
+    await userEvent.click(await canvas.findByTestId("wizardNext"));
+    await canvas.findByTestId("eventRulesStep");
+};
+
 const meta = {
     title: "Entrypoints/GatewayEditPage/Event Mesh",
     component: GatewayEditPage,
@@ -312,22 +353,7 @@ export const Default: Story = {
         msw: {
             handlers: handlersNew,
         },
-        chatContext: {
-            useLoaderData: () => {
-                const hash = window.location.hash;
-                if (!hash.includes("?type=event_mesh")) {
-                    window.location.hash = hash.includes("?") ? hash + "&type=event_mesh" : hash + "?type=event_mesh";
-                }
-                return { isNew: true };
-            },
-            gatewaySchemas: mockGatewaySchemas,
-            navigate: (path: string) => {
-                alert(`Navigate to: ${path}`);
-            },
-            addNotification: (message: string) => {
-                alert(`Notification: ${message}`);
-            },
-        },
+        chatContext: newEntrypointContext,
     },
     play: async ({ canvasElement }) => {
         const canvas = within(canvasElement);
@@ -336,9 +362,15 @@ export const Default: Story = {
 
         expect(canvas.getByText("Entrypoints")).toBeInTheDocument();
 
+        const steps = within(canvas.getByTestId("entrypointWizardSteps"));
+        expect(steps.getByText("Event Broker Credentials")).toBeInTheDocument();
+        expect(steps.getByText("Event Rules")).toBeInTheDocument();
+        expect(steps.getByText("Summary")).toBeInTheDocument();
+        expect(canvas.getByTestId("entrypointStepHeading")).toHaveTextContent("Event Broker Credentials");
+
         expect(canvas.getByText("Type")).toBeInTheDocument();
 
-        expect(canvas.getByText("Name")).toBeInTheDocument();
+        expect(canvas.getByText("Entrypoint Name")).toBeInTheDocument();
         expect(canvas.getByText("Description")).toBeInTheDocument();
 
         expect(canvas.getByText("Entrypoint Configuration")).toBeInTheDocument();
@@ -352,8 +384,9 @@ export const Default: Story = {
         expect(testConnectionButton).toBeInTheDocument();
         expect(testConnectionButton).toBeDisabled();
 
-        expect(canvas.getByText("Event Rules")).toBeInTheDocument();
-        expect(canvas.getByRole("button", { name: /Add Rule/i })).toBeInTheDocument();
+        expect(canvas.getByTestId("wizardNext")).toHaveTextContent("Next: Event Rules");
+        expect(canvas.queryByTestId("wizardBack")).not.toBeInTheDocument();
+        expect(canvas.queryByRole("button", { name: /Add Rule/i })).not.toBeInTheDocument();
     },
 };
 
@@ -671,16 +704,7 @@ export const Edit: Story = {
         msw: {
             handlers: handlersEdit,
         },
-        chatContext: {
-            useLoaderData: () => ({ gatewayId: "gateway-6", isNew: false }),
-            gatewaySchemas: mockGatewaySchemas,
-            navigate: (path: string) => {
-                alert(`Navigate to: ${path}`);
-            },
-            addNotification: (message: string) => {
-                alert(`Notification: ${message}`);
-            },
-        },
+        chatContext: editEntrypointContext,
     },
     play: async ({ canvasElement }) => {
         const canvas = within(canvasElement);
@@ -698,8 +722,10 @@ export const Edit: Story = {
         const descriptionInput = textBoxes[1] as HTMLInputElement;
         expect(descriptionInput.value).toBe(gateway.description);
 
-        expect(canvas.getByText("Event Rules")).toBeInTheDocument();
-        expect(canvas.getByText("order_processor")).toBeInTheDocument();
+        await continueToEventRules(canvas);
+
+        expect(await canvas.findByText("order_processor")).toBeInTheDocument();
+        expect(canvas.getByText("inventory_handler")).toBeInTheDocument();
     },
 };
 
@@ -708,37 +734,22 @@ export const AddEventRule: Story = {
         msw: {
             handlers: handlersNew,
         },
-        chatContext: {
-            useLoaderData: () => {
-                const hash = window.location.hash;
-                if (!hash.includes("?type=event_mesh")) {
-                    window.location.hash = hash.includes("?") ? hash + "&type=event_mesh" : hash + "?type=event_mesh";
-                }
-                return { isNew: true };
-            },
-            gatewaySchemas: mockGatewaySchemas,
-            navigate: (path: string) => {
-                alert(`Navigate to: ${path}`);
-            },
-            addNotification: (message: string) => {
-                alert(`Notification: ${message}`);
-            },
-        },
+        chatContext: newEntrypointContext,
     },
     play: async ({ canvasElement }) => {
         const canvas = within(canvasElement);
 
         await canvas.findByText("Event Mesh");
 
-        expect(canvas.getByText("Entrypoints")).toBeInTheDocument();
+        await fillNameAndDescription(canvas);
+        await continueToEventRules(canvas);
+        const before = canvas.getAllByTestId("eventRuleItem").length;
+        expect(canvas.queryByText("Untitled Event Rule")).not.toBeInTheDocument();
 
-        const addRuleButton = await canvas.findByRole("button", { name: /Add Rule/i });
-        await userEvent.click(addRuleButton);
+        await userEvent.click(canvas.getByTestId("createEventRule"));
 
-        const dialog = await screen.findByRole("dialog");
-        expect(dialog).toBeInTheDocument();
-
-        expect(within(dialog).getByText("Add Event Rule")).toBeInTheDocument();
+        expect(canvas.getAllByTestId("eventRuleItem")).toHaveLength(before + 1);
+        expect(canvas.getByText("Untitled Event Rule")).toBeInTheDocument();
     },
 };
 
@@ -747,39 +758,21 @@ export const AddEventRuleWithValidation: Story = {
         msw: {
             handlers: handlersNew,
         },
-        chatContext: {
-            useLoaderData: () => {
-                const hash = window.location.hash;
-                if (!hash.includes("?type=event_mesh")) {
-                    window.location.hash = hash.includes("?") ? hash + "&type=event_mesh" : hash + "?type=event_mesh";
-                }
-                return { isNew: true };
-            },
-            gatewaySchemas: mockGatewaySchemas,
-            navigate: (path: string) => {
-                alert(`Navigate to: ${path}`);
-            },
-            addNotification: (message: string) => {
-                alert(`Notification: ${message}`);
-            },
-        },
+        chatContext: newEntrypointContext,
     },
     play: async ({ canvasElement }) => {
         const canvas = within(canvasElement);
 
         await canvas.findByText("Event Mesh");
 
-        expect(canvas.getByText("Entrypoints")).toBeInTheDocument();
+        await fillNameAndDescription(canvas);
+        await continueToEventRules(canvas);
+        await userEvent.click(canvas.getByTestId("createEventRule"));
 
-        const addRuleButton = await canvas.findByRole("button", { name: /Add Rule/i });
-        await userEvent.click(addRuleButton);
+        await userEvent.click(canvas.getByTestId("wizardNext"));
 
-        const dialog = await screen.findByRole("dialog");
-        expect(within(dialog).getByText("Add Event Rule")).toBeInTheDocument();
-
-        await userEvent.click(await within(dialog).findByTestId("saveEventRule"));
-
-        expect(await within(dialog).findByText("Name is required")).toBeInTheDocument();
+        expect(await canvas.findByText("Name is required")).toBeInTheDocument();
+        expect(canvas.queryByTestId("entrypointSummary")).not.toBeInTheDocument();
     },
 };
 
@@ -788,32 +781,20 @@ export const EditEventRule: Story = {
         msw: {
             handlers: handlersEdit,
         },
-        chatContext: {
-            useLoaderData: () => ({ gatewayId: "gateway-6", isNew: false }),
-            gatewaySchemas: mockGatewaySchemas,
-            navigate: (path: string) => {
-                alert(`Navigate to: ${path}`);
-            },
-            addNotification: (message: string) => {
-                alert(`Notification: ${message}`);
-            },
-        },
+        chatContext: editEntrypointContext,
     },
     play: async ({ canvasElement }) => {
         const canvas = within(canvasElement);
 
         await canvas.findByText("Event Mesh");
 
-        const ruleNameButton = await canvas.findByRole("button", { name: "order_processor" });
-        expect(ruleNameButton).toBeInTheDocument();
+        await continueToEventRules(canvas);
 
-        await userEvent.click(ruleNameButton);
+        expect(await canvas.findByDisplayValue("order_processor")).toBeInTheDocument();
 
-        const dialog = await screen.findByRole("dialog");
-        expect(dialog).toBeInTheDocument();
-        expect(within(dialog).getByText("Edit Event Rule")).toBeInTheDocument();
+        await userEvent.click(canvas.getByText("inventory_handler"));
 
-        expect(within(dialog).getByDisplayValue("order_processor")).toBeInTheDocument();
+        expect(await canvas.findByDisplayValue("inventory_handler")).toBeInTheDocument();
     },
 };
 
@@ -822,33 +803,21 @@ export const CloneEventRule: Story = {
         msw: {
             handlers: handlersEdit,
         },
-        chatContext: {
-            useLoaderData: () => ({ gatewayId: "gateway-6", isNew: false }),
-            gatewaySchemas: mockGatewaySchemas,
-            navigate: (path: string) => {
-                alert(`Navigate to: ${path}`);
-            },
-            addNotification: (message: string) => {
-                alert(`Notification: ${message}`);
-            },
-        },
+        chatContext: editEntrypointContext,
     },
     play: async ({ canvasElement }) => {
         const canvas = within(canvasElement);
 
         await canvas.findByText("Event Mesh");
 
-        await canvas.findByText("order_processor");
+        await continueToEventRules(canvas);
+        const before = canvas.getAllByTestId("eventRuleItem").length;
 
-        const cloneButtons = await canvas.findAllByRole("button", { name: /clone/i });
-        expect(cloneButtons.length).toBeGreaterThan(0);
-        await userEvent.click(cloneButtons[0]);
+        await userEvent.click(await canvas.findByRole("button", { name: "Actions for order_processor" }));
+        await userEvent.click(await screen.findByText("Clone"));
 
-        const dialog = await screen.findByRole("dialog");
-        expect(dialog).toBeInTheDocument();
-        expect(within(dialog).getByText("Clone order_processor")).toBeInTheDocument();
-
-        expect(within(dialog).getByDisplayValue(/order_processor/i)).toBeInTheDocument();
+        expect(await canvas.findByDisplayValue("order_processor_copy")).toBeInTheDocument();
+        expect(canvas.getAllByTestId("eventRuleItem")).toHaveLength(before + 1);
     },
 };
 
@@ -857,32 +826,26 @@ export const DeleteEventRule: Story = {
         msw: {
             handlers: handlersEdit,
         },
-        chatContext: {
-            useLoaderData: () => ({ gatewayId: "gateway-6", isNew: false }),
-            gatewaySchemas: mockGatewaySchemas,
-            navigate: (path: string) => {
-                alert(`Navigate to: ${path}`);
-            },
-            addNotification: (message: string) => {
-                alert(`Notification: ${message}`);
-            },
-        },
+        chatContext: editEntrypointContext,
     },
     play: async ({ canvasElement }) => {
         const canvas = within(canvasElement);
 
         await canvas.findByText("Event Mesh");
 
-        await canvas.findByText("order_processor");
+        await continueToEventRules(canvas);
+        const before = canvas.getAllByTestId("eventRuleItem").length;
 
-        const deleteButtons = await canvas.findAllByRole("button", { name: /delete/i });
-        expect(deleteButtons.length).toBeGreaterThan(0);
-        await userEvent.click(deleteButtons[0]);
+        await userEvent.click(await canvas.findByRole("button", { name: "Actions for inventory_handler" }));
+        await userEvent.click(await screen.findByText("Delete"));
 
         const dialog = await screen.findByRole("dialog");
-        expect(dialog).toBeInTheDocument();
+        expect(within(dialog).getByText(/inventory_handler/i)).toBeInTheDocument();
 
-        expect(within(dialog).getByText(/order_processor/i)).toBeInTheDocument();
+        await userEvent.click(within(dialog).getByTestId("dialogConfirmButton"));
+
+        await waitFor(() => expect(canvas.getAllByTestId("eventRuleItem")).toHaveLength(before - 1));
+        expect(canvas.queryByText("inventory_handler")).not.toBeInTheDocument();
     },
 };
 
@@ -891,32 +854,18 @@ export const ValidationEmptySubmit: Story = {
         msw: {
             handlers: handlersNew,
         },
-        chatContext: {
-            useLoaderData: () => {
-                const hash = window.location.hash;
-                if (!hash.includes("?type=event_mesh")) {
-                    window.location.hash = hash.includes("?") ? hash + "&type=event_mesh" : hash + "?type=event_mesh";
-                }
-                return { isNew: true };
-            },
-            gatewaySchemas: mockGatewaySchemas,
-            navigate: (path: string) => {
-                alert(`Navigate to: ${path}`);
-            },
-            addNotification: (message: string) => {
-                alert(`Notification: ${message}`);
-            },
-        },
+        chatContext: newEntrypointContext,
     },
     play: async ({ canvasElement }) => {
         const canvas = within(canvasElement);
 
         await canvas.findByText("Event Mesh");
 
-        await userEvent.click(canvas.getByTestId("saveGatewayButton"));
+        await userEvent.click(await canvas.findByTestId("wizardNext"));
 
         expect(await canvas.findByText("Name must be at least 3 characters")).toBeInTheDocument();
         expect(await canvas.findByText("Description must be at least 10 characters")).toBeInTheDocument();
+        expect(canvas.queryByTestId("eventRulesStep")).not.toBeInTheDocument();
     },
 };
 
@@ -925,16 +874,7 @@ export const EditVisibleErrorShowsInlineNotBanner: Story = {
         msw: {
             handlers: handlersEdit,
         },
-        chatContext: {
-            useLoaderData: () => ({ gatewayId: "gateway-6", isNew: false }),
-            gatewaySchemas: mockGatewaySchemas,
-            navigate: (path: string) => {
-                alert(`Navigate to: ${path}`);
-            },
-            addNotification: (message: string) => {
-                alert(`Notification: ${message}`);
-            },
-        },
+        chatContext: editEntrypointContext,
     },
     play: async ({ canvasElement }) => {
         const canvas = within(canvasElement);
@@ -944,7 +884,7 @@ export const EditVisibleErrorShowsInlineNotBanner: Story = {
         const textBoxes = await canvas.findAllByRole("textbox");
         const nameInput = textBoxes[0] as HTMLInputElement;
         await userEvent.clear(nameInput);
-        await userEvent.click(canvas.getByTestId("saveGatewayButton"));
+        await userEvent.click(canvas.getByTestId("wizardNext"));
 
         await canvas.findByText("Name must be at least 3 characters");
         expect(canvas.queryByTestId("messageBanner")).not.toBeInTheDocument();

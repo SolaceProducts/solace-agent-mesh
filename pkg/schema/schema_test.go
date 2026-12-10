@@ -1202,7 +1202,10 @@ func TestSchemaContentFiltered_ToolIncludesAllGroups(t *testing.T) {
 		t.Fatal(err)
 	}
 	content := string(data)
-	for group := range ValidBuiltinGroups {
+	for group, info := range ValidBuiltinGroups {
+		if info.hidden() {
+			continue
+		}
 		if !strings.Contains(content, group) {
 			t.Errorf("SchemaContentFiltered(tool) missing group %q", group)
 		}
@@ -1216,7 +1219,7 @@ func TestSchemaContentFiltered_ToolIncludesAllToolNames(t *testing.T) {
 	}
 	content := string(data)
 	for toolName := range ValidBuiltinToolNames {
-		if UngroupedBuiltinToolNames[toolName] {
+		if UngroupedBuiltinToolNames[toolName] || builtinToolNameHidden(toolName) {
 			continue
 		}
 		if !strings.Contains(content, toolName) {
@@ -1710,7 +1713,10 @@ func TestGenerateToolGroupsTable(t *testing.T) {
 		t.Error("table missing header row")
 	}
 
-	for name := range ValidBuiltinGroups {
+	for name, info := range ValidBuiltinGroups {
+		if info.hidden() {
+			continue
+		}
 		if !strings.Contains(table, "`"+name+"`") {
 			t.Errorf("table missing group %q", name)
 		}

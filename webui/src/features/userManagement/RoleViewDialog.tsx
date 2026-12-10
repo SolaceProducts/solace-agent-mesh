@@ -3,18 +3,13 @@
 // Use of this software is governed by the Business Source License (BUSL-1.1)
 // included in the LICENSE file.
 
-import { useMemo } from "react";
-
-import { useAgents } from "@/api/agents";
-import { useWorkflowsQuery } from "@/api/workflows";
-
 import { Button } from "@/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, VisuallyHidden } from "@/ui/dialog";
 
 import type { RBACRole } from "@/types";
 
-import { type ComponentOption } from "./scopeBundles/bundles";
 import { ScopeBundleEditor } from "./scopeBundles/ScopeBundleEditor";
+import { useRoleComponentOptions } from "./useRoleComponentOptions";
 import { originLabel } from "./utils";
 
 interface RoleViewDialogProps {
@@ -24,14 +19,11 @@ interface RoleViewDialogProps {
 }
 
 export function RoleViewDialog({ role, onOpenChange, onEdit }: Readonly<RoleViewDialogProps>) {
-    const { data: agentData } = useAgents({ enabled: role !== null });
-    const { data: workflowData } = useWorkflowsQuery({ enabled: role !== null });
-    const agents = useMemo<ComponentOption[]>(() => (agentData ?? []).filter(a => a.id).map(a => ({ id: a.id!, name: a.name, description: a.description })), [agentData]);
-    const workflows = useMemo<ComponentOption[]>(() => (workflowData ?? []).map(w => ({ id: w.id, name: w.displayName || w.name, description: w.description })), [workflowData]);
+    const components = useRoleComponentOptions(role !== null);
 
     return (
         <Dialog open={role !== null} onOpenChange={onOpenChange}>
-            <DialogContent showCloseButton={false} className="flex h-[80vh] flex-col sm:max-w-2xl">
+            <DialogContent showCloseButton={false} className="flex h-[80vh] flex-col sm:max-w-5xl">
                 {role && (
                     <>
                         <DialogHeader className="shrink-0">
@@ -48,7 +40,7 @@ export function RoleViewDialog({ role, onOpenChange, onEdit }: Readonly<RoleView
                             </VisuallyHidden>
                         </DialogHeader>
 
-                        <div className="mt-6 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto sm:max-w-2xl">
+                        <div className="mt-6 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
                             <div className="flex shrink-0 items-center gap-2">
                                 <span className="text-sm text-(--secondary-text-wMain)">Type</span>
                                 <div>{originLabel(role.origin)}</div>
@@ -58,7 +50,7 @@ export function RoleViewDialog({ role, onOpenChange, onEdit }: Readonly<RoleView
                                 <p className="text-sm">{role.description || "No description."}</p>
                             </div>
                             <div className="my-2 flex flex-col">
-                                <ScopeBundleEditor value={role.scopes} onChange={() => {}} agents={agents} workflows={workflows} disabled />
+                                <ScopeBundleEditor value={role.scopes} onChange={() => {}} agents={components.data.agents} workflows={components.data.workflows} onRetryComponents={components.error ? () => components.refetch() : undefined} disabled />
                             </div>
                         </div>
 

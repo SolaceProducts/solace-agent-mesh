@@ -272,3 +272,60 @@ func TestHandleStatusEvent_AnswerAsSoonAsShownEndsTheWait(t *testing.T) {
 		t.Error("the task must not wait on a question that was already answered")
 	}
 }
+
+func emitQuestionClosed(t *testing.T, core *GatewayCore, taskID, requestID, status string) {
+	t.Helper()
+	resp := a2a.Response{Result: &a2a.TaskStatusUpdateEvent{
+		Kind:   "status-update",
+		TaskID: taskID,
+		Status: a2a.TaskStatus{State: a2a.TaskStateWorking, Message: &a2a.Message{Role: "agent", Parts: []a2a.Part{
+			a2a.NewDataPart(map[string]any{"type": "user_input_response", "request_id": requestID, "status": status}),
+		}}},
+	}}
+	payload, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatalf("marshal question closed: %v", err)
+	}
+	core.handleStatusEvent(t.Context(), &broker.Message{Topic: "test-ns/a2a/v1/gateway/status/test-gw/" + taskID, Payload: payload})
+}
+
+func TestHandleStatusEvent_TwoOpenQuestionsKeepTheWaitUntilBothClose(t *testing.T) {
+	core := hilTimerGateway(t)
+	taskID := "task-hil-two"
+	_ = core.tasks.Register(taskID, "agent-x", "u1", TaskIdentity{})
+	emitInputRequired(t, core, taskID, "req-first")
+	emitInputRequired(t, core, taskID, "req-second")
+
+	latest := a2a.UserInputResponseData{Type: "user_input_response", RequestID: "req-second", Status: "answered"}
+	if err := core.SubmitUserInputResponse(t.Context(), "agent-x", taskID, latest, auth.NewTestSubject(auth.SubjectFields{UserID: "u1"})); err != nil {
+		t.Fatalf("SubmitUserInputResponse: %v", err)
+	}
+	if !taskWaiting(core, taskID) || !onlyHardTimeoutArmed(core, taskID) {
+		t.Fatal("answering the later question must keep the wait while the earlier one is open")
+	}
+
+	emitQuestionClosed(t, core, taskID, "req-first", "answered")
+	if taskWaiting(core, taskID) {
+		t.Error("the agent closing the earlier question must end the wait")
+	}
+	if !idleTimerArmed(core, taskID) || onlyHardTimeoutArmed(core, taskID) {
+		t.Error("expected the idle notice re-armed once no question is open")
+	}
+	core.cancelTaskTimeout(taskID)
+}
+
+func TestHandleStatusEvent_AnExpiredQuestionEndsTheWait(t *testing.T) {
+	core := hilTimerGateway(t)
+	taskID := "task-hil-expired"
+	_ = core.tasks.Register(taskID, "agent-x", "u1", TaskIdentity{})
+	emitInputRequired(t, core, taskID, "req-expiring")
+
+	emitQuestionClosed(t, core, taskID, "req-expiring", "timed_out")
+	if taskWaiting(core, taskID) {
+		t.Error("an expired question must end the wait")
+	}
+	if !idleTimerArmed(core, taskID) || onlyHardTimeoutArmed(core, taskID) {
+		t.Error("expected the idle notice re-armed after the question expired")
+	}
+	core.cancelTaskTimeout(taskID)
+}

@@ -94,12 +94,12 @@ func BeginToolAuthFlow(ctx context.Context, handler tool.AuthResponseHandler, co
 	if d, isDescriptor := handler.(tool.UserAuthDescriptor); !isDescriptor || !d.SupportsUserAuth() {
 		return nil, fmt.Errorf("credential key %q does not support interactive auth", credentialKey)
 	}
-	builder, ok := handler.(tool.AuthSignalBuilder)
+	starter, ok := handler.(tool.ConnectFlowStarter)
 	if !ok {
 		return nil, fmt.Errorf("credential key %q does not support interactive auth", credentialKey)
 	}
 	id := "preauth-" + idgen.New()
-	return builder.BuildAuthSignal(ctx, &tool.Context{
+	return starter.BeginConnectFlow(ctx, &tool.Context{
 		UserID:            userID,
 		AgentName:         component,
 		ToolCallID:        id,

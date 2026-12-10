@@ -33,6 +33,8 @@ of https, to connectPath.`},
 with each task.`},
 			"Wake": {Doc: `Wake holds the settings of the request-driven runtime that Agent Mesh calls when work arrives for
 an agent that is not connected. Null when the agent has none.`},
+			"AllowedToolScopes": {Doc: `AllowedToolScopes are the scopes the agent's tools may name as required. Empty when the agent's tools may
+name any scope.`},
 			"DeploymentStatus": {Doc: `DeploymentStatus is the state the latest deployment left: deployed (a successful deploy or
 update), deploy_failed (a failed deploy or update), or not_deployed (an undeploy, or no
 deployment yet). An undeploy refused before it starts, for example while the entrypoint's saved
@@ -91,6 +93,8 @@ deployment succeeds. Null otherwise.`},
 with each task.`},
 			"Wake": {Doc: `Wake holds the settings of the request-driven runtime that Agent Mesh calls when work arrives for
 an agent that is not connected. Null when the agent has none.`},
+			"AllowedToolScopes": {Doc: `AllowedToolScopes are the scopes the agent's tools may name as required. Empty when the agent's tools may
+name any scope.`},
 			"DeploymentStatus": {Doc: `DeploymentStatus is the state the latest deployment left: deployed (a successful deploy or
 update), deploy_failed (a failed deploy or update), or not_deployed (an undeploy, or no
 deployment yet). An undeploy refused before it starts, for example while the entrypoint's saved
@@ -137,18 +141,19 @@ func (DeployedLinkAgent) APIDoc() apidoc.Doc {
 with the current settings to see what an update would change. It carries no
 token and no secret.`,
 		Fields: map[string]apidoc.Field{
-			"Name":             {Doc: "Name is the link agent's name when it was deployed."},
-			"Description":      {Doc: "Description is the link agent's description when it was deployed. Null when it had none."},
-			"EntrypointID":     {Doc: "EntrypointID is the UUID of the agent_link entrypoint the agent was deployed on."},
-			"TokenPrefix":      {Doc: "TokenPrefix is the prefix of the token the agent was deployed with. A different tokenPrefix on the link agent means its token was replaced since. Null when the digest of the deployed token was sent as tokenSha256. Then syncStatus is what shows that the token was replaced."},
-			"Enabled":          {Doc: "Enabled is whether the agent was allowed to connect when it was deployed."},
-			"Owner":            {Doc: "Owner is the deployed owner. Null when it had none."},
-			"Team":             {Doc: "Team is the deployed team. Null when it had none."},
-			"Peers":            {Doc: "Peers are the mesh names of the agents the deployed agent may call."},
-			"ShareUserProfile": {Doc: "ShareUserProfile is whether the user's profile was shared with the agent when it was deployed."},
-			"Wake":             {Doc: "Wake holds the deployed wake settings without their secrets. Null when the agent was deployed without them."},
-			"DeployedTime":     {Doc: "DeployedTime is when the agent was last deployed successfully."},
-			"DeployedBy":       {Doc: "DeployedBy is the user who made that deployment."},
+			"Name":              {Doc: "Name is the link agent's name when it was deployed."},
+			"Description":       {Doc: "Description is the link agent's description when it was deployed. Null when it had none."},
+			"EntrypointID":      {Doc: "EntrypointID is the UUID of the agent_link entrypoint the agent was deployed on."},
+			"TokenPrefix":       {Doc: "TokenPrefix is the prefix of the token the agent was deployed with. A different tokenPrefix on the link agent means its token was replaced since. Null when the digest of the deployed token was sent as tokenSha256. Then syncStatus is what shows that the token was replaced."},
+			"Enabled":           {Doc: "Enabled is whether the agent was allowed to connect when it was deployed."},
+			"Owner":             {Doc: "Owner is the deployed owner. Null when it had none."},
+			"Team":              {Doc: "Team is the deployed team. Null when it had none."},
+			"Peers":             {Doc: "Peers are the mesh names of the agents the deployed agent may call."},
+			"ShareUserProfile":  {Doc: "ShareUserProfile is whether the user's profile was shared with the agent when it was deployed."},
+			"Wake":              {Doc: "Wake holds the deployed wake settings without their secrets. Null when the agent was deployed without them."},
+			"AllowedToolScopes": {Doc: "AllowedToolScopes are the scopes the deployed agent's tools may name as required. Empty when they may name any scope."},
+			"DeployedTime":      {Doc: "DeployedTime is when the agent was last deployed successfully."},
+			"DeployedBy":        {Doc: "DeployedBy is the user who made that deployment."},
 		},
 	}
 }
@@ -230,6 +235,12 @@ agent call none.`},
 			"ShareUserProfile": {Doc: `ShareUserProfile, when true, sends the user's profile from the configured profile provider to the agent with
 each task. Defaults to false.`},
 			"Wake": {Doc: "Wake sets the request-driven runtime that Agent Mesh calls when work arrives and the agent is not connected. Leave it out for an agent that stays connected."},
+			"AllowedToolScopes": {Doc: `AllowedToolScopes limit the scopes the agent's tools may name as required. Up to 64 scopes, each "*" or three segments,
+<category>:<resource>:<verb>, where a segment may be "*", such as tool:claims_*:invoke. The agent names the scopes its
+tools require when it describes itself, and Agent Mesh tells it with each task which of them the user holds. A
+description that names a scope outside this list is refused, and the agent takes no tasks until it sends one that
+is accepted. A scope that is not in this form, or one listed twice, fails with 422. Leave it out to let the
+agent's tools name any scope.`},
 		},
 	}
 }
@@ -263,6 +274,12 @@ instanceName, fails with 422. Leave it out to let the agent call none.`},
 			"ShareUserProfile": {Doc: `ShareUserProfile, when true, sends the user's profile from the configured profile provider to the agent with
 each task. Defaults to false.`},
 			"Wake": {Doc: "Wake replaces the wake settings. Leave it out to remove them, the stored client secret included."},
+			"AllowedToolScopes": {Doc: `AllowedToolScopes replace the scopes the agent's tools may name as required. Up to 64 scopes, each "*" or three segments,
+<category>:<resource>:<verb>, where a segment may be "*", such as tool:claims_*:invoke. The agent names the scopes its
+tools require when it describes itself, and Agent Mesh tells it with each task which of them the user holds. A
+description that names a scope outside this list is refused, and the agent takes no tasks until it sends one that
+is accepted. A scope that is not in this form, or one listed twice, fails with 422. Leave it out to let the
+agent's tools name any scope.`},
 		},
 	}
 }

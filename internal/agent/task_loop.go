@@ -6,6 +6,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent/session"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent/structured"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/agentmemory"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/auth"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/auth/toolauth"
@@ -32,7 +34,9 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/idgen"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/llm"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/observability"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/observability/tracing"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/spend"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/strutil"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/taxonomy"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/tool"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/tool/remote"
@@ -166,6 +170,23 @@ func (a *Agent) authenticateAndAuthorize(ctx context.Context, taskID string, use
 	return identity, nil
 }
 
+func (a *Agent) refuseUnservedCaller(ctx context.Context, taskID string, identity *auth.Identity, userProps a2a.UserProperties, logger *slog.Logger) *a2a.Response {
+	refusal := a.withheldCallerRefusal(identity)
+	if refusal == nil {
+		return nil
+	}
+	logger.Warn("task refused: the agent does not serve this caller",
+		"taskID", taskID,
+		"userFP", strutil.PIIFingerprint(userProps.UserID),
+		"liveAgentID", a.cfg.LiveAgentID,
+		"reason", refusal.reason,
+	)
+	a.svc.AuditLogger().LogAuth(ctx, auth.AuthEvent{
+		UserID: userProps.UserID, TaskID: taskID, Success: false, Reason: refusal.reason,
+	})
+	return a2a.NewErrorResponse(taskID, -32600, refusal.message)
+}
+
 func (a *Agent) interceptControlMessage(ctx context.Context, taskID string, msg a2a.Message, userProps a2a.UserProperties, logger *slog.Logger) (bool, *a2a.Response, error) {
 	if resp := a.extractAuthResponse(msg); resp != nil {
 		earlyResp, err := a.handleAuthResponse(ctx, taskID, resp, userProps)
@@ -245,10 +266,11 @@ func (a *Agent) detectStructuredInvocation(taskID string, msg a2a.Message, logge
 	return structuredCtx, nil, nil
 }
 
-func resolveInvocationModifiers(msg a2a.Message, isStructured bool) (isRunBased bool, callerVolumeIDs []string) {
+func resolveInvocationModifiers(msg a2a.Message, isStructured bool) (isRunBased, keepsSession bool, callerVolumeIDs []string) {
 	if !isStructured {
 		if sb, ok := msg.Metadata["sessionBehavior"].(string); ok && sb == "RUN_BASED" {
 			isRunBased = true
+			keepsSession, _ = msg.Metadata[a2a.MetadataKeepsRunSession].(bool)
 		}
 	}
 	if vcRaw, ok := msg.Metadata["volume_context"].([]any); ok {
@@ -258,7 +280,7 @@ func resolveInvocationModifiers(msg a2a.Message, isStructured bool) (isRunBased 
 			}
 		}
 	}
-	return isRunBased, callerVolumeIDs
+	return isRunBased, keepsSession, callerVolumeIDs
 }
 
 func displaysTemplateSignals(msg a2a.Message) bool {
@@ -331,6 +353,10 @@ func (a *Agent) setupTask(
 		return nil, nil, earlyResp, err
 	}
 
+	if refused := a.refuseUnservedCaller(ctx, taskID, identity, userProps, taskLogger); refused != nil {
+		return nil, nil, refused, nil
+	}
+
 	userProps = a.withRoot(userProps)
 	userProps.EntrypointName = userProps.ResolveEntrypointName()
 	spendOrigin := SpendOriginOf(msg, userProps)
@@ -356,25 +382,19 @@ func (a *Agent) setupTask(
 		return nil, nil, structErrResp, structErr
 	}
 
-	isRunBased, callerVolumeIDs := resolveInvocationModifiers(msg, structuredCtx != nil)
-
-	userText := extractText(msg)
-
-	userText, userImageBlocks, uploadsWithheld := a.processFileParts(ctx, msg, userProps, originalSessionID, userText, structuredInputPart(msg, structuredCtx))
-
-	userText = a.processInvokedArtifacts(ctx, msg, userProps, userText)
+	isRunBased, keepsSession, callerVolumeIDs := resolveInvocationModifiers(msg, structuredCtx != nil)
 
 	lookupTaskID := ""
-	if isRunBased || structuredCtx != nil {
+	if (isRunBased && !keepsSession) || structuredCtx != nil {
 		lookupTaskID = taskID
 	}
 	var claims siblingClaims
 	if lookupTaskID == "" {
 		claims = a.readSiblingClaims(ctx, a.cfg.Name, sessionUserID(userProps.UserID), effectiveContextID, taskLogger)
 	}
-	sess, err := a.getOrCreateSession(ctx, userProps.UserID, effectiveContextID, lookupTaskID)
+	sess, err := a.getOrCreateSession(ctx, userProps.UserID, effectiveContextID, lookupTaskID, lookupTaskID != "" || evalTrial(userProps))
 	if err != nil {
-		taskLogger.Error("session create or load failed", "error", err)
+		taskLogger.ErrorContext(ctx, "session create or load failed", "error", err)
 		return nil, nil, a2a.NewErrorResponse(taskID, -32603, "session error: "+err.Error()), nil
 	}
 	effectiveSessionID := sess.SessionID
@@ -387,12 +407,39 @@ func (a *Agent) setupTask(
 	)
 
 	takeUp, storedRows, err := a.decideContinuation(ctx, delivery, taskID, sess, taskLogger)
+	delivery.decision.settle(err == nil && takeUp != dropRedelivery && takeUp != answerCancelled)
 	if err != nil {
-		taskLogger.Error("checkpoint read for a redelivered task failed", "error", err)
+		taskLogger.ErrorContext(ctx, "checkpoint read for a redelivered task failed", "error", err)
 		return nil, nil, a2a.NewErrorResponse(taskID, -32603, "checkpoint error: "+err.Error()), nil
 	}
 	if takeUp == dropRedelivery {
+		delivery.turn.markDroppedRedelivery()
 		return nil, nil, nil, nil
+	}
+	sessionEndsWithTask := lookupTaskID != "" || evalTrial(userProps)
+	if takeUp == answerCancelled {
+		delivery.turn.markCancelled()
+		if sessionEndsWithTask {
+			a.deleteTaskSession(ctx, userProps.UserID, effectiveSessionID, taskLogger)
+		}
+		return nil, nil, buildCancelledResponse(taskID, msg.ContextID, a.cfg.Name, taskUsageSnapshot{}, nil), nil
+	}
+	if delivery.redelivered && takeUp != republishFinal && a.restarts.exhausted(ctx, taskID, taskLogger) {
+		if sessionEndsWithTask {
+			a.deleteTaskSession(ctx, userProps.UserID, effectiveSessionID, taskLogger)
+		}
+		return nil, nil, restartLimitResponse(taskID), nil
+	}
+
+	userText := extractText(msg)
+
+	userText, userImageBlocks, uploadsWithheld := a.processFileParts(ctx, msg, userProps, originalSessionID, userText, structuredInputPart(msg, structuredCtx))
+
+	userText = a.processInvokedArtifacts(ctx, msg, userProps, userText)
+
+	var firstDeliveryAt time.Time
+	if delivery.redelivered && a.memoryOn() {
+		firstDeliveryAt = firstStoredRowAt(sess.Messages, taskID)
 	}
 
 	sp := NewStatusPublisher(a.svc.Broker(), StatusPublisherConfig{
@@ -419,7 +466,7 @@ func (a *Agent) setupTask(
 			a.releaseRunningTask(taskID)
 		}
 	}()
-	turns := a.historyTurnsFor(ctx, sess, taskID, a.overrideStubBatchBytes(ctx, taskModelOverride), claims, taskLogger)
+	turns := a.historyTurnsFor(ctx, sess, taskID, a.overrideStubPolicy(ctx, taskModelOverride), claims, taskLogger)
 	if takeUp == rerunFailedTask {
 		turns.ownRows = ownRowsOmitted
 		takeUp = startAfresh
@@ -460,6 +507,7 @@ func (a *Agent) setupTask(
 		A2AStatusTopic:          userProps.A2AStatusTopic,
 		A2AUserConfig:           userProps.A2AUserConfig,
 		ParentTaskID:            taskID,
+		WorkflowRunID:           spendOrigin.workflowRunID(),
 		ClientID:                userProps.ClientID,
 		TraceID:                 userProps.TraceID,
 		Trigger:                 userProps.Trigger,
@@ -481,6 +529,16 @@ func (a *Agent) setupTask(
 		toolCtx.CallerVolumeIDs = callerVolumeIDs
 	}
 	toolCtx.PauseRemoteTools = a.checkpoints != nil
+	now := time.Now()
+	taskStart := earlierOf(now, firstDeliveryAt)
+	if delivery.redelivered && a.memoryOn() {
+		logRedeliveryStart(taskLogger, now, firstDeliveryAt)
+	}
+	toolCtx.AgentMemory = a.memoryHandle(ctx, toolCtx,
+		agentmemory.Source{SessionID: effectiveSessionID, TaskID: taskID, ProjectID: gc.MemoryProjectID, StartedAt: taskStart},
+		structuredCtx != nil, userProps)
+	toolCtx.PastConversations = a.pastConversations
+
 	if len(userProps.GatewayCapabilities) > 0 {
 		toolCtx.GatewayCapabilities = userProps.GatewayCapabilities
 	}
@@ -503,6 +561,7 @@ func (a *Agent) setupTask(
 		SpendOrigin:             spendOrigin,
 		Identity:                identity,
 		IsRunBased:              isRunBased,
+		KeepsRunSession:         keepsSession,
 		CallerDisplaysTemplates: callerDisplaysTemplates(msg, isRunBased, rootDisplays, a.svc.Artifacts()),
 		DisplaysTemplateSignals: rootDisplays,
 		QuietEndAllowed:         quietEndAllowed(msg, userProps),
@@ -512,7 +571,7 @@ func (a *Agent) setupTask(
 		HistoryOffset:           historyOffset,
 		Question:                question,
 		MaxCalls:                maxCalls,
-		CreatedAt:               time.Now(),
+		CreatedAt:               taskStart,
 		PendingCalls:            make(map[string]*PendingToolCall),
 		SyncResults:             make(map[int]*tool.Result),
 		DoneCh:                  make(chan *a2a.Response, 1),
@@ -528,6 +587,7 @@ func (a *Agent) setupTask(
 	a.registerActiveTaskFacts(state.TaskID, &state.usageFacts)
 
 	a.wireTaskStateHooks(ctx, toolCtx, sp, state)
+	a.attachMemoryDecisions(toolCtx, func() *llm.SpendAttribution { return a.taskSpendAttribution(ctx, state, spend.SurfaceTool) }, taskLogger)
 
 	rc := &taskRunContext{
 		sp:                sp,
@@ -546,6 +606,11 @@ func (a *Agent) setupTask(
 		rc.storedFinalAnswer = storedFinalAnswer(storedRows)
 		state.endedQuietly = storedFinalQuiet(storedRows)
 	}
+	notes := memoryNotes(ctx, toolCtx.AgentMemory)
+	rc.gc.MemoryDigest = sessionMemoryDigest(ctx, toolCtx.AgentMemory, notes, sess, a.tools.GetTool("memory_search") != nil, taskLogger)
+	rc.gc.MemoryRecall = a.recallForMessage(ctx, toolCtx.AgentMemory, notes, sess, toolCtx.IncomingInstruction, taskLogger)
+	memoryUserRow, _ := spend.SpendUser(userProps, identity)
+	a.recordMemorySession(ctx, toolCtx.AgentMemory, sess, taskStart, memoryUserRow, isRunBased || structuredCtx != nil || evalTrial(userProps) || untrustedIngress(userProps), taskLogger)
 
 	claimHandedToCaller = true
 	return state, rc, nil, nil
@@ -602,7 +667,7 @@ func (a *Agent) continueTaskLoop(
 		reportModel := a.callReportModel(ctx, state)
 		rc.sp.ClassifyModel(state.usageFacts.recordModel(callModel(state, reportModel, a.reportedModelAPIBase())))
 		if a.guardAgainstFabricatedTurn(ctx, state, chatReq, state.Messages) {
-			rc.logger.Debug("stop sequences set on the turn after an artifact notification", "call", state.LoopIteration)
+			rc.logger.DebugContext(ctx, "stop sequences set on the turn after an artifact notification", "call", state.LoopIteration)
 		}
 
 		rc.sp.PublishLLMInvocationDelta(ctx, chatReq, reportModel, lastAllowed)
@@ -627,7 +692,7 @@ func (a *Agent) continueTaskLoop(
 			BlockValidationRetriesLeft: maxBlockValidationRetries - state.BlockValidationRetries,
 			Logger:                     rc.logger,
 		}
-		rc.logger.Debug("LLM request starting",
+		rc.logger.DebugContext(ctx, "LLM request starting",
 			"call", state.LoopIteration,
 			"messages", len(reqMessages),
 			"tools", len(llmTools),
@@ -651,7 +716,7 @@ func (a *Agent) continueTaskLoop(
 			state.HadVisibleText = true
 		}
 
-		logLLMResponse(rc.logger, state.LoopIteration, streamResp, len(createdArtifacts))
+		logLLMResponse(ctx, rc.logger, state.LoopIteration, streamResp, len(createdArtifacts))
 
 		state.recordCreatedArtifacts(createdArtifacts)
 
@@ -709,11 +774,11 @@ func (a *Agent) continueTaskLoop(
 			if state.ImplicitContinuations < capLimit {
 				state.ImplicitContinuations++
 				implicit = implicitHonored
-				rc.logger.Warn("LLM emitted internal continuation call; auto-continuing",
+				rc.logger.WarnContext(ctx, "LLM emitted internal continuation call; auto-continuing",
 					"implicitContinuations", state.ImplicitContinuations, "limit", capLimit)
 			} else {
 				implicit = implicitCapCut
-				rc.logger.Warn("implicit continuation limit reached; treating response as final",
+				rc.logger.WarnContext(ctx, "implicit continuation limit reached; treating response as final",
 					"implicitContinuations", state.ImplicitContinuations, "limit", capLimit)
 			}
 		}
@@ -746,7 +811,7 @@ loopExit:
 
 	_ = state.LastFinishReason
 
-	rc.logger.Debug("task completed",
+	rc.logger.DebugContext(ctx, "task completed",
 		"taskID", state.TaskID,
 		"llmCalls", state.LLMCallCount,
 		"promptTokens", state.TotalUsage.PromptTokens,
@@ -943,7 +1008,7 @@ func (a *Agent) refreshToolsAndPrompt(ctx context.Context, state *TaskExecutionS
 	}
 	toolsStale := cache.llmTools == nil || peerVersion != cache.peerVersion || skillVersion != cache.skillVersion
 	if toolsStale {
-		cache.llmTools = a.buildLLMTools(ctx, state.Identity, rc.skillState, rc.gc.ProjectID)
+		cache.llmTools = a.memoryToolsFor(a.buildLLMTools(ctx, state.Identity, rc.skillState, rc.gc.ProjectID), rc.toolCtx)
 		if state.QuietEndAllowed {
 			cache.llmTools = append(cache.llmTools, quietEndToolDefinition())
 		}
@@ -961,7 +1026,7 @@ func (a *Agent) refreshToolsAndPrompt(ctx context.Context, state *TaskExecutionS
 	return cache.llmTools
 }
 
-func logLLMResponse(logger *slog.Logger, loopIteration int, streamResp *llm.ChatResponse, artifactsCreated int) {
+func logLLMResponse(ctx context.Context, logger *slog.Logger, loopIteration int, streamResp *llm.ChatResponse, artifactsCreated int) {
 	toolNames := make([]string, 0, len(streamResp.ToolCalls))
 	for _, tc := range streamResp.ToolCalls {
 		toolNames = append(toolNames, tc.Name)
@@ -971,7 +1036,7 @@ func logLLMResponse(logger *slog.Logger, loopIteration int, streamResp *llm.Chat
 		promptTok = streamResp.Usage.PromptTokens
 		completionTok = streamResp.Usage.CompletionTokens
 	}
-	logger.Debug("LLM response received",
+	logger.DebugContext(ctx, "LLM response received",
 		"call", loopIteration,
 		"finishReason", streamResp.FinishReason,
 		"contentLen", len(streamResp.Content),
@@ -1337,7 +1402,7 @@ func (a *Agent) handleStreamCallError(
 		if bve.ErrorKind != "" {
 			logger = logger.With("errorKind", bve.ErrorKind)
 		}
-		logger.Warn("block validation error, retrying",
+		logger.WarnContext(ctx, "block validation error, retrying",
 			"error", bve.ErrorMsg,
 			"retry", state.BlockValidationRetries,
 			"filename", bve.Filename,
@@ -1359,7 +1424,7 @@ func (a *Agent) handleStreamCallError(
 				Content: streamResp.Content,
 			})
 			allText.add(streamResp.Content, streamResp.Content)
-			rc.logger.Info("persisted partial assistant text on cancel",
+			rc.logger.InfoContext(ctx, "persisted partial assistant text on cancel",
 				"contentLen", len(streamResp.Content),
 			)
 		}
@@ -1368,7 +1433,7 @@ func (a *Agent) handleStreamCallError(
 	if exhausted, ok := errors.AsType[*budget.ExhaustedError](err); ok {
 		return budgetStoppedResponse(state, rc, exhausted), loopReturn, nil
 	}
-	logLLMCallFailure(rc.logger, state.LLMCallCount, err)
+	logLLMCallFailure(ctx, rc.logger, state.LLMCallCount, err)
 	resp := errorResponseWithUsage(state, -32603, llm.UserFacingErrorMessage(err))
 	if isLLMErr {
 		attachLLMFailureClass(resp, llmErr)
@@ -1388,7 +1453,7 @@ func budgetStoppedMessage(state *TaskExecutionState, exhausted *budget.Exhausted
 	return "This request was stopped because " + budget.SpentText(exhausted) + ". " + budget.ContactAdminText
 }
 
-func logLLMCallFailure(logger *slog.Logger, llmCall int, err error) {
+func logLLMCallFailure(ctx context.Context, logger *slog.Logger, llmCall int, err error) {
 	logArgs := []any{
 		"llmCall", llmCall,
 		"error", llm.SanitizeErrorText(err),
@@ -1411,7 +1476,7 @@ func logLLMCallFailure(logger *slog.Logger, llmCall int, err error) {
 			)
 		}
 	}
-	logger.Error("LLM call failed", logArgs...)
+	logger.ErrorContext(ctx, "LLM call failed", logArgs...)
 }
 
 func attachLLMFailureClass(resp *a2a.Response, llmErr *llm.Error) {
@@ -1476,12 +1541,12 @@ func (a *Agent) handleContextLimitRetry(
 	rc.sess.Messages = append(rc.sess.Messages, newMsgs...)
 
 	cm, compErr := a.performCompaction(ctx, rc.sess, *a.cfg.AutoSummarization,
-		a.onAgentDefaultModel(ctx, a.taskSpendAttribution(ctx, state, spend.SurfaceCompaction)))
+		a.onAgentDefaultModel(ctx, a.taskSpendAttribution(ctx, state, spend.SurfaceCompaction)), rc.memoryHandle())
 	if compErr != nil {
 		rc.sess.Messages = rc.sess.Messages[:origSessionLen]
 
 		if errors.Is(compErr, ErrConversationTooShortToCompact) && state.CompactionRetries <= 1 {
-			rc.logger.Warn("context too large to compact — single oversized turn",
+			rc.logger.WarnContext(ctx, "context too large to compact — single oversized turn",
 				"error", llm.SanitizeErrorText(compErr))
 			return errorResponseWithUsage(state, -32603,
 				taxonomy.OversizedTurnMessage), loopReturn, nil
@@ -1490,7 +1555,7 @@ func (a *Agent) handleContextLimitRetry(
 		if exhausted, ok := errors.AsType[*budget.ExhaustedError](compErr); ok {
 			return budgetStoppedResponse(state, rc, exhausted), loopReturn, nil
 		}
-		rc.logger.Warn("context compaction failed; terminating task",
+		rc.logger.WarnContext(ctx, "context compaction failed; terminating task",
 			"error", llm.SanitizeErrorText(compErr))
 		resp := errorResponseWithUsage(state, -32603, msgSummarizationFailed)
 		attachCompactionFailureClass(resp, compErr)
@@ -1504,7 +1569,7 @@ func (a *Agent) handleContextLimitRetry(
 	rc.sess.Messages = rc.sess.Messages[:origSessionLen]
 
 	if cm.Metadata.CoveredThrough > len(rc.sess.Messages) {
-		rc.logger.Error("compaction cutoff past persisted history; discarding summary",
+		rc.logger.ErrorContext(ctx, "compaction cutoff past persisted history; discarding summary",
 			"coveredThrough", cm.Metadata.CoveredThrough,
 			"persistedMessages", len(rc.sess.Messages))
 		if rc.sess.Metadata != nil {
@@ -1517,7 +1582,7 @@ func (a *Agent) handleContextLimitRetry(
 	if saved, reloaded, saveErr := a.saveSessionWithRetry(ctx, rc.sess, func(s *session.Session) {
 		setCompactionMetadata(s, cm.Metadata)
 	}); saveErr != nil {
-		rc.logger.Error("failed to persist compaction metadata; continuing with in-memory state", "error", saveErr)
+		rc.logger.ErrorContext(ctx, "failed to persist compaction metadata; continuing with in-memory state", "error", saveErr)
 	} else {
 		rc.sess = saved
 		rc.sessMetaFP = metadataFingerprint(saved.Metadata)
@@ -1533,8 +1598,9 @@ func (a *Agent) handleContextLimitRetry(
 	claims := a.readSiblingClaims(ctx, rc.sess.AppName, rc.sess.UserID, rc.sess.SessionID, rc.logger)
 	a.reloadSessionForRebuild(ctx, state, rc)
 	unsaved := unsavedTurns(state, rc.sess)
-	turns := a.historyTurnsFor(ctx, rc.sess, state.TaskID, a.taskStubBatchBytes(ctx, state), claims, rc.logger)
+	turns := a.historyTurnsFor(ctx, rc.sess, state.TaskID, a.taskStubPolicy(ctx, state), claims, rc.logger)
 	turns.ownRows = ownRowsAfterQuestionStubbed
+	turns.stubs.clearAll = true
 	if state.Question.Role != "" {
 		turns.question = &state.Question
 	}
@@ -1547,7 +1613,7 @@ func (a *Agent) handleContextLimitRetry(
 	state.Messages = append(state.Messages, unsaved...)
 	state.CompactionSummary = cm.Metadata.Summary
 
-	rc.logger.Info("context compaction succeeded, retrying LLM call",
+	rc.logger.InfoContext(ctx, "context compaction succeeded, retrying LLM call",
 		"retry", state.CompactionRetries,
 		"summaryLength", len(cm.Metadata.Summary),
 		"coveredThrough", cm.Metadata.CoveredThrough,
@@ -1682,6 +1748,8 @@ func (a *Agent) dispatchToolCallsMayPause(
 	a.recordToolUsage(state, toolCalls)
 
 	batchToolCtx, authPrompts := holdAuthPrompts(toolCtx, logger)
+	a.beginToolBatch(state, toolCalls)
+	batchToolCtx = a.withCallOrigin(state, batchToolCtx)
 	dispatchedAt := time.Now()
 	results := a.dispatchToolCallsWithStatus(ctx, toolCalls, batchToolCtx, sp, parallelGroupID)
 	a.foldToolLLMUsage(state)
@@ -1727,11 +1795,12 @@ func (a *Agent) dispatchToolCallsMayPause(
 		subTaskID, _ := r.Data["sub_task_id"].(string)
 
 		pc := &PendingToolCall{
-			ToolCallID: tc.ID,
-			ToolName:   tc.Name,
-			Kind:       classifyPendingKind(r),
-			Index:      idx,
-			SubTaskID:  subTaskID,
+			ToolCallID:  tc.ID,
+			ToolName:    tc.Name,
+			Kind:        classifyPendingKind(r),
+			Index:       idx,
+			SubTaskID:   subTaskID,
+			DelegatedTo: a.delegationTargetOf(tc.Name),
 		}
 		pendingCalls[tc.ID] = pc
 		if pc.Kind == PendingCallAuth {
@@ -1746,12 +1815,8 @@ func (a *Agent) dispatchToolCallsMayPause(
 		if pc.Kind == PendingCallHILAsk {
 			pc.OriginalArgs = map[string]any{"questions": r.Data["questions"]}
 		}
-		if pc.Kind == PendingCallToolApproval {
-			pc.OriginalArgs, _ = r.Data[toolApprovalArgsKey].(map[string]any)
-			if pausedApprovals == nil {
-				pausedApprovals = make(map[string]pausedApprovalCall)
-			}
-			pausedApprovals[tc.ID] = pausedApprovalCallOf(pc)
+		if pc.Kind.holdsToolCall() {
+			pausedApprovals = holdToolCall(pausedApprovals, tc.ID, pc, r)
 		}
 		if pc.Kind == PendingCallRemoteTool {
 			pc.Timeout = remoteToolWaitWindow(r)
@@ -1776,7 +1841,7 @@ func (a *Agent) dispatchToolCallsMayPause(
 		return len(armed) > 0 || state.lostItsCheckpoint(durableBefore)
 	})
 	if errors.Is(err, errTaskLost) {
-		logger.Warn("another process holds this task; standing down at the pause", "taskID", state.TaskID)
+		logger.WarnContext(ctx, "another process holds this task; standing down at the pause", "taskID", state.TaskID)
 		authPrompts.discard()
 		a.forgetEarlyAnswers(state.TaskID)
 		a.standDownLostTask(state)
@@ -1787,13 +1852,16 @@ func (a *Agent) dispatchToolCallsMayPause(
 			if ap.pc.reportUndelivered != nil {
 				ap.pc.reportUndelivered()
 			}
+			if ap.pc.Kind.answeredOnlyByApprovers() {
+				a.withdrawApprovalRequest(ctx, ap.pc.HILRequestID)
+			}
 		}
 		return nil, true
 	} else if err != nil {
-		logger.Error("failed to checkpoint paused task; it will not survive a restart of this process",
+		logger.ErrorContext(ctx, "failed to checkpoint paused task; it will not survive a restart of this process",
 			checkpointFailureAttr(err))
 		if !state.resumedFromPause.Load() && holdsABlockingWait(armed) {
-			logger.Warn("keeping the request unacknowledged until this task ends, so the broker redelivers it if this process is lost")
+			logger.WarnContext(ctx, "keeping the request unacknowledged until this task ends, so the broker redelivers it if this process is lost")
 			state.holdRequest()
 		}
 	}
@@ -1813,7 +1881,7 @@ func (a *Agent) dispatchToolCallsMayPause(
 			pc.TimeoutTimer = time.AfterFunc(pc.Timeout, func() {
 				a.handlePendingAuthTimeout(taskID, callID)
 			})
-		case PendingCallHILApproval, PendingCallHILAsk, PendingCallToolApproval:
+		case PendingCallHILApproval, PendingCallHILAsk, PendingCallToolApproval, PendingCallApproverApproval, PendingCallVolumePick:
 			pc.TimeoutTimer = a.armHILTimeout(state.TaskID, pc)
 		}
 	}
@@ -1824,6 +1892,7 @@ func (a *Agent) dispatchToolCallsMayPause(
 		}
 	}
 
+	state.turn.pauseUnlessCancelled(ctx)
 	a.pausedTasks.Store(state)
 
 	if ctx.Err() != nil {
@@ -1861,10 +1930,23 @@ func (a *Agent) settleAfterHandoff(ctx context.Context, d deliveredCall, logger 
 	}
 }
 
+func holdToolCall(held map[string]pausedApprovalCall, toolCallID string, pc *PendingToolCall, r *tool.Result) map[string]pausedApprovalCall {
+	pc.OriginalArgs, _ = r.Data[toolApprovalArgsKey].(map[string]any)
+	if held == nil {
+		held = make(map[string]pausedApprovalCall)
+	}
+	call := pausedApprovalCallOf(pc)
+	if pc.Kind == PendingCallVolumePick {
+		call.volumeSlot, _ = r.Data[volumeSlotKey].(string)
+	}
+	held[toolCallID] = call
+	return held
+}
+
 func holdsABlockingWait(armed []armedPendingCall) bool {
 	return slices.ContainsFunc(armed, func(ap armedPendingCall) bool {
 		switch ap.pc.Kind {
-		case PendingCallRemoteTool, PendingCallHILAsk, PendingCallToolApproval:
+		case PendingCallRemoteTool, PendingCallHILAsk, PendingCallToolApproval, PendingCallApproverApproval, PendingCallVolumePick:
 			return true
 		}
 		return false
@@ -1957,6 +2039,10 @@ func classifyPendingKind(r *tool.Result) PendingCallKind {
 	switch r.TrustedPending {
 	case tool.TrustedPendingToolApproval:
 		return PendingCallToolApproval
+	case tool.TrustedPendingApproverApproval:
+		return PendingCallApproverApproval
+	case tool.TrustedPendingVolumePick:
+		return PendingCallVolumePick
 	case tool.TrustedPendingHILAsk:
 		return PendingCallHILAsk
 	}
@@ -2143,10 +2229,14 @@ func (a *Agent) handlePendingHILTimeout(taskID, toolCallID string) {
 	state.durableWrites.Add(1)
 	state.mu.Unlock()
 
-	if a.checkpoints.recordResult(context.Background(), taskID, pc, timeoutResult) {
+	resolvedElsewhere := a.checkpoints.recordResult(context.Background(), taskID, pc, timeoutResult)
+	if resolvedElsewhere {
 		a.useRecordedResult(context.Background(), state, pc)
 	}
 	state.durableWrites.Done()
+	if !resolvedElsewhere {
+		a.announceQuestionClosed(state, pc, questionTimedOutResponse(pc.HILRequestID))
+	}
 
 	taskLogger := a.logger.With(
 		"traceID", state.UserProps.TraceID,
@@ -2189,6 +2279,107 @@ func recordToolFailure(state *TaskExecutionState, result *tool.Result, logger *s
 	)
 }
 
+func (a *Agent) finishResumedTurn(ctx context.Context, state *TaskExecutionState, turn *turnSpan, resp *a2a.Response, err error) {
+	if a.handedOffAtExit(state) {
+		turn.handOff()
+		return
+	}
+	turn.finish(resp, err, state.Cancelled.Load() || ctx.Err() != nil)
+}
+
+func (a *Agent) endTurnBeforeRun(turn *turnSpan, state *TaskExecutionState) {
+	if a.handedOffAtExit(state) {
+		turn.handOff()
+		return
+	}
+	turn.finish(nil, nil, true)
+}
+
+func (a *Agent) handedOffAtExit(state *TaskExecutionState) bool {
+	return a.runCtx != nil && a.cutByProcessExit(a.runCtx) && state.checkpointed.Load() && !state.Cancelled.Load()
+}
+
+var resumeSessionReadRetryWaits = []time.Duration{
+	250 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 15 * time.Second,
+}
+
+func (a *Agent) sessionReadRetryWaits(state *TaskExecutionState) []time.Duration {
+	if !state.checkpointed.Load() {
+		return nil
+	}
+	if a.resumeSessionRetryWaits != nil {
+		return a.resumeSessionRetryWaits
+	}
+	return resumeSessionReadRetryWaits
+}
+
+func (a *Agent) sessionForResume(ctx context.Context, state *TaskExecutionState, logger *slog.Logger) (*session.Session, error) {
+	waits := a.sessionReadRetryWaits(state)
+	for attempt := 0; ; attempt++ {
+		sess, err := a.svc.Sessions().Get(ctx, a.cfg.Name, state.UserProps.UserID, state.EffectiveSessionID)
+		if err == nil || attempt == len(waits) || a.resumeNoLongerReadsItsSession(ctx, state) {
+			return sess, err
+		}
+		logger.WarnContext(ctx, "could not load the session of a resumed task; trying again",
+			"attempt", attempt+1, "retryIn", waits[attempt].String(), "error", err)
+		if !a.waitForNextSessionRead(ctx, state, waits[attempt]) {
+			return nil, err
+		}
+	}
+}
+
+func (a *Agent) resumeNoLongerReadsItsSession(ctx context.Context, state *TaskExecutionState) bool {
+	return ctx.Err() != nil || a.stopping.Load() || state.Fenced.Load() || state.Cancelled.Load()
+}
+
+const defaultSessionRetryRecheckInterval = 100 * time.Millisecond
+
+func (a *Agent) sessionRetryRecheckInterval() time.Duration {
+	if a.resumeSessionRecheckInterval > 0 {
+		return a.resumeSessionRecheckInterval
+	}
+	return defaultSessionRetryRecheckInterval
+}
+
+func (a *Agent) waitForNextSessionRead(ctx context.Context, state *TaskExecutionState, wait time.Duration) bool {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	recheck := time.NewTicker(a.sessionRetryRecheckInterval())
+	defer recheck.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-timer.C:
+			return true
+		case <-recheck.C:
+			if a.resumeNoLongerReadsItsSession(ctx, state) {
+				return false
+			}
+		}
+	}
+}
+
+func cancelledByItsCaller(ctx context.Context, state *TaskExecutionState) bool {
+	return state.Cancelled.Load() || (taskWasCancelled(ctx) && !state.Fenced.Load())
+}
+
+func (a *Agent) releaseIfStoppedWhileLoadingSession(ctx context.Context, turn *turnSpan, state *TaskExecutionState) bool {
+	if !state.checkpointed.Load() {
+		return false
+	}
+	if !a.stopping.Load() && (a.runCtx == nil || a.runCtx.Err() == nil) {
+		return false
+	}
+	if a.exitingProcess.Load() {
+		turn.handOff()
+	} else {
+		turn.finish(nil, nil, true)
+	}
+	a.releaseTaskOnExit(ctx, state)
+	return true
+}
+
 func (a *Agent) resumeTaskExecution(state *TaskExecutionState) {
 	defer a.recoverResumePanic(state)
 
@@ -2202,6 +2393,17 @@ func (a *Agent) resumeTaskExecution(state *TaskExecutionState) {
 
 	ctx, endTurn, stopTask := cancellableTaskContext(a.runCtx)
 	defer endTurn()
+
+	ctx, turn := a.beginTurn(tracing.ExtractTraceParent(ctx, state.UserProps.TraceParent, state.UserProps.TraceState), turnInfo{
+		taskID:     state.TaskID,
+		contextID:  cmp.Or(state.ContextID, state.EffectiveSessionID),
+		userID:     state.UserProps.UserID,
+		samTraceID: state.UserProps.TraceID,
+		origin:     state.SpendOrigin,
+		resumed:    true,
+	})
+	state.turn = turn
+	defer endTurnSpanOnPanic(turn)
 
 	resumeEntry := &activeTaskEntry{
 		cancel:       stopTask,
@@ -2219,9 +2421,14 @@ func (a *Agent) resumeTaskExecution(state *TaskExecutionState) {
 	a.activeTasksMu.Unlock()
 	defer a.releaseActiveTask(state.TaskID, resumeEntry)
 
+	if !state.Cancelled.Load() && a.cancelStoredFor(ctx, state, taskLogger) {
+		taskLogger.InfoContext(ctx, "this task was cancelled while it waited; tearing it down instead of resuming it")
+		state.Cancelled.Store(true)
+	}
 	if state.Cancelled.Load() {
-		taskLogger.Info("this task was cancelled before its turn could register; tearing down here")
+		taskLogger.InfoContext(ctx, "this task was cancelled before its turn could register; tearing down here")
 		stopTask()
+		turn.finish(nil, nil, true)
 		a.tearDownCancelledTask(state)
 		return
 	}
@@ -2235,25 +2442,50 @@ func (a *Agent) resumeTaskExecution(state *TaskExecutionState) {
 	toolCtx := a.buildToolCtxFromState(ctx, state, sp)
 
 	if a.runCtx != nil && a.runCtx.Err() != nil && state.checkpointed.Load() {
-		taskLogger.Info("stopping before the resumed turn; leaving this task to the process that takes it over")
+		taskLogger.InfoContext(ctx, "stopping before the resumed turn; leaving this task to the process that takes it over")
+		a.endTurnBeforeRun(turn, state)
 		a.releaseTaskOnExit(ctx, state)
 		return
 	}
 
-	sess, err := a.svc.Sessions().Get(ctx, a.cfg.Name, state.UserProps.UserID, state.EffectiveSessionID)
+	sess, err := a.sessionForResume(ctx, state, taskLogger)
+	if err != nil && cancelledByItsCaller(ctx, state) {
+		taskLogger.InfoContext(ctx, "this task was cancelled while its session was being loaded for a resume; tearing down here", "error", err)
+		turn.finish(nil, nil, true)
+		a.tearDownCancelledTask(state)
+		return
+	}
+	if err != nil && state.Fenced.Load() {
+		taskLogger.InfoContext(ctx, "another process took this task over while its session was being loaded for a resume; standing down", "error", err)
+		turn.finish(nil, nil, true)
+		return
+	}
+	if err != nil && a.releaseIfStoppedWhileLoadingSession(ctx, turn, state) {
+		taskLogger.InfoContext(ctx, "stopped while loading the session of a resumed task; leaving this task to the process that takes it over", "error", err)
+		return
+	}
 	if err != nil {
-		taskLogger.Error("failed to load session for resumed task", "taskID", state.TaskID, "error", err)
+		taskLogger.ErrorContext(ctx, "failed to load session for resumed task", "taskID", state.TaskID, "error", err)
+		turn.finish(nil, errors.New("session could not be loaded for resume"), false)
 		a.abandonUnresumableTask(ctx, state, taskLogger, "its session could not be loaded")
 		return
 	}
 	if sess == nil {
-		taskLogger.Error("session row missing for resumed task", "taskID", state.TaskID,
+		taskLogger.ErrorContext(ctx, "session row missing for resumed task", "taskID", state.TaskID,
 			"sessionID", state.EffectiveSessionID)
+		turn.finish(nil, errors.New("session row missing for resume"), false)
 		a.abandonUnresumableTask(ctx, state, taskLogger, "its session row is missing")
 		return
 	}
 
 	gc := gatewayContextFrom(state.GatewayMetadata, state.UserProps, state.DisplaysTemplateSignals)
+	sessMetaFP := metadataFingerprint(sess.Metadata)
+	notes := memoryNotes(ctx, toolCtx.AgentMemory)
+	gc.MemoryDigest = resumedMemoryDigest(ctx, toolCtx.AgentMemory, notes, sess, a.tools.GetTool("memory_search") != nil, taskLogger)
+	gc.MemoryRecall = a.recallForMessage(ctx, toolCtx.AgentMemory, notes, sess, cmp.Or(lastUserMessageText(state.Messages), state.Question.Content), taskLogger)
+	memoryUserRow, _ := spend.SpendUser(state.UserProps, state.Identity)
+	a.recordMemorySession(ctx, toolCtx.AgentMemory, sess, time.Now(), memoryUserRow,
+		state.IsRunBased || state.StructuredCtx != nil || evalTrial(state.UserProps) || untrustedIngress(state.UserProps), taskLogger)
 	rc := &taskRunContext{
 		sp:                sp,
 		toolCtx:           toolCtx,
@@ -2263,7 +2495,7 @@ func (a *Agent) resumeTaskExecution(state *TaskExecutionState) {
 		originalSessionID: state.OriginalSessionID,
 		msg:               a2a.Message{ContextID: state.ContextID},
 		logger:            taskLogger,
-		sessMetaFP:        metadataFingerprint(sess.Metadata),
+		sessMetaFP:        sessMetaFP,
 	}
 
 	if a.skillManager != nil && SkillStateFactory != nil {
@@ -2278,6 +2510,7 @@ func (a *Agent) resumeTaskExecution(state *TaskExecutionState) {
 
 	entries := a.pausedBatchResults(state, taskLogger)
 	if a.repauseOnPersonRequests(ctx, state, entries, taskLogger) {
+		turn.pauseUnlessCancelled(ctx)
 		return
 	}
 
@@ -2321,9 +2554,10 @@ func (a *Agent) resumeTaskExecution(state *TaskExecutionState) {
 	} else {
 		resp, loopErr = a.continueTaskLoop(ctx, state, rc)
 	}
+	a.finishResumedTurn(ctx, state, turn, resp, loopErr)
 
 	if state.Cancelled.Load() {
-		taskLogger.Info("performing the teardown for a cancel delegated to this turn")
+		taskLogger.InfoContext(ctx, "performing the teardown for a cancel delegated to this turn")
 		a.tearDownCancelledTask(state)
 		return
 	}
@@ -2333,7 +2567,7 @@ func (a *Agent) resumeTaskExecution(state *TaskExecutionState) {
 	}
 
 	if a.runCtx != nil && a.runCtx.Err() != nil && state.checkpointed.Load() {
-		taskLogger.Info("stopping mid-turn; leaving this task to the process that takes it over")
+		taskLogger.InfoContext(ctx, "stopping mid-turn; leaving this task to the process that takes it over")
 		a.releaseTaskOnExit(ctx, state)
 		return
 	}
@@ -2341,14 +2575,14 @@ func (a *Agent) resumeTaskExecution(state *TaskExecutionState) {
 	a.forgetPausedTask(state.TaskID)
 	final := a.finalMessageFor(resp, state, taskLogger)
 	if !a.checkpoints.markAnswering(ctx, state, final) {
-		taskLogger.Warn("another process holds this task; standing down without publishing")
+		taskLogger.WarnContext(ctx, "another process holds this task; standing down without publishing")
 		a.standDownLostTask(state)
 		return
 	}
 
-	if state.IsRunBased {
+	if state.sessionEndsWithTask() {
 		if delErr := a.svc.Sessions().Delete(ctx, a.cfg.Name, state.UserProps.UserID, state.EffectiveSessionID); delErr != nil {
-			taskLogger.Warn("failed to delete run-based session after resume", "sessionID", state.EffectiveSessionID, "error", delErr)
+			taskLogger.WarnContext(ctx, "failed to delete the per-task session after resume", "sessionID", state.EffectiveSessionID, "error", delErr)
 		}
 	}
 
@@ -2361,7 +2595,7 @@ func (a *Agent) resumeTaskExecution(state *TaskExecutionState) {
 
 	a.deliverAnswer(ctx, state, final, resumeEntry.publishOnce, taskLogger)
 	if final == nil && loopErr != nil {
-		taskLogger.Error("resumed task loop failed", "taskID", state.TaskID, "error", loopErr)
+		taskLogger.ErrorContext(ctx, "resumed task loop failed", "taskID", state.TaskID, "error", loopErr)
 	}
 }
 
@@ -2412,6 +2646,7 @@ func (a *Agent) buildToolCtxFromState(ctx context.Context, state *TaskExecutionS
 		A2AStatusTopic:          state.UserProps.A2AStatusTopic,
 		A2AUserConfig:           state.UserProps.A2AUserConfig,
 		ParentTaskID:            state.TaskID,
+		WorkflowRunID:           state.SpendOrigin.workflowRunID(),
 		ClientID:                state.UserProps.ClientID,
 		TraceID:                 state.UserProps.TraceID,
 		Trigger:                 state.UserProps.Trigger,
@@ -2432,9 +2667,15 @@ func (a *Agent) buildToolCtxFromState(ctx context.Context, state *TaskExecutionS
 	if len(state.UserProps.GatewayCapabilities) > 0 {
 		toolCtx.GatewayCapabilities = state.UserProps.GatewayCapabilities
 	}
+	toolCtx.AgentMemory = a.memoryHandle(ctx, toolCtx,
+		agentmemory.Source{SessionID: state.EffectiveSessionID, TaskID: state.TaskID, ProjectID: state.GatewayMetadata[metaMemoryProjectID], StartedAt: state.CreatedAt},
+		state.StructuredCtx != nil, state.UserProps)
+	toolCtx.PastConversations = a.pastConversations
 
 	a.wireTaskHooks(ctx, toolCtx, sp)
 	a.wireTaskStateHooks(ctx, toolCtx, sp, state)
+	a.attachMemoryDecisions(toolCtx, func() *llm.SpendAttribution { return a.taskSpendAttribution(ctx, state, spend.SurfaceTool) },
+		a.logger.With("traceID", state.UserProps.TraceID, "taskID", state.TaskID))
 
 	return toolCtx
 }
@@ -2557,7 +2798,16 @@ func (a *Agent) dispatchToolSingle(ctx context.Context, state *TaskExecutionStat
 
 	toolCtx := a.buildToolCtxFromState(ctx, state, sp)
 	toolCtx.PrepareCall(pc.ToolCallID, pc.ToolName)
+	toolCtx.AgentMemory = a.memoryForCall(toolCtx.AgentMemory, state)
 
+	spanCtx, endSpan := a.startReplayToolSpan(ctx, state, pc)
+	result, err := a.executeReplayedTool(spanCtx, pc, executable, toolCtx, endSpan)
+	endSpan(result, err)
+	return result, err
+}
+
+func (a *Agent) executeReplayedTool(ctx context.Context, pc *PendingToolCall, executable tool.BuiltinTool, toolCtx *tool.Context, endSpan toolSpanEnd) (*tool.Result, error) {
+	defer endToolSpanOnPanic(endSpan)
 	return a.tools.ExecuteBuiltin(ctx, pc.ToolName, executable, pc.OriginalArgs, toolCtx)
 }
 
@@ -2667,7 +2917,7 @@ func (a *Agent) tearDownCancelledTask(state *TaskExecutionState) {
 	state.mu.Lock()
 	a.synthesizePendingCancelledResults(state)
 	var authCredKeys []string
-	cancelledApprovals := pausedApprovalToolNames(state)
+	cancelledApprovals := pausedApprovalsOf(state)
 	var undeliveredRemoteCalls []func()
 	for _, pc := range state.PendingCalls {
 		if pc.TimeoutTimer != nil {
@@ -2728,9 +2978,7 @@ func (a *Agent) tearDownCancelledTask(state *TaskExecutionState) {
 			"traceID", state.UserProps.TraceID, "taskID", state.TaskID)
 		a.peerRouter.ReleaseTask(state.TaskID)
 		a.seqGen.Drop(state.TaskID)
-		if a.cancelCheckpointedTask(state.TaskID) && state.IsRunBased {
-			a.deleteCancelledRunSession(ctx, state)
-		}
+		a.cancelCheckpointedTask(state.TaskID)
 		return
 	}
 
@@ -2749,14 +2997,14 @@ func (a *Agent) tearDownCancelledTask(state *TaskExecutionState) {
 		a.publishResumedResponse(ctx, cancelledResp, state)
 	}
 
-	if state.IsRunBased {
+	if state.sessionEndsWithTask() {
 		a.deleteCancelledRunSession(ctx, state)
 	}
 }
 
 func (a *Agent) deleteCancelledRunSession(ctx context.Context, state *TaskExecutionState) {
 	if delErr := a.svc.Sessions().Delete(ctx, a.cfg.Name, state.UserProps.UserID, state.EffectiveSessionID); delErr != nil {
-		a.logger.Warn("failed to delete run-based session after cancel",
+		a.logger.Warn("failed to delete the per-task session after cancel",
 			"traceID", state.UserProps.TraceID, "taskID", state.TaskID,
 			"sessionID", state.EffectiveSessionID, "error", delErr)
 	}
@@ -2807,14 +3055,14 @@ func (a *Agent) publishFinalMessage(ctx context.Context, topic string, msg *brok
 			return nil
 		}
 		if attempt < maxAttempts {
-			logger.Warn("publish resumed task response failed, retrying",
+			logger.WarnContext(ctx, "publish resumed task response failed, retrying",
 				"attempt", attempt,
 				"error", pubErr,
 			)
 			time.Sleep(1 * time.Second)
 		}
 	}
-	logger.Error("failed to publish resumed task response after retries",
+	logger.ErrorContext(ctx, "failed to publish resumed task response after retries",
 		"replyTo", topic,
 		"error", pubErr,
 	)

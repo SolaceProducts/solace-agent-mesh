@@ -59,15 +59,16 @@ func TestPullLinkAgents_WritesWhatApplyReadsBackWithoutTheDigestAndWithPlacehold
 		{
 			name: "a disabled link agent with every setting",
 			row: `{"id":"a1","name":"Claims Desk","entrypointId":"` + linkPullEntrypointID + `","enabled":false,"owner":"alice@example.com","team":"Claims Operations",` +
-				`"peers":["policy-desk"],"shareUserProfile":true,"wake":{"url":"https://runtime.example.com/invocations","tokenUrl":"https://idp.example.com/oauth2/token",` +
+				`"peers":["policy-desk"],"shareUserProfile":true,"allowedToolScopes":["tool:claims_*:invoke"],"wake":{"url":"https://runtime.example.com/invocations","tokenUrl":"https://idp.example.com/oauth2/token",` +
 				`"clientId":"claims-client","clientSecret":"<REDACTED>","scope":null,"headers":{"X-Session":"claims"},"timeoutSeconds":600,"onStart":false}}`,
 			wantSpec: map[string]any{
-				"entrypoint":       "partner-link",
-				"enabled":          false,
-				"owner":            "alice@example.com",
-				"team":             "Claims Operations",
-				"peers":            []any{"policy-desk"},
-				"shareUserProfile": true,
+				"entrypoint":        "partner-link",
+				"enabled":           false,
+				"owner":             "alice@example.com",
+				"team":              "Claims Operations",
+				"peers":             []any{"policy-desk"},
+				"shareUserProfile":  true,
+				"allowedToolScopes": []any{"tool:claims_*:invoke"},
 				"wake": map[string]any{
 					"url":            "https://runtime.example.com/invocations",
 					"tokenUrl":       "https://idp.example.com/oauth2/token",

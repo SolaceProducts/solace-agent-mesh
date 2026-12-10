@@ -68,6 +68,12 @@ describe("Header", () => {
         expect(screen.queryByRole("button", { name: /^menu$/i })).not.toBeInTheDocument();
     });
 
+    test("hides the mobile menu trigger when showMobileNav is off, for pages outside the app shell", () => {
+        setMobile(true);
+        render(<Header title="Page" showMobileNav={false} />);
+        expect(screen.queryByRole("button", { name: /^menu$/i })).not.toBeInTheDocument();
+    });
+
     test("clicking hamburger dispatches the open-mobile-nav event", async () => {
         setMobile(true);
         const user = userEvent.setup();
@@ -105,5 +111,17 @@ describe("Header", () => {
     test("renders nothing for breadcrumbs when array is empty", () => {
         render(<Header title="Page" breadcrumbs={[]} />);
         expect(screen.queryByText("…")).not.toBeInTheDocument();
+    });
+
+    test.each([
+        { fillTitle: false, capped: true, spacer: true },
+        { fillTitle: true, capped: false, spacer: false },
+    ])("with fillTitle $fillTitle the title is capped: $capped, spacer before buttons: $spacer", ({ fillTitle, capped, spacer }) => {
+        render(<Header title={<span>Page</span>} buttons={[<button key="b">Action</button>]} fillTitle={fillTitle} />);
+
+        const titleArea = screen.getByText("Page").parentElement as HTMLElement;
+        expect(titleArea).toHaveClass("flex-1");
+        expect(titleArea.classList.contains("md:max-w-lg")).toBe(capped);
+        expect(titleArea.nextElementSibling?.classList.contains("flex-1")).toBe(spacer);
     });
 });

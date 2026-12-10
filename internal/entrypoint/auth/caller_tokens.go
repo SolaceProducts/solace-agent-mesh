@@ -8,7 +8,9 @@ package auth
 import (
 	"context"
 	"fmt"
+	"path"
 	"slices"
+	"strings"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/apikey"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/identity"
@@ -17,7 +19,14 @@ import (
 const (
 	AuthMethodSAMAccessToken = "sam_access_token"
 	AuthMethodOIDC           = "oidc"
+	AuthMethodChatApp        = "chat_app"
 )
+
+const chatAppPathPrefix = "/api/v2/chat/"
+
+func (s *Subject) RefusedAtPath(urlPath string) bool {
+	return s != nil && s.authMethod == AuthMethodChatApp && !strings.HasPrefix(path.Clean(urlPath), chatAppPathPrefix)
+}
 
 func ForSAMAccessToken(rawToken string, verifier TokenVerifier, scopes ScopeExpander) (*Subject, error) {
 	if verifier == nil {
@@ -37,7 +46,7 @@ func identityFromVerifiedClaims(claims TokenClaims, scopes ScopeExpander) *Subje
 		email:          claims.Email,
 		name:           claims.Name,
 		authenticated:  true,
-		authMethod:     AuthMethodSAMAccessToken,
+		authMethod:     samTokenAuthMethod(claims.AuthMethod),
 		roles:          slices.Clone(claims.Roles),
 		scopes:         slices.Clone(claims.Scopes),
 		platformUserID: claims.PlatformUserID,
@@ -46,6 +55,13 @@ func identityFromVerifiedClaims(claims TokenClaims, scopes ScopeExpander) *Subje
 		id.scopes = slices.Clone(scopes.ResolveScopes(claims.UserID, claims.Roles))
 	}
 	return id
+}
+
+func samTokenAuthMethod(claimed string) string {
+	if claimed == AuthMethodChatApp {
+		return AuthMethodChatApp
+	}
+	return AuthMethodSAMAccessToken
 }
 
 func ForIDPAccessToken(ctx context.Context, ext ExternalID, email, name string, gatewayContext map[string]any, lookups EntitlementLookup) (*Subject, error) {

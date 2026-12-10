@@ -31,10 +31,21 @@ func SetupToolDir(ctx context.Context, runner *SandboxRunner, toolDir string, lo
 
 func SetupToolDirWithOptions(ctx context.Context, runner *SandboxRunner, toolDir string, ours bool, logger *slog.Logger) error {
 	if err := extractZips(toolDir, ours, logger); err != nil {
-		return fmt.Errorf("extracting zips in %s: %w", toolDir, err)
+		return fmt.Errorf("extracting zips: %w", err)
 	}
+	return setupExtractedToolDir(ctx, runner, toolDir, ours, logger)
+}
+
+func setupToolDirLeavingPackageZips(ctx context.Context, runner *SandboxRunner, toolDir, packagesDir string, ours bool, logger *slog.Logger) error {
+	if pathWithin(packagesDir, toolDir) {
+		return setupExtractedToolDir(ctx, runner, toolDir, ours, logger)
+	}
+	return SetupToolDirWithOptions(ctx, runner, toolDir, ours, logger)
+}
+
+func setupExtractedToolDir(ctx context.Context, runner *SandboxRunner, toolDir string, ours bool, logger *slog.Logger) error {
 	if err := runSetupScript(ctx, runner, toolDir, ours, logger); err != nil {
-		return fmt.Errorf("running setup.sh in %s: %w", toolDir, err)
+		return err
 	}
 
 	if findWheels(toolDir) != nil {

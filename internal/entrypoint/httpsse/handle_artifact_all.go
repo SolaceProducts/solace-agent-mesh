@@ -134,6 +134,7 @@ const (
 	maxAllPageSize     = 100
 
 	statusClientClosed = 499
+	msgRequestCanceled = "request canceled"
 )
 
 func (h *artifactHandler) listAllFiles(ctx context.Context, userID string, page apicontract.Page, search, projectID string) ([]ArtifactAllItemResponse, int, *sessionFailure) {
@@ -155,7 +156,7 @@ func (h *artifactHandler) cachedAllArtifacts(ctx context.Context, userID string)
 	items, failed, err := h.collectAllArtifacts(ctx, userID)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, failSession(statusClientClosed, "request canceled")
+			return nil, failSession(statusClientClosed, msgRequestCanceled)
 		}
 		h.logger.Error("collect all artifacts error", "error", err)
 		return nil, failSession(http.StatusInternalServerError, "failed to list artifacts")
@@ -347,7 +348,7 @@ func (h *artifactHandler) projectScopeJobs(ctx context.Context, userID string, s
 
 func (h *artifactHandler) listAccessibleProjects(ctx context.Context, userID string) ([]*store.Project, bool) {
 	if svc := h.core.ProjectSharing(); svc != nil {
-		sharedIDs, err := svc.GetSharedProjectIDs(ctx, userID)
+		sharedIDs, err := sharedProjectIDs(ctx, svc, userID)
 		if err != nil {
 			h.logger.Warn("get shared project IDs failed; listing owned projects only", "userID", userID, "error", err)
 			projects, listErr := h.projectRepo.ListByUser(ctx, userID)

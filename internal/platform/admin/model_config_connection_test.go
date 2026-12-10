@@ -194,7 +194,7 @@ func TestBuildProbeConfig_StoredParamsEntryHoldsWhatIsBeingTested(t *testing.T) 
 }
 
 func TestToRawLiteLLMConfig_CarriesTheStoredParamsAsTheirOwnEntry(t *testing.T) {
-	raw := toRawLiteLLMConfig(&store.ModelConfiguration{
+	raw := platpkg.ToRawLiteLLMConfig(&store.ModelConfiguration{
 		ID:              "0192f0c4-6a4e-7b1e-9d3c-5f2a8b7e1c42",
 		Provider:        "openai",
 		ModelName:       "gpt-4o",

@@ -16,17 +16,7 @@ import { LifecycleBadge } from "@/ui/lifecycleBadge";
 
 import { EmptyState } from "@/common";
 
-import { EmailIcon, EventMeshIcon, GoogleChatIcon, SlackIcon, TeamsIcon, WebhookIcon, WhatsAppIcon } from "./GatewayTypeChip";
-
-const gatewayIconComponents: Record<string, React.ReactNode> = {
-    event_mesh: <EventMeshIcon />,
-    slack: <SlackIcon />,
-    teams: <TeamsIcon />,
-    email: <EmailIcon />,
-    whatsapp: <WhatsAppIcon />,
-    google_chat: <GoogleChatIcon />,
-    webhook: <WebhookIcon />,
-};
+import { GATEWAY_TYPE_INFO } from "./GatewayTypeChip";
 
 interface GatewaysAvailableDialogProps {
     triggerButton?: React.ReactNode;
@@ -65,6 +55,7 @@ export const GatewaysAvailableDialog = ({ triggerButton }: GatewaysAvailableDial
                         <div className="mb-4 flex max-h-[60vh] flex-col gap-2 overflow-y-auto pr-2">
                             {gatewaySchemas.map(schema => {
                                 const badge = findGatewayBadge(capabilities, schema.type);
+                                const TypeIcon = GATEWAY_TYPE_INFO[schema.type]?.icon;
                                 return (
                                     <div
                                         key={schema.type}
@@ -73,8 +64,8 @@ export const GatewaysAvailableDialog = ({ triggerButton }: GatewaysAvailableDial
                                         className="grid min-h-[90px] shrink-0 cursor-pointer grid-cols-[100px_1fr] items-center rounded-sm border p-4 shadow-sm hover:bg-(--primary-w10)"
                                     >
                                         <div className="flex items-center justify-center">
-                                            {gatewayIconComponents[schema.type] ? (
-                                                gatewayIconComponents[schema.type]
+                                            {TypeIcon ? (
+                                                <TypeIcon />
                                             ) : (
                                                 <div className="flex h-12 w-12 items-center justify-center rounded-full bg-(--secondary-w10) text-lg">
                                                     <div className="font-semibold text-(--secondary-text-wMain)">{schema.name.charAt(0).toUpperCase()}</div>

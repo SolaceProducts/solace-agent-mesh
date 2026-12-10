@@ -6,7 +6,10 @@
 package store
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -180,7 +183,7 @@ func TestScheduledTaskRepo_FindDueSchedules(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	due, err := repo.FindDueSchedules(t.Context(), "ns1", now)
+	due, err := repo.FindDueSchedules(t.Context(), "ns1", now, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,6 +192,45 @@ func TestScheduledTaskRepo_FindDueSchedules(t *testing.T) {
 		got = append(got, st.ID)
 	}
 	assertIDs(t, got, []string{tid("due-early"), tid("due-now")})
+}
+
+func TestScheduledTaskRepo_FindDueSchedulesLeavesOutExcludedSources(t *testing.T) {
+	db := newTestDB(t)
+	repo := NewScheduledTaskRepo(db)
+	now := int64(1_000_000)
+	from := func(source string, nextMs int64) func(*ScheduledTask) {
+		return func(st *ScheduledTask) {
+			st.Source = source
+			st.NextRunAt = &nextMs
+		}
+	}
+	createScheduledTask(t, repo, "excl-ui", "ns1", from("ui", now-3000))
+	createScheduledTask(t, repo, "excl-a", "ns1", from("excluded-a", now-2000))
+	createScheduledTask(t, repo, "excl-b", "ns1", from("excluded-b", now-1000))
+	createScheduledTask(t, repo, "excl-config", "ns1", from("config", now))
+
+	for _, tc := range []struct {
+		name    string
+		exclude []string
+		want    []string
+	}{
+		{"nothing excluded", nil, []string{tid("excl-ui"), tid("excl-a"), tid("excl-b"), tid("excl-config")}},
+		{"an empty exclusion", []string{}, []string{tid("excl-ui"), tid("excl-a"), tid("excl-b"), tid("excl-config")}},
+		{"one source", []string{"excluded-a"}, []string{tid("excl-ui"), tid("excl-b"), tid("excl-config")}},
+		{"two sources", []string{"excluded-a", "excluded-b"}, []string{tid("excl-ui"), tid("excl-config")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			due, err := repo.FindDueSchedules(t.Context(), "ns1", now, tc.exclude)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := make([]string, 0, len(due))
+			for _, st := range due {
+				got = append(got, st.ID)
+			}
+			assertIDs(t, got, tc.want)
+		})
+	}
 }
 
 func TestScheduledTaskRepo_SetFirstRun(t *testing.T) {
@@ -427,11 +469,60 @@ func TestScheduledTaskRepo_FindUnsubmittedExecutions(t *testing.T) {
 	createRun(t, repo, claimed)
 	insertOlderVersionRun(t, db, tid("unsub-old"), task.ID, "pending", now, nil)
 
-	runs, err := repo.FindUnsubmittedExecutions(ctx, "ns1", now)
+	runs, err := repo.FindUnsubmittedExecutions(ctx, "ns1", now, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertIDs(t, runIDs(runs), []string{tid("unsub-due"), tid("unsub-now")})
+}
+
+func TestScheduledTaskRepo_FindUnsubmittedExecutionsPagesAfterTheLastRun(t *testing.T) {
+	db := newTestDB(t)
+	repo := NewScheduledTaskRepo(db)
+	ctx := t.Context()
+	now := int64(1_000_000)
+	task := createScheduledTask(t, repo, "page", "ns1", nil)
+	want := make([]string, 0, UnsubmittedExecutionsPage+3)
+	for i := range UnsubmittedExecutionsPage + 3 {
+		slug := fmt.Sprintf("page-%03d", i)
+		createRun(t, repo, newRun(slug, task.ID, "pending", now-int64(i%7)))
+		want = append(want, tid(slug))
+	}
+
+	var got []string
+	var after *ScheduledTaskExecution
+	for range 3 {
+		runs, err := repo.FindUnsubmittedExecutions(ctx, "ns1", now, after)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 1; i < len(runs); i++ {
+			prev, cur := runs[i-1], runs[i]
+			if prev.ScheduledFor > cur.ScheduledFor || (prev.ScheduledFor == cur.ScheduledFor && prev.ID >= cur.ID) {
+				t.Fatalf("page out of order at %d: %+v then %+v", i, prev, cur)
+			}
+		}
+		got = append(got, runIDs(runs)...)
+		if len(runs) < UnsubmittedExecutionsPage {
+			break
+		}
+		after = runs[len(runs)-1]
+	}
+	if len(got) != len(want) {
+		t.Fatalf("paged %d runs, want %d", len(got), len(want))
+	}
+	seen := map[string]bool{}
+	for _, id := range got {
+		if seen[id] {
+			t.Fatalf("run %s paged twice", id)
+		}
+		seen[id] = true
+	}
+	for _, id := range want {
+		if !seen[id] {
+			t.Errorf("run %s never paged", id)
+		}
+	}
 }
 
 func TestScheduledTaskRepo_MarkSubmitted_OneWinner(t *testing.T) {
@@ -545,6 +636,32 @@ func TestScheduledTaskRepo_FindOverdueExecutions(t *testing.T) {
 	}
 }
 
+func TestScheduledTaskRepo_FindOverdueExecutionsLeavesOutPendingRowsAFilterSaysStillWait(t *testing.T) {
+	repo := NewScheduledTaskRepo(newTestDB(t))
+	now := int64(10_000_000)
+	patient := createScheduledTask(t, repo, "overdue-patient", "ns1", func(st *ScheduledTask) { st.TimeoutSeconds = 60 })
+	other := createScheduledTask(t, repo, "overdue-impatient", "ns1", func(st *ScheduledTask) { st.TimeoutSeconds = 60 })
+	createRun(t, repo, newRun("patient-pending", patient.ID, "pending", now-120_000))
+	started := now - 120_000
+	running := newRun("patient-running", patient.ID, "running", started)
+	running.StartedAt = &started
+	createRun(t, repo, running)
+	createRun(t, repo, newRun("impatient-pending", other.ID, "pending", now-120_000))
+
+	runs, err := repo.FindOverdueExecutions(t.Context(), "ns1", now, 60_000, ExecutionFilter{}, ExecutionFilter{SQL: "st.id = ?", Args: []any{patient.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := runIDs(runs)
+	slices.Sort(got)
+	want := []string{tid("impatient-pending"), tid("patient-running")}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("overdue = %v, want %v: the filter leaves out only the pending rows it names", got, want)
+	}
+}
+
 func TestScheduledTaskRepo_FindUnfinalizedExecutions(t *testing.T) {
 	db := newTestDB(t)
 	repo := NewScheduledTaskRepo(db)
@@ -636,6 +753,35 @@ func TestScheduledTaskRepo_EndExecution_Completed(t *testing.T) {
 	}
 	if got := mustGetTask(t, repo, task.ID); got.RunCount != 5 || got.ConsecutiveFailureCount != 0 {
 		t.Fatalf("late end changed the counters: %+v", got)
+	}
+}
+
+func TestScheduledTaskRepo_EndExecution_AFailingAlsoInTxRollsTheEndBack(t *testing.T) {
+	db := newTestDB(t)
+	repo := NewScheduledTaskRepo(db)
+	task := createScheduledTask(t, repo, "end-also", "ns1", func(st *ScheduledTask) { st.RunCount = 4 })
+	createRun(t, repo, newRun("end-also-run", task.ID, "running", 1000))
+	createRun(t, repo, newRun("end-also-other", task.ID, "pending", 2000))
+	refused := errors.New("the other write is refused")
+	end := failedEnd("end-also-run", task.ID)
+	end.End.AlsoInTx = func(ctx context.Context, tx *dbutil.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE scheduled_task_executions SET status = 'skipped' WHERE id = ?`, tid("end-also-other")); err != nil {
+			return err
+		}
+		return refused
+	}
+
+	if _, err := repo.EndExecution(t.Context(), end); !errors.Is(err, refused) {
+		t.Fatalf("EndExecution error = %v, want the refusal of the write in its transaction", err)
+	}
+	if run := mustGetRun(t, repo, tid("end-also-run")); run.Status != "running" || run.CompletedAt != nil {
+		t.Errorf("run = %+v, want it still running", run)
+	}
+	if other := mustGetRun(t, repo, tid("end-also-other")); other.Status != "pending" {
+		t.Errorf("other run status = %q, want the write in the failed transaction rolled back", other.Status)
+	}
+	if got := mustGetTask(t, repo, task.ID); got.RunCount != 4 || got.ConsecutiveFailureCount != 0 {
+		t.Errorf("task = %+v, want its counters untouched", got)
 	}
 }
 

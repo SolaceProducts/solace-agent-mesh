@@ -8,9 +8,10 @@ package platform
 import "github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 
 const (
-	RBACOriginCustom  = "custom"
-	RBACOriginYAML    = "yaml"
-	RBACOriginBuiltin = "builtin"
+	RBACOriginCustom    = "custom"
+	RBACOriginYAML      = "yaml"
+	RBACOriginBuiltin   = "builtin"
+	RBACOriginLiveAgent = "live_agent"
 )
 
 type RBACRoleResponse struct {

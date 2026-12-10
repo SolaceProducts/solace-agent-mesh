@@ -434,6 +434,67 @@ func TestCompleteRunReportsTheTargetType(t *testing.T) {
 	}
 }
 
+func TestCompleteRunWithNothingGradedFailsTheRunAndReportsAnError(t *testing.T) {
+	db := store.TestDB(t)
+	ctx := t.Context()
+	runs := store.NewEvalRunRepo(db)
+	results := store.NewEvalRunResultRepo(db)
+	scores := store.NewEvalRunScoreRepo(db)
+	expRepo := store.NewEvalExperimentRepo(db)
+	evRepo := store.NewEvalEvaluatorRepo(db)
+
+	tmpl, choices := "User: {{Prompt}}\nResponse: {{Response}}", `{"Yes":1.0,"No":0.0}`
+	judge := &store.EvalEvaluator{Name: "judge", Type: evaluatorTypeLLMJudge, PromptTemplate: &tmpl, ChoiceScores: &choices, CreatedBy: "alice", UpdatedBy: "alice"}
+	if err := evRepo.Create(ctx, judge); err != nil {
+		t.Fatalf("create evaluator: %v", err)
+	}
+	ds := &store.EvalDataset{Name: "nothing-graded", CreatedBy: "alice", UpdatedBy: "alice"}
+	if err := store.NewEvalDatasetRepo(db).Create(ctx, ds); err != nil {
+		t.Fatalf("create dataset: %v", err)
+	}
+	example := &store.EvalExample{DatasetID: ds.ID, SequenceNumber: 1, Prompt: "ping"}
+	if err := store.NewEvalExampleRepo(db).Create(ctx, example); err != nil {
+		t.Fatalf("create example: %v", err)
+	}
+	exp := &store.EvalExperiment{Name: "nothing-graded", TargetAgent: "Orchestrator", Models: "[]", DatasetID: &ds.ID, CreatedBy: "alice", UpdatedBy: "alice"}
+	if err := expRepo.Create(ctx, exp, []string{judge.ID}); err != nil {
+		t.Fatalf("create experiment: %v", err)
+	}
+	run := &store.EvalRun{ExperimentID: exp.ID}
+	if err := runs.Create(ctx, run); err != nil {
+		t.Fatalf("create run: %v", err)
+	}
+	reply := "The free model refused this request."
+	for trial := range 2 {
+		res := &store.EvalRunResult{RunID: run.ID, ExampleID: example.ID, TrialIndex: trial, AgentResponse: &reply}
+		if err := results.Create(ctx, res); err != nil {
+			t.Fatalf("create result: %v", err)
+		}
+		errored := true
+		if err := scores.Create(ctx, &store.EvalRunScore{RunResultID: res.ID, EvaluatorID: judge.ID, Errored: &errored}); err != nil {
+			t.Fatalf("create score: %v", err)
+		}
+	}
+
+	reporter := &recordingRunReporter{}
+	svc := NewExecutionService(ExecutionServiceParams{Runs: runs, Results: results, Analytics: reporter})
+	if err := svc.completeRun(ctx, run.ID, exp, &runState{evaluators: []*store.EvalEvaluator{judge}}); err != nil {
+		t.Fatalf("complete run: %v", err)
+	}
+
+	stored, err := runs.GetByID(ctx, run.ID)
+	if err != nil {
+		t.Fatalf("get run: %v", err)
+	}
+	if stored.Status != StatusFailed {
+		t.Errorf("run status = %q, want %q: no trial was graded", stored.Status, StatusFailed)
+	}
+	if !slices.Equal(reporter.outcomes, []string{taxonomy.OutcomeError}) || !slices.Equal(reporter.categories, []string{taxonomy.ErrorCategoryUnknown}) {
+		t.Errorf("reported outcomes %v with categories %v, want one %q with %q",
+			reporter.outcomes, reporter.categories, taxonomy.OutcomeError, taxonomy.ErrorCategoryUnknown)
+	}
+}
+
 func TestCompleteRunReportsTheTargetTypeWhenACancelWonTheRace(t *testing.T) {
 	db := store.TestDB(t)
 	runs := store.NewEvalRunRepo(db)

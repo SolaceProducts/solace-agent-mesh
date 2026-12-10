@@ -14,6 +14,13 @@ export interface ModelPricing {
     cacheWrite: string | null;
 }
 
+export interface ModelCatalogEntry {
+    dataAsOf: string | null;
+    catalogModelId: string;
+    pricing: ModelPricing | null;
+    maxInputTokens: number | null;
+}
+
 export interface ModelConfig {
     id: string;
     alias: string;

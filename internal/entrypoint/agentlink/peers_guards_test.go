@@ -50,6 +50,7 @@ func (s scopedAuth) Authenticate(ctx context.Context, tok, taskID string) (*auth
 }
 
 func TestAPeerCallWritesOneAccessDecisionToTheAuditLog(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		scopes  []string
 		allowed bool
@@ -82,6 +83,7 @@ func TestAPeerCallWritesOneAccessDecisionToTheAuditLog(t *testing.T) {
 }
 
 func TestAPeerCallFromATaskAtTheMaximumCallDepthIsRefusedAndOneBelowItGoesOutDeeper(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	requests := r.listen(a2a.AgentRequestTopic(testNS, peerName))
 

@@ -55,6 +55,7 @@ func (m *memoryCredentials) List(context.Context, string, string, string) ([]str
 }
 
 func TestToolNodeFindsTheCredentialSeededForItsWorkflow(t *testing.T) {
+	t.Parallel()
 	creds := &memoryCredentials{}
 	token, err := json.Marshal(toolauth.OAuthToken{AccessToken: "seeded-token", TokenType: "Bearer"})
 	if err != nil {

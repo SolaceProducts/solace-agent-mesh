@@ -6,6 +6,7 @@
 package platform
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/features"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/llm"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/rbac"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/spend"
 )
@@ -159,6 +161,35 @@ func ConnectorTypeHidden(reg *features.Registry, connType string) bool {
 	return reg == nil || !reg.IsEnabled(key)
 }
 
+func ConnectorSubtypeHidden(reg *features.Registry, connType, subtype string) bool {
+	if ConnectorTypeHidden(reg, connType) {
+		return true
+	}
+	key, gated := connectorSubtypeFeatureKeys[store.ConnectorKind{Type: connType, Subtype: subtype}]
+	if !gated {
+		return false
+	}
+	return reg == nil || !reg.IsEnabled(key)
+}
+
+func ConnectorSubtypeHasOwnFeatureFlag(connType, subtype string) bool {
+	_, gated := connectorSubtypeFeatureKeys[store.ConnectorKind{Type: connType, Subtype: subtype}]
+	return gated
+}
+
+func HiddenConnectorSubtypes(reg *features.Registry) []store.ConnectorKind {
+	hidden := make([]store.ConnectorKind, 0, len(connectorSubtypeFeatureKeys))
+	for kind := range connectorSubtypeFeatureKeys {
+		if ConnectorSubtypeHidden(reg, kind.Type, kind.Subtype) {
+			hidden = append(hidden, kind)
+		}
+	}
+	slices.SortFunc(hidden, func(a, b store.ConnectorKind) int {
+		return cmp.Or(cmp.Compare(a.Type, b.Type), cmp.Compare(a.Subtype, b.Subtype))
+	})
+	return hidden
+}
+
 func ValidateConnectorTypeSubtype(connType, subtype string) error {
 	return validateConnectorTypeSubtype(connType, subtype)
 }
@@ -226,16 +257,25 @@ func BuildModelProbe(ctx context.Context, svc *ModelConfigService, logger *slog.
 }
 
 func APIKeyReadGate(logger *slog.Logger, next http.HandlerFunc) http.HandlerFunc {
-	return requireSuperAdminToRead(logger, apiKeyReadRefusal, next)
+	return requireSuperAdminGrant(logger, apiKeyReadRefusal, next)
 }
 
-var superAdminReadRefusal = readRefusal{
+var superAdminReadRefusal = gateRefusal{
 	logMessage: "super administrator read refused",
 	message:    "This read requires a super administrator",
 }
 
 func SuperAdminReadGate(logger *slog.Logger, next http.HandlerFunc) http.HandlerFunc {
-	return requireSuperAdminToRead(logger, superAdminReadRefusal, next)
+	return requireSuperAdminGrant(logger, superAdminReadRefusal, next)
+}
+
+var superAdminWriteRefusal = gateRefusal{
+	logMessage: "super administrator change refused",
+	message:    "This change requires a super administrator",
+}
+
+func SuperAdminWriteGate(logger *slog.Logger, next http.HandlerFunc) http.HandlerFunc {
+	return requireSuperAdminGrant(logger, superAdminWriteRefusal, next)
 }
 
 func BudgetAssignGate(next http.HandlerFunc) http.HandlerFunc {

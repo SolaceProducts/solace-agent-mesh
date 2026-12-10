@@ -6,6 +6,7 @@
 package auth
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -613,6 +614,21 @@ func TestForScheduledRunAs_BuildsTheSystemUserWithItsRow(t *testing.T) {
 	}
 }
 
+func TestForScheduledRunAs_ResolvesALiveAgentIdentityAtRunTime(t *testing.T) {
+	const rowID = "0193a1c2-7d4e-7f00-8a00-000000000002"
+	const principal = "system:live-agent-0190f5ec-6f7a-7b8c-ad0e-8a9b0c1d2e3f"
+	lk := &fakeLookup{ent: Entitlement{Scopes: []string{"agent:reporter:invoke"}, SystemUserID: rowID}}
+
+	id, err := ForScheduledRunAs(t.Context(), principal, lk)
+
+	if err != nil {
+		t.Fatalf("ForScheduledRunAs: %v", err)
+	}
+	if id.UserID() != principal || id.PlatformUserID() != rowID {
+		t.Errorf("caller = (%q, %q), want the Live Agent's identity and its users.id", id.UserID(), id.PlatformUserID())
+	}
+}
+
 func TestForScheduledRunAs_BuiltInRowID(t *testing.T) {
 	id, err := ForScheduledRunAs(t.Context(), rbac.DefaultSystemUserSub, &fakeLookup{ent: Entitlement{Scopes: []string{"agent:*:invoke"}}})
 	if err != nil {
@@ -1175,6 +1191,27 @@ func TestConstructorsCarryThePlatformUserRowTheirFlowResolved(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.id.platformUserID != tc.wantRow || tc.id.senderVerified != tc.wantVerified {
 				t.Errorf("PlatformUserID/SenderVerified = %q/%v, want %q/%v", tc.id.platformUserID, tc.id.senderVerified, tc.wantRow, tc.wantVerified)
+			}
+		})
+	}
+}
+
+func TestForSAMAccessToken_HonoursOnlyTheChatAppAuthMethodClaim(t *testing.T) {
+	t.Parallel()
+	for claimed, want := range map[string]string{
+		"":                AuthMethodSAMAccessToken,
+		AuthMethodChatApp: AuthMethodChatApp,
+		APIKeyAuthMethod:  AuthMethodSAMAccessToken,
+		AuthMethodOIDC:    AuthMethodSAMAccessToken,
+	} {
+		t.Run(cmp.Or(claimed, "unset"), func(t *testing.T) {
+			t.Parallel()
+			id, err := ForSAMAccessToken("tok", &fakeTokens{claims: TokenClaims{UserID: "u1", AuthMethod: claimed}}, nil)
+			if err != nil {
+				t.Fatalf("ForSAMAccessToken(auth_method %q) = %v", claimed, err)
+			}
+			if got := id.AuthMethod(); got != want {
+				t.Errorf("ForSAMAccessToken(auth_method %q).AuthMethod() = %q, want %q", claimed, got, want)
 			}
 		})
 	}

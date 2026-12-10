@@ -123,6 +123,7 @@ func TestES_InvalidQuery(t *testing.T) {
 }
 
 func TestES_BasicAuth(t *testing.T) {
+	t.Parallel()
 	if esSkip != "" {
 		t.Skipf("elasticsearch: %s", esSkip)
 	}

@@ -14,10 +14,11 @@ import { reportAndNotifyError } from "@/common/product-analytics/reportAndNotify
 
 import { getErrorMessage } from "@/utils/api";
 
-import { useTitleGeneration } from "@/hooks";
+import { openShareSessionDialog, useIsSchedulerEnabled, useTitleGeneration } from "@/hooks";
 import type { Session } from "@/types";
 
 import { collectMessageTexts } from "../recentChats/recentChatsPageUtils";
+import { scheduledTaskPath } from "../sessionHeader/scheduledTaskPath";
 
 export interface UseSessionActionsReturn {
     editingSessionId: string | null;
@@ -32,6 +33,7 @@ export interface UseSessionActionsReturn {
     move: (session: Session) => void;
     remove: (session: Session) => void;
     goToProject: (session: Session) => void;
+    goToSchedule?: (session: Session) => void;
     share: (session: Session) => void;
 }
 
@@ -141,8 +143,17 @@ export function useSessionActions(): UseSessionActionsReturn {
         [navigate]
     );
 
+    const schedulerEnabled = useIsSchedulerEnabled();
+    const goToSchedule = useCallback(
+        (session: Session) => {
+            if (!session.scheduledTaskId) return;
+            navigate(scheduledTaskPath(session.scheduledTaskId));
+        },
+        [navigate]
+    );
+
     const share = useCallback((session: Session) => {
-        globalThis.dispatchEvent(new CustomEvent("open-share-session-dialog", { detail: { session } }));
+        openShareSessionDialog(session);
     }, []);
 
     return {
@@ -158,6 +169,7 @@ export function useSessionActions(): UseSessionActionsReturn {
         move,
         remove,
         goToProject,
+        goToSchedule: schedulerEnabled ? goToSchedule : undefined,
         share,
     };
 }

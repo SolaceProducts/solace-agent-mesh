@@ -113,16 +113,29 @@ features:
     release_phase: experimental
     default: false
     description: >
-      User-managed filesystem workspaces (volumes). Gates the
-      /api/v1/volumes management API and the Volumes page in the frontend
-      navigation. Off by default; operators opt in via SAM_FEATURE_VOLUMES=true.
-      The bundled default gateway config ships a volume_service block, so the
-      surface activates as soon as the flag is enabled. This is a soft gate
-      (same posture as python_code_execution): it governs the discoverable
-      management/UI surface, not the runtime. An agent explicitly configured
-      with volume slots in its YAML still resolves and mounts those volumes at
-      tool-dispatch time regardless of the flag — that path is an explicit
-      operator opt-in, not a default-on surface.
+      User-owned folders of files that an agent's tools read and write across
+      calls. On the gateway it serves the volume routes under /api/v1 and
+      /api/v2/chat, and the Volumes page when volumes_page is also on. On the
+      platform it offers the Volume Tools toolset in the Builder, and with it
+      off the scope catalog lists the volume:* scopes with featureEnabled
+      false. On an AWE it lets agents
+      resolve their volume slots: with it off no agent tool call carries a
+      volume, even one bound explicitly in YAML, and a workflow tool node that
+      sets volume_bindings fails without running its tool. On an STR it lets
+      tools mount volumes: with it off a call that still carries one is refused
+      with VOLUME_ERROR before the tool runs. With the objectstore volume
+      backend, a process with the flag off does not open the volume store. Set
+      it on every gateway, platform, AWE and STR.
+
+  - key: volumes_page
+    name: Volumes Page
+    release_phase: experimental
+    default: false
+    description: >
+      Show the Volumes page in the web UI navigation. It takes effect only when
+      the volumes flag is also on. With it off, volumes stay available through
+      the API and agent tools, and the chat still asks the user to pick a
+      volume when an agent's slot needs one.
 
   - key: binary_artifact_preview
     name: Binary Artifact Preview
@@ -249,11 +262,12 @@ features:
   - key: google_chat_gateway
     name: Google Chat Entrypoint
     release_phase: early_access
-    default: false
+    default: true
     description: >
       Enable the google_chat gateway type for Google Workspace Chat apps
       delivering interaction events over HTTPS (the default) or Cloud
-      Pub/Sub. Disabled by default. When off, the google_chat schema is
+      Pub/Sub. On by default; set SAM_FEATURE_GOOGLE_CHAT_GATEWAY=false to
+      withdraw it. When off, the google_chat schema is
       hidden from the platform API and the create endpoint rejects
       type:"google_chat" requests. Unlike the WhatsApp and email flags, it
       also gates the runtime: a gateway refuses to start a google_chat adapter,
@@ -282,6 +296,17 @@ features:
       can pick the event that wakes it by name. Nothing subscribes to an entry
       yet. Set SAM_FEATURE_EVENT_CATALOG=true on the platform to serve it; with
       it off the API answers 404.
+
+  - key: artifact_sharing
+    name: Artifact Sharing
+    release_phase: experimental
+    default: false
+    description: >
+      Share one artifact by link, independent of the chat it came from. The
+      owner names people, or leaves the link open to any signed-in user
+      (optionally only certain email domains), like chat sharing. Serves
+      /api/v1/artifactShares and the /#/artifactShare page; set
+      SAM_FEATURE_ARTIFACT_SHARING=true on the gateway.
 
   - key: email_connector
     name: Email Connector
@@ -325,6 +350,21 @@ features:
       schema is hidden from the platform API,
       list endpoints filter out existing rows, and the create endpoint rejects
       type:"search" requests.
+
+  - key: mcp_aws_context_connector
+    name: AWS Context Connector
+    release_phase: experimental
+    default: true
+    description: >
+      Enable the AWS Context subtype of the mcp connector type, which connects
+      agents to an AWS Context agent context through its regional MCP server,
+      signing every request with AWS Signature Version 4 or letting each user
+      sign in with AWS. On by default; set
+      SAM_FEATURE_MCP_AWS_CONTEXT_CONNECTOR=false on the platform to turn it off.
+      When off, the subtype is hidden from the platform API, list endpoints
+      filter out existing aws_context connectors, and the create endpoint
+      rejects connectorSubtype:"aws_context" requests. Agents already bound to
+      one keep their tools.
 
   # The UI reads the Web Search maturity badge from the web_search_connector
   # entry in internal/capabilities/catalog.yaml, not from this release_phase;
@@ -370,6 +410,25 @@ features:
       of this flag; the projection has a per-user revocation endpoint, the
       directory itself has no purge path today.
 
+  - key: service_accounts
+    name: Service Accounts
+    release_phase: experimental
+    default: false
+    description: >
+      Turn on service accounts in the web UI. User Management's Users tab
+      becomes Accounts, with separate lists of user and service accounts,
+      where custom service accounts can be created, edited and deleted.
+      Entrypoint forms get a Run As Service Account picker that lists only
+      the service accounts whose scopes the signed-in user holds; a choice is
+      required on create, and the default service account is pre-filled when
+      it is listed. Evaluation experiment forms get the same picker, with the
+      eval service account pre-filled. The picker is shown only when
+      authorization is enabled, and never in the desktop app. The role
+      dialogs' Scopes tab explains each scope and can add or remove any scope,
+      not only agent and workflow access. Service accounts often need these
+      other scopes. With the flag off, the tab is a read-only list. Only the
+      web UI reads the flag. Needs the rbac flag.
+
   - key: observability_agent
     name: Observability Agent
     release_phase: controlled_availability
@@ -381,6 +440,20 @@ features:
       control analytics endpoint). Off by default for a controlled rollout;
       enable via SAM_FEATURE_OBSERVABILITY_AGENT=true. Access is additionally
       gated by the analytics:_:read scope.
+
+  - key: otel_tracing
+    name: OpenTelemetry Tracing
+    release_phase: experimental
+    default: false
+    description: >
+      With SAM_FEATURE_OTEL_TRACING=true a process records OpenTelemetry
+      trace spans for requests, agent turns, LLM calls and tool calls and
+      exports them to every OTLP exporter that sets traces: true, over HTTP
+      or gRPC. With
+      SAM_FEATURE_OTEL_TRACING=false no trace provider is installed, nothing
+      is recorded, and an exporter that sets traces: true only logs a warning
+      at startup. The value applies per process, so every gateway and agent
+      process that should export spans needs it set.
 
   - key: feedback_management
     name: Feedback Management
@@ -425,7 +498,11 @@ features:
       history in-process; a standalone platform reports gateway_unconfigured.
       The schema is created regardless of this flag; when disabled no fold or
       gateway read runs and existing evidence rows are
-      preserved. Enable via SAM_FEATURE_EVIDENCE_STORE=true. On SQLite the
+      preserved. While enabled, a daily leader job deletes traces older than
+      evidence.retention (90 days, or the longest lookback if that is longer) unless an open, checking or recently changed finding
+      links them, so a finding that stays open keeps every trace it links
+      however old, and deletes resolved or dismissed findings quiet for that
+      long together with their proposals. Enable via SAM_FEATURE_EVIDENCE_STORE=true. On SQLite the
       evidence tables live in a companion file next to the platform database
       (platform.db gets platform.evidence.db).
 
@@ -624,12 +701,14 @@ features:
       this release shares the reply queue and would accept an answer to an
       approver-set request without checking who answered; such a service
       also drops the request an agent with the flag on sends, rather than
-      asking fewer approvers. An approver-set wait is held in the agent
-      process and does not survive a pod restart, even with
-      durable_task_resume on: the old card stays live until it expires, a
+      asking fewer approvers. With durable_task_resume on, an approver-set
+      wait pauses the task like any other tool approval, and the approvers'
+      answer resumes it on any agent pod, also after a pod restart. With
+      durable_task_resume off, the wait is held in the agent process and does
+      not survive a pod restart: the old card stays live until it expires, a
       click on it is not applied, and a re-run pages the approvers again.
       With the flag on, the notification service's reply queue is created with
-      a redelivery limit of 3, so a reply that fails four deliveries in a row is
+      a redelivery limit of 5, so a reply that fails six deliveries in a row is
       dropped; an existing queue keeps its old options until it is patched
       through SEMP or recreated.
 
@@ -644,7 +723,11 @@ features:
       persisted to a durable store, and the workflow resumes — on any pod — when
       the user answers or the request times out. Off by default; enable via
       SAM_FEATURE_WORKFLOW_HIL_PAUSE_RESUME=true. When disabled, a pending tool
-      result fails the node exactly as before.
+      result fails the node exactly as before. A paused run whose workflow's
+      structure changed after it paused fails when its answer or timeout
+      arrives, without running any on_exit handler (see
+      workflow_checkpoint_resume for what counts as a change of structure), so
+      drain or cancel paused runs before such a redeploy.
 
   - key: workflow_durable_waits
     name: Workflow Durable Waits
@@ -657,9 +740,11 @@ features:
       outlives the AWE that started it. A timer's due time is stored with the
       parked run; every AWE sweeps the workflows it hosts for due runs every
       30 seconds and wakes up to 2,048 runs per workflow per sweep, so a timer
-      whose AWE stopped fires up to about 35 seconds late. A run parked on a
-      node that a redeploy removed fails when its wake or signal arrives. The
-      broker must allow the AWE to publish and subscribe on
+      whose AWE stopped fires up to about 35 seconds late. A parked run whose
+      workflow's structure changed after it parked fails when its wake or
+      signal arrives, without running any on_exit handler (see
+      workflow_checkpoint_resume for what counts as a change of structure).
+      The broker must allow the AWE to publish and subscribe on
       `<namespace>/sam/v1/workflow/wake/>`. A signal is a user_input_response message published to
       the workflow's notify response topic under the request id
       `signal:<taskId>:<signal>`; the broker ACL on that topic decides who can
@@ -680,16 +765,42 @@ features:
     description: >
       Persist a paused agent task to the session store so any AWE replica can
       resume it. With this off, a task waiting on a remote tool call, a
-      question to the user or a tool approval blocks inside its turn: its
+      question to the user, a tool approval or a volume pick blocks inside its
+      turn: its
       request message stays unacked, so the broker redelivers it when the pod
-      is lost (up to max_message_redelivery times) and the task starts over,
-      repeating the LLM turns and tool calls already paid for. Only peer,
+      is lost and the task starts over, repeating the LLM turns and tool
+      calls already paid for, until the agent's restart limit
+      (max_message_redelivery, counted in a shared database-backed session
+      store) answers it with an error. With this on, each adoption of a paused
+      task, including one after a graceful shutdown, also counts toward that
+      limit, and each pause starts the count again. Only peer,
       workflow-peer and tool-login pauses, and a tool's own request for a
       person's approval, live in the pausing process's memory with the message
       already acked, so losing that pod loses those tasks with no redelivery. With this on, all of these pause into a checkpoint
       and any replica can resume the task from it: peer and remote-tool
       responses already fan out to every replica of an agent, so a survivor
       receives the response, and the checkpoint gives it the state to act on.
+      The agent's request queue also keeps a copy of each peer and remote-tool
+      response, so a response that arrives while no replica of the agent is
+      running reaches the first replica that starts. A replica that still
+      waits for the response in memory acknowledges that copy and acts on its
+      own; otherwise the copy is acknowledged once it is recorded against the
+      paused task, or when no paused task waits for it. When it cannot be
+      recorded, for example while the session database is unreachable, it
+      goes back to the queue after a short wait. It is lost once the queue's
+      redelivery limit (max_message_redelivery when the queue was created) is
+      reached, and with a limit of 0 it keeps going back until it is
+      recorded. A replica that has not registered the remote tool, for
+      example one that comes with a skill the replica has not loaded, records
+      the response from the response alone. A retryable remote-tool failure
+      is retried only by the replica that made the call; if that replica is
+      gone, the call ends when its expiry passes. A replica that has not
+      registered the tool handles a TOOL_NOT_FOUND failure the same way.
+      On a Solace event broker the queue keeps collecting these copies while
+      no replica of the agent is running, including after this flag is turned
+      off, until its subscriptions to the peer and remote-tool response
+      topics are removed on the event broker; a running replica with the flag
+      off acknowledges each copy and ignores it.
       The exceptions still block: a remote tool that has an auth handler does
       not pause, a tool approval pauses only in the agent's own tool dispatch
       (a workflow tool node blocks), and a task whose checkpoint write fails at
@@ -707,7 +818,14 @@ features:
       reaper may report it again. Requires a
       configured session store that outlives the process; an in-memory store
       turns this off with a warning. Every agent then subscribes to its notify response topic,
-      even with the notification service off, so the broker must allow that.
+      even with the notification service off, and its request queue subscribes
+      to <namespace>/a2a/v1/agent/response/<agent>/> and
+      <namespace>/a2a/v1/sam_remote_tool/response/<agent>/>. Every agent
+      already subscribes to the first of these, and an agent with a remote
+      tool or a skill to the second, so only an agent with neither needs a
+      new permission, for the remote-tool response topic; a denied
+      subscription stops the request queue from binding, and the agent then
+      receives no task requests.
       A user's answer is recorded for the task wherever it lands, after
       checking that the sender may answer. An answer on the agent's request
       queue that cannot be recorded, when the session store could be read, is
@@ -721,7 +839,9 @@ features:
       questions, answers and remote tool results are stored unredacted in the
       session database. Checkpoints that hold a remote tool, question or tool
       approval pause carry version 3, which a build that predates version 3
-      releases rather than resumes. A wait whose holder is lost, or released the
+      releases rather than resumes. Checkpoints that hold an approver-set
+      approval or a volume pick carry version 4, which a build that predates
+      version 4 releases. A wait whose holder is lost, or released the
       task at a graceful shutdown, lasts about 25 hours at most, because the
       hourly purge deletes its checkpoint then; a wait that is still outstanding
       when the holder lets go is not adoptable. Off by default; enable via
@@ -753,16 +873,51 @@ features:
       a task request or answer redelivered after the AWE holding the run died
       continues the run from its last completed node instead of starting it
       over or continuing from its last pause. Completed
-      nodes are not dispatched again and their outputs feed later nodes; nodes
-      that were in flight are dispatched again as a new attempt, so a tool or
-      agent with side effects may repeat them. The final response is sent at
+      nodes are not dispatched again and their outputs feed later nodes. An
+      agent or sub-workflow step that was in flight is not sent again: the
+      restored run waits for the reply of the request already sent, and fails
+      the step at its node timeout, if the node has one, when no reply comes.
+      Every other step that was
+      in flight (a tool or decision step) runs again as a new attempt, so a
+      tool with side effects may repeat it. Each workflow gets a durable queue,
+      q/workflow/step_replies/<workflow> (256 MB, discards silently when full),
+      that keeps a copy of every step reply, and the AWE stores each copy in
+      the workflow_step_reply table of the session_service database, deleting
+      copies older than 24 hours while it runs the workflow, so a reply that
+      arrived while no AWE held the run is applied on restore. The table holds the agents' replies, including their output,
+      unencrypted. Turning the flag off leaves the queue on the event broker
+      until the workflow is removed, and leaves the stored copies in the table
+      unless workflow_hil_pause_resume keeps the purge running. The final response is sent at
       least once: twice when the AWE dies between sending it and recording that
       it did, or when that record cannot be written. A newly provisioned
-      request queue redelivers once, so a run survives one AWE death (a queue
-      created earlier keeps its own setting). A run is started over when its
-      checkpoint cannot be read or was written under a workflow whose nodes or
-      edges have since changed. Only the user the run belongs to can restore
-      it. The caller's auth token is stored encrypted with the identity key and
+      request queue redelivers up to five times, so a run survives five AWE
+      deaths in a row (a queue created earlier keeps its own setting). A run is
+      started over when its checkpoint cannot be read or was written under a
+      workflow whose structure has since changed. The structure is the steps'
+      ids and types, their depends_on lists, the body and template nodes, the
+      branch targets, the escalation modes, the wait nodes' signals and the
+      on_exit handler names; a change to prompts, agents, tools, timeouts or
+      mappings is not a change of structure. A run parked on an approval, a
+      timer or a wait fails instead of continuing when its answer, deadline,
+      wake or signal arrives after its workflow's structure changed, and no
+      on_exit handler runs; a cancel still cancels it. Any AWE that takes the run does this,
+      including one still on the earlier workflow during a rollout or a
+      rollback, so drain or cancel parked runs before such a redeploy. A loop
+      node's `delay` is stored with the run while the loop waits it out. An AWE
+      on a release that does not store the delay cannot continue such a run
+      correctly. With a tool or decision body it runs the last iteration again
+      and skips the next iteration number. With an agent or sub-workflow body
+      it skips one iteration, or, when the stored reply has expired, waits
+      for a reply that never comes, until the workflow's time limit if it has
+      one. It also logs a warning about an unknown timer kind on every later
+      step of that run. A run it hands back to this release can run one
+      iteration twice. While AWEs of both releases run, an AWE on the other
+      release can take over a run whenever its own AWE stops, so update every
+      AWE together or keep workflows with a loop `delay` from running during
+      the rollout, and cancel runs that are waiting out a loop delay before a
+      rollback. Only the user the run
+      belongs to can restore it. The caller's auth token is stored encrypted
+      with the identity key and
       identity claims are not stored; a restore of a task request takes both
       from the redelivered request.
       Requires the workflow's session_service database, or the AWE's when the
@@ -952,17 +1107,16 @@ features:
 
   - key: skill_mcp_stdio
     name: Skill-Sourced MCP Stdio Transport
-    release_phase: general_availability
+    release_phase: deprecated
     default: false
     description: >
-      Allow a skill's tools[] block to declare an MCP tool with
-      connection_params.type stdio, which launches a process inside the agent
-      container. Off by default because that child is handed the agent's whole
-      environment, including any Vault token, so a skill author gains
-      everything the agent process holds. Enable with
-      SAM_FEATURE_SKILL_MCP_STDIO=true only where skill authorship is as
-      trusted as agent configuration. Agent YAML is unaffected: this gate
-      applies solely to entries arriving from a SKILL.md.
+      Deprecated alias for the SAM_ALLOW_SKILL_MCP_STDIO environment variable,
+      which now controls whether a skill's tools[] block may declare an MCP
+      tool with connection_params.type stdio. A trust setting is not a feature
+      flag, so the gate moved off this catalog. The Agent-Workflow Executor
+      still honours SAM_FEATURE_SKILL_MCP_STDIO=true when
+      SAM_ALLOW_SKILL_MCP_STDIO is unset, and logs a deprecation warning.
+      Remove this entry once the alias has shipped for one release.
 
   - key: sam_templates
     name: SAM Templates
@@ -1071,6 +1225,25 @@ features:
       Responses API); everywhere else every tool is sent in full. Enable via
       SAM_FEATURE_TOOL_SEARCH=true on the AWE.
 
+  - key: agent_memory
+    name: Agent Memory
+    release_phase: experimental
+    default: false
+    description: >
+      Memory an agent keeps about the user it serves across sessions. With the
+      flag on, an agent whose config sets agent_memory.enabled gets a frozen
+      digest of what it knows about the verified user at the start of each
+      session, and the memory_tools group (memory_search, memory_save) works.
+      System users (system:*) never have memory. With the flag off nothing is stored or
+      served, though a malformed agent_memory block still refuses the agent load. Set SAM_FEATURE_AGENT_MEMORY=true on the AWE first, then the gateway, and on the
+      platform process and wherever sam renders schemas (the Builder tool-group
+      table and enum depend on it): the AWE stores and serves memory, and the
+      gateway serves the Memories routes, tells the agent which project a
+      conversation belongs to and refuses project deletes while no agent that
+      keeps memory is running. In a split
+      deployment, a flag set on only one of them leaves memory half working.
+      Entries live beside the agent session store, in its database.
+
   - key: isolated_tool_execution
     name: Isolated Tool Execution
     release_phase: experimental
@@ -1175,3 +1348,40 @@ features:
       Every credential connected for a service account is also usable by an
       evaluation experiment that names that service account as its runAs. Enable via
       SAM_FEATURE_SYSTEM_USER_TOOL_AUTH=true on the platform.
+
+  - key: tool_result_clear_on_cold_cache
+    name: Tool Result Clear On Cold Cache
+    release_phase: experimental
+    default: true
+    description: >
+      Also clear the results of earlier tool calls from the replayed
+      conversation when a request starts after the model provider's prompt
+      cache has expired (5 minutes with the 5m cache strategy, 1 hour with
+      1h, always without caching). The cleared results are every result
+      outside the three most recent that is at least 2 KiB. With the flag
+      off, results are cleared only when the replayed conversation is
+      large. On by default; disable via SAM_FEATURE_TOOL_RESULT_CLEAR_ON_COLD_CACHE=false.
+
+  - key: live_agents
+    name: Live Agents
+    release_phase: experimental
+    default: false
+    description: >
+      Gates Live Agents, always-on agents. Their names, RBAC scopes,
+      system:live-agent- identity namespace and database schema are reserved
+      whether or not the flag is on. Turning it on, with a restart, adds the
+      /api/v2/liveAgents routes, where a signed-in user creates a Live Agent
+      with its own agent and the platform deploys that agent, and a leader job
+      that finishes a setup a stopped pod left unfinished. It also turns on
+      Live Agent schedules: the schedules and runs routes under
+      /api/v2/liveAgents/{liveAgentId}, and a gateway leader job that keeps
+      the gateway's timers in step with them. Each scheduled wake-up runs as
+      the Live Agent's own identity. Set the flag the same on the platform,
+      every gateway pod and the agent executors. While it is off on the
+      gateway that runs the scheduler, Live Agent timers do not fire. Once it
+      is on again, a timer that came due more than the scheduler's misfire
+      grace ago is recorded as a skipped run and armed again, and a one-time
+      schedule that fell due in that gap does not fire. Turning it off again
+      removes the routes and the jobs; agents already created for Live
+      Agents stay deployed and stay hidden from users who cannot read their
+      Live Agent.

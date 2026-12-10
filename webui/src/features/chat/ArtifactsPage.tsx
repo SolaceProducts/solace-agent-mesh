@@ -11,6 +11,7 @@ import { useNavigate } from "react-router-dom";
 import { type ArtifactWithSession, getArtifactApiUrl, isProjectArtifact, useAllArtifacts } from "@/api/artifacts";
 import { api } from "@/api/client";
 
+import { useOpenChat } from "@/providers/chat/useChatSessionNavigation";
 import { useChatContext } from "@/providers/contexts";
 import { ConfigContext } from "@/providers/contexts/ConfigContext";
 import { useProjectContext } from "@/providers/contexts/ProjectContext";
@@ -21,6 +22,7 @@ import { useIsBinaryArtifactPreviewEnabled } from "@/hooks/useIsBinaryArtifactPr
 import { acquireFetchSlotOrAbort, releaseFetchSlot } from "@/utils/artifactFetchSemaphore";
 import { formatBytes } from "@/utils/format";
 
+import { SharedWithMeSection } from "@/features/artifactShare/SharedWithMeSection";
 import { ARTIFACT_TAG_WORKING } from "@/features/chat/artifactTags";
 import { DocumentThumbnail, supportsThumbnail } from "@/features/chat/file/DocumentThumbnail";
 import { getFileTypeColor } from "@/features/chat/file/FileIcon";
@@ -50,7 +52,7 @@ import {
     TooltipContent,
     TooltipTrigger,
 } from "@/ui";
-import { cn, createPersistentCache, formatTimestamp } from "@/utils";
+import { cn, createPersistentCache, formatTimestamp, NEW_CHAT_PATH } from "@/utils";
 
 const documentContentCache = createPersistentCache<string>({
     dbName: "sam-document-thumbnails",
@@ -323,7 +325,7 @@ const ArtifactGridCard = memo(function ArtifactGridCard({ artifact, downloading,
                     <h3 className="min-w-0 flex-1 truncate text-sm font-semibold" title={artifact.filename}>
                         {artifact.filename}
                     </h3>
-                    {artifact.projectName && <ProjectBadge text={artifact.projectName} className="flex-shrink-0" />}
+                    {artifact.projectName && <ProjectBadge text={artifact.projectName} className="max-w-1/2 sm:max-w-1/2" />}
                 </div>
                 <DropdownMenu open={dropdownOpen} onOpenChange={setDropdownOpen}>
                     <DropdownMenuTrigger asChild>
@@ -473,7 +475,8 @@ function isInternalArtifact(artifact: ArtifactWithSession): boolean {
 
 export function ArtifactsPage() {
     const navigate = useNavigate();
-    const { addNotification, displayError, handleSwitchSession, agentSessionRoutes } = useChatContext();
+    const { addNotification, displayError, agentSessionRoutes } = useChatContext();
+    const openChat = useOpenChat();
     const [searchQuery, setSearchQuery] = useState<string>("");
     const debouncedSearch = useDebounce(searchQuery.trim(), 400);
 
@@ -662,7 +665,7 @@ export function ArtifactsPage() {
 
     const handleClosePreview = useCallback(() => setPreviewArtifact(null), []);
 
-    const handleGoToChat = useCallback((artifact: ArtifactWithSession) => goToArtifactSession(artifact, agentSessionRoutes, { switchSession: handleSwitchSession, navigate, chatRoute: "/chat" }), [navigate, handleSwitchSession, agentSessionRoutes]);
+    const handleGoToChat = useCallback((artifact: ArtifactWithSession) => goToArtifactSession(artifact, agentSessionRoutes, { openChat, chatRoute: NEW_CHAT_PATH }), [openChat, agentSessionRoutes]);
 
     const handleGoToProject = useCallback(
         (artifact: ArtifactWithSession) => {
@@ -744,6 +747,8 @@ export function ArtifactsPage() {
                         </div>
 
                         <div className="flex-1 overflow-y-auto sm:pr-4">
+                            <SharedWithMeSection searchQuery={searchQuery} />
+
                             {isLoading && (
                                 <div className="flex h-full items-center justify-center">
                                     <Spinner size="large" variant="muted" />

@@ -16,7 +16,6 @@ import { sessionKeys } from "@/api/sessions/keys";
 import { shareKeys } from "@/api/share/keys";
 
 import { AuthContext } from "@/providers/contexts/AuthContext";
-import { CsrfContext, type CsrfContextValue } from "@/providers/contexts/CsrfContext";
 
 import { AUTH_COMPLETE_MESSAGE, FRAMED_LOGIN_BLOCKED_EVENT, type FramedLoginBlockedDetail, LOGIN_POPUP_NAME } from "@/utils/loginRedirect";
 
@@ -36,15 +35,6 @@ function makeJwt(exp: number): string {
 }
 
 const server = setupServer();
-
-const mockCsrfValue: CsrfContextValue = {
-    fetchCsrfToken: vi.fn().mockResolvedValue("test-csrf"),
-    clearCsrfToken: vi.fn(),
-};
-
-function MockCsrfProvider({ children }: { children: React.ReactNode }) {
-    return <CsrfContext.Provider value={mockCsrfValue}>{children}</CsrfContext.Provider>;
-}
 
 function AuthConsumer() {
     const ctx = useContext(AuthContext);
@@ -74,9 +64,7 @@ function TestWrapper({ children, useAuthorization = true, queryClient }: { child
                     webuiServerUrl: "http://localhost:3000",
                 }}
             >
-                <MockCsrfProvider>
-                    <AuthProvider>{children}</AuthProvider>
-                </MockCsrfProvider>
+                <AuthProvider>{children}</AuthProvider>
             </MockConfigProvider>
         </QueryClientProvider>
     );
@@ -92,8 +80,6 @@ let cancelSpy: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
     localStorage.clear();
     sessionStorage.clear();
-    (mockCsrfValue.fetchCsrfToken as ReturnType<typeof vi.fn>).mockClear();
-    (mockCsrfValue.clearCsrfToken as ReturnType<typeof vi.fn>).mockClear();
     scheduleSpy = vi.spyOn(apiClientModule, "scheduleProactiveRefresh").mockImplementation(() => {});
     cancelSpy = vi.spyOn(apiClientModule, "cancelProactiveRefresh").mockImplementation(() => {});
 });

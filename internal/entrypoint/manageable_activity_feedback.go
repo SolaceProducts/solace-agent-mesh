@@ -405,7 +405,7 @@ func (e *GatewayExecutor) handleFeedbackSessionByTask(ctx context.Context, svc *
 	if db == nil {
 		return nil, fmt.Errorf("activity: services unavailable")
 	}
-	rows, err := store.NewFeedbackRepo(db).Search(ctx, "*", 0, 0, taskID, "", "", maxFeedbackRowsPerTask, 0)
+	rows, err := store.NewFeedbackRepo(db).Search(ctx, store.FeedbackFilter{UserID: "*", TaskID: taskID}, maxFeedbackRowsPerTask, 0)
 	if err != nil {
 		return nil, e.feedbackSessionFailed(feedbackTaskSessionReport, "taskID", taskID, err)
 	}

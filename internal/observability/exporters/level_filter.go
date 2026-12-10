@@ -44,6 +44,10 @@ func (h *levelFilteringHandler) WithGroup(name string) slog.Handler {
 
 const levelCritical = slog.LevelError + 4
 
+func ErrorsOnly(logger *slog.Logger) *slog.Logger {
+	return slog.New(newLevelFilteringHandler(logger.Handler(), slog.LevelError))
+}
+
 func LevelFromString(s string) slog.Level {
 	switch strings.ToUpper(strings.TrimSpace(s)) {
 	case "DEBUG":

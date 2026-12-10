@@ -319,3 +319,57 @@ func TestBuiltinGroupAliases_ResolveToSameTools(t *testing.T) {
 		}
 	}
 }
+
+func TestBuiltinToolSecretFields_AnImageToolsAPIKeyIsOptionalSinceAModelConfigurationCanServeIt(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name         string
+		tool         string
+		key          string
+		wantRequired bool
+	}{
+		{name: "create_image_from_description api_key", tool: "create_image_from_description", key: "api_key", wantRequired: false},
+		{name: "generate_image_with_gemini gemini_api_key", tool: "generate_image_with_gemini", key: "gemini_api_key", wantRequired: false},
+		{name: "edit_image_with_gemini gemini_api_key", tool: "edit_image_with_gemini", key: "gemini_api_key", wantRequired: false},
+		{name: "a secret with no default stays required", tool: "datadog_query_logs", key: "api_key", wantRequired: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			field, ok := builtinToolSecretFields(tc.tool)[tc.key]
+			if !ok || field.Required != tc.wantRequired {
+				t.Errorf("builtinToolSecretFields(%q)[%q] = %+v (listed %t), want a secret with Required %t", tc.tool, tc.key, field, ok, tc.wantRequired)
+			}
+		})
+	}
+}
+
+func TestBuiltinToolSecretFields_AnEmptyImageToolKeyClearsTheStoredKeySoTheToolCanRunOnAModelConfiguration(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		tool string
+		key  string
+		sent any
+		want any
+	}{
+		{name: "create_image_from_description api_key emptied", tool: "create_image_from_description", key: "api_key", sent: "", want: nil},
+		{name: "generate_image_with_gemini gemini_api_key emptied", tool: "generate_image_with_gemini", key: "gemini_api_key", sent: "", want: nil},
+		{name: "edit_image_with_gemini gemini_api_key emptied", tool: "edit_image_with_gemini", key: "gemini_api_key", sent: "", want: nil},
+		{name: "an image tool key sent back redacted is kept", tool: "create_image_from_description", key: "api_key", sent: redactedSentinel, want: "stored-key"},
+		{name: "a required secret emptied is kept", tool: "datadog_query_logs", key: "api_key", sent: "", want: "stored-key"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			merged, err := mergeSecretFields(map[string]any{tc.key: tc.sent}, map[string]any{tc.key: "stored-key"}, builtinToolSecretFields(tc.tool))
+
+			if err != nil {
+				t.Fatalf("mergeSecretFields: %v", err)
+			}
+			if got, ok := merged[tc.key]; !ok || got != tc.want {
+				t.Errorf("merged[%q] = %v (present %t), want %v", tc.key, got, ok, tc.want)
+			}
+		})
+	}
+}

@@ -8,6 +8,8 @@ package a2a
 import (
 	"encoding/json"
 	"testing"
+
+	"github.com/SolaceProducts/solace-agent-mesh/internal/observability/tracing"
 )
 
 func strPtr(s string) *string { return &s }
@@ -1085,5 +1087,62 @@ func TestUserPropertiesIsPeerCall(t *testing.T) {
 	}
 	if !(UserProperties{DelegatingAgentName: "parent_wf"}).IsPeerCall() {
 		t.Error("non-empty DelegatingAgentName must be a peer call")
+	}
+}
+
+func TestEncodeDecodeTraceParent(t *testing.T) {
+	const (
+		traceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+		tracestate  = "vendor=value"
+	)
+	up := &UserProperties{Timestamp: 1, TraceParent: traceparent, TraceState: tracestate}
+
+	m := EncodeUserProperties(up)
+	if m[PropTraceParent] != traceparent {
+		t.Fatalf("traceparent encode = %q, want %q", m[PropTraceParent], traceparent)
+	}
+	if m[PropTraceState] != tracestate {
+		t.Fatalf("tracestate encode = %q, want %q", m[PropTraceState], tracestate)
+	}
+	got := DecodeUserProperties(m)
+	if got.TraceParent != traceparent || got.TraceState != tracestate {
+		t.Fatalf("decode = (%q, %q), want (%q, %q)", got.TraceParent, got.TraceState, traceparent, tracestate)
+	}
+
+	bareEnc := EncodeUserProperties(&UserProperties{Timestamp: 1})
+	if _, ok := bareEnc[PropTraceParent]; ok {
+		t.Fatalf("empty TraceParent should be omitted from encode, got %q", bareEnc[PropTraceParent])
+	}
+	if _, ok := bareEnc[PropTraceState]; ok {
+		t.Fatalf("empty TraceState should be omitted from encode, got %q", bareEnc[PropTraceState])
+	}
+}
+
+func TestTraceContextKeysMatchTheTracingPackage(t *testing.T) {
+	if PropTraceParent != tracing.PropTraceParent || PropTraceState != tracing.PropTraceState {
+		t.Fatalf("a2a keys (%q, %q) drifted from tracing keys (%q, %q)",
+			PropTraceParent, PropTraceState, tracing.PropTraceParent, tracing.PropTraceState)
+	}
+}
+
+func TestUserPropertiesTraceParentSurvivesJSON(t *testing.T) {
+	const traceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+	raw, err := json.Marshal(UserProperties{Timestamp: 1, TraceParent: traceparent})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var keys map[string]any
+	if err := json.Unmarshal(raw, &keys); err != nil {
+		t.Fatalf("unmarshal keys: %v", err)
+	}
+	if got := keys["traceparent"]; got != traceparent {
+		t.Fatalf("marshalled \"traceparent\" key = %v, want %q (keys: %v)", got, traceparent, keys)
+	}
+	var back UserProperties
+	if err := json.Unmarshal(raw, &back); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if back.TraceParent != traceparent {
+		t.Fatalf("TraceParent after JSON round trip = %q, want %q", back.TraceParent, traceparent)
 	}
 }

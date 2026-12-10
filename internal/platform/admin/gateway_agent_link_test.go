@@ -17,6 +17,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/agentlink"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/features"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/runas"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 	"github.com/SolaceProducts/solace-agent-mesh/pkg/schema"
 )
@@ -233,7 +234,7 @@ func TestGatewayService_AgentLinkTypeFollowsItsFeatureFlag(t *testing.T) {
 				Description: "Door for partner agents to join the mesh.",
 				Type:        "agent_link",
 				Values:      map[string]any{"maxInflight": 4},
-			}, "alice@example.com")
+			}, runas.PlatformCaller("alice@example.com"))
 			var gotCreateErr string
 			if verr, ok := errors.AsType[*ValidationError](err); ok {
 				gotCreateErr = verr.Message

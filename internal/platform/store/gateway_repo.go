@@ -112,6 +112,21 @@ func (r *GatewayRepo) ListPaginated(ctx context.Context, pageNumber, pageSize in
 	return gateways, total, nil
 }
 
+type GatewayValues struct {
+	ID     string  `db:"id"`
+	Name   string  `db:"name"`
+	Type   string  `db:"type"`
+	Values *string `db:"values"`
+}
+
+func (r *GatewayRepo) ListValues(ctx context.Context) ([]GatewayValues, error) {
+	rows, err := dbutil.QueryRows[GatewayValues](ctx, r.db, `SELECT id, name, type, "values" FROM gateways ORDER BY name`)
+	if err != nil {
+		return nil, fmt.Errorf("GatewayRepo.ListValues: %w", err)
+	}
+	return rows, nil
+}
+
 func (r *GatewayRepo) Update(ctx context.Context, gw *Gateway) error {
 	gw.UpdatedTime = time.Now().UnixMilli()
 	result, err := r.db.ExecContext(ctx,

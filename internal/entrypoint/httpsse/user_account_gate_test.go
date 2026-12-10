@@ -198,7 +198,7 @@ func TestShareLinkSnapshot_AnswersASystemUserWith403NotA401(t *testing.T) {
 
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, reqWithUser("POST", "/api/v1/share/"+link.ID+"/updateSnapshot", "", "user-2", ""))
-	if rec.Code != http.StatusUnauthorized {
-		t.Errorf("a person with no email got %d, want the 401 they always got", rec.Code)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), errOnlyOwnerUpdatesSnapshot) {
+		t.Errorf("a person who does not own the link got %d %s, want 403 %q", rec.Code, rec.Body.String(), errOnlyOwnerUpdatesSnapshot)
 	}
 }

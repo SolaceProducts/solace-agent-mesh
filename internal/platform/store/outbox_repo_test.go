@@ -267,3 +267,48 @@ func TestOutboxRepo_HasDispatchable(t *testing.T) {
 		t.Fatal("a published event was reported")
 	}
 }
+
+func TestOutboxRepo_ScheduleInTxMovesAPendingEventAndAddsOneForAFinishedEvent(t *testing.T) {
+	db := TestDB(t)
+	repo := NewOutboxRepo(db)
+	ctx := t.Context()
+	parked := &OutboxEvent{EventType: "eval.files.delete", AggregateID: "c0000000-0000-0000-0000-0000000000aa", Payload: `{}`, NextAttemptAt: time.Now().Add(time.Hour).UnixMilli()}
+	if err := repo.Create(ctx, parked); err != nil {
+		t.Fatal(err)
+	}
+	schedule := func(e *OutboxEvent) {
+		t.Helper()
+		if err := db.WithTx(ctx, func(tx *dbutil.Tx) error { return repo.ScheduleInTx(ctx, tx, e) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	schedule(&OutboxEvent{ID: parked.ID, EventType: "eval.files.delete", AggregateID: "c0000000-0000-0000-0000-0000000000aa", Payload: `{}`})
+	due, err := repo.GetDispatchable(ctx, 10)
+	if err != nil || len(due) != 1 || due[0].ID != parked.ID {
+		t.Fatalf("dispatchable after rescheduling = %v, %v; want the parked event, now due", due, err)
+	}
+
+	if err = repo.MarkPublished(ctx, []string{parked.ID}); err != nil {
+		t.Fatal(err)
+	}
+	late := &OutboxEvent{ID: parked.ID, EventType: "eval.files.delete", AggregateID: "c0000000-0000-0000-0000-0000000000aa", Payload: `{}`}
+	schedule(late)
+	if late.ID == parked.ID {
+		t.Fatal("rescheduling a published event reused its id")
+	}
+	due, err = repo.GetDispatchable(ctx, 10)
+	if err != nil || len(due) != 1 || due[0].ID != late.ID {
+		t.Fatalf("dispatchable after rescheduling a published event = %v, %v; want one new event", due, err)
+	}
+
+	if err = repo.MarkFailed(ctx, late.ID, "gave up", 9, 0, true); err != nil {
+		t.Fatal(err)
+	}
+	revived := &OutboxEvent{ID: late.ID, EventType: "eval.files.delete", AggregateID: "c0000000-0000-0000-0000-0000000000aa", Payload: `{}`}
+	schedule(revived)
+	due, err = repo.GetDispatchable(ctx, 10)
+	if err != nil || len(due) != 1 || due[0].ID != revived.ID || revived.ID == late.ID {
+		t.Errorf("dispatchable after rescheduling a dead event = %v, %v; want one new event", due, err)
+	}
+}

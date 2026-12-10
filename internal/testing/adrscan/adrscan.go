@@ -42,7 +42,7 @@ func Run(t *testing.T, dir string, opts Options) {
 			"snake_case JSON tag(s)",
 			"Per ADR, wire fields must be camelCase.\n"+
 				"If this is a documented exception, add the file to the SnakeCaseJSONTags allow list "+
-				"AND update the API naming conventions doc.")
+				"AND list the exception in the API naming rules.")
 	})
 
 	t.Run("NoSnakeCaseQueryParams", func(t *testing.T) {

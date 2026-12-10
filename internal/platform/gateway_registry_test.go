@@ -5,7 +5,11 @@
 
 package platform
 
-import "testing"
+import (
+	"slices"
+	"strings"
+	"testing"
+)
 
 func fieldValidation(t *testing.T, entry map[string]any) map[string]any {
 	t.Helper()
@@ -14,6 +18,29 @@ func fieldValidation(t *testing.T, entry map[string]any) map[string]any {
 		return map[string]any{}
 	}
 	return v
+}
+
+func TestEventMeshSchema_HostErrorsShowTheFormat(t *testing.T) {
+	def, ok := LookupGatewayType("event_mesh")
+	if !ok {
+		t.Fatal("event_mesh gateway type not registered")
+	}
+	host, ok := def.ToUISchemaMap()["broker_url"].(map[string]any)
+	if !ok {
+		t.Fatal("broker_url missing from the event_mesh UI schema")
+	}
+	label, _ := host["label"].(string)
+	validation := fieldValidation(t, host)
+	const example = "tcps://broker.example.com:55443"
+
+	requiredMsg, _ := validation["requiredMsg"].(string)
+	if !strings.HasPrefix(requiredMsg, label+" is required") || !strings.Contains(requiredMsg, example) {
+		t.Errorf("requiredMsg = %q, want %q followed by the example %q", requiredMsg, label+" is required", example)
+	}
+	errorMsg, _ := validation["errorMsg"].(string)
+	if !strings.Contains(errorMsg, example) {
+		t.Errorf("errorMsg = %q, want it to show the example %q", errorMsg, example)
+	}
 }
 
 func TestToUIFieldEntry_OptionLabelDefaultsToValue(t *testing.T) {
@@ -331,4 +358,18 @@ func TestGoogleChatSchema_FeedbackToggleIsNotOnTheForm(t *testing.T) {
 		}
 	}
 	t.Error("feedback_enabled left the Google Chat authoring schema; YAML and API users could no longer set it")
+}
+
+func TestGoogleChatSchema_WebhookURLOverrideIsYAMLOnly(t *testing.T) {
+	t.Parallel()
+	def, ok := LookupGatewayType("google_chat")
+	if !ok {
+		t.Fatal("google_chat is not a registered gateway type")
+	}
+	if _, inUISchema := def.ToUISchemaMap()["endpoint_url"]; inUISchema {
+		t.Error("ToUISchemaMap() includes endpoint_url; the entrypoint view would render the empty override instead of the computed Webhook URL")
+	}
+	if !slices.ContainsFunc(def.Fields, func(f FieldDef) bool { return f.Name == "endpoint_url" }) {
+		t.Error("endpoint_url left the Google Chat authoring schema; YAML and API users could no longer override the webhook URL")
+	}
 }

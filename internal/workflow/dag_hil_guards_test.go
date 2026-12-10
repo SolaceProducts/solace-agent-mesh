@@ -12,6 +12,7 @@ import (
 )
 
 func TestApprovalPause_PersistsIterationRouting(t *testing.T) {
+	t.Parallel()
 	e, _ := newLivePauseExecutor(t)
 	e.state.PendingNodes["each"] = true
 
@@ -36,6 +37,7 @@ func TestApprovalPause_PersistsIterationRouting(t *testing.T) {
 }
 
 func TestExecutionNoLongerLive_EachEndedState(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		mark func(*WorkflowExecutionState)
@@ -67,6 +69,7 @@ func TestExecutionNoLongerLive_EachEndedState(t *testing.T) {
 }
 
 func TestHandleApproved_SkipsANodeThatIsNoLongerPending(t *testing.T) {
+	t.Parallel()
 	e, rec := newLivePauseExecutor(t)
 	delete(e.state.PendingNodes, "call_gated")
 
@@ -82,6 +85,7 @@ func TestHandleApproved_SkipsANodeThatIsNoLongerPending(t *testing.T) {
 }
 
 func TestHandleApproved_ReArmsTheNodeTimer(t *testing.T) {
+	t.Parallel()
 	e, rec := newLivePauseExecutor(t)
 	e.cfg.Nodes[0].Timeout = 30 * time.Second
 

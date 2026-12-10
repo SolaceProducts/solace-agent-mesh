@@ -4,7 +4,7 @@
 // included in the LICENSE file.
 
 import React, { useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 
 import { useDeleteExecution, useExecution, useScheduledTask, useTaskExecutions } from "@/api/scheduled-tasks";
 
@@ -33,6 +33,7 @@ import { useScheduledTaskActions } from "@/features/scheduledTasks/useScheduledT
 
 import { Header } from "@/common";
 import { useIsMobile } from "@/hooks";
+import { useOpenChat } from "@/providers/chat/useChatSessionNavigation";
 import { Sheet, SheetContent, SheetTitle, VisuallyHidden } from "@/ui";
 
 interface TaskExecutionHistoryPageProps {
@@ -43,12 +44,12 @@ interface TaskExecutionHistoryPageProps {
 }
 
 export const TaskExecutionHistoryPage: React.FC<TaskExecutionHistoryPageProps> = ({ task, onBack, onEdit, onDelete }) => {
-    const navigate = useNavigate();
     const isMobile = useIsMobile();
 
     const { data: liveTask } = useScheduledTask(task.id);
     const currentTask = liveTask ?? task;
-    const { handleSwitchSession, addNotification } = useChatContext();
+    const { addNotification } = useChatContext();
+    const openChat = useOpenChat();
     const [showConfig, setShowConfig] = useState(false);
     const [page, setPage] = useState(1);
     const [filterFrom, setFilterFrom] = useState("");
@@ -107,8 +108,7 @@ export const TaskExecutionHistoryPage: React.FC<TaskExecutionHistoryPageProps> =
             addNotification("This execution does not have a chat session yet.", "warning");
             return;
         }
-        await handleSwitchSession(exec.sessionId);
-        navigate("/chat");
+        await openChat(exec.sessionId);
     };
 
     const breadcrumbs = buildExecutionBreadcrumbs(currentTask.name, selectedExecution, onBack, handleClearSelection);

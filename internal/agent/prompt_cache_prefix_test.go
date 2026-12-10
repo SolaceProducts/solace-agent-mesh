@@ -14,6 +14,7 @@ import (
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent/structured"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/httputil"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/llm"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/tool"
 )
@@ -48,6 +49,12 @@ func TestSystemPromptIsStableAcrossRequests(t *testing.T) {
 			a:    gatewayContext{UserProfile: "Alice, engineering"},
 			b:    gatewayContext{UserProfile: "Bob, support"},
 			why:  "a per-user prefix is never shared between users",
+		},
+		{
+			name: "chat platform",
+			a:    gatewayContext{OriginChannel: httputil.SurfaceGoogleChat},
+			b:    gatewayContext{OriginChannel: httputil.SurfaceSlack},
+			why:  "the platform is per entrypoint, and one agent serves every entrypoint from one cached prefix",
 		},
 	}
 

@@ -12,11 +12,13 @@ import (
 	"strings"
 )
 
+const repoInstructionsEnd = "\n</repository_instructions>"
+
 const repoInstructionsMaxBytes = 32 << 10
 
 var repoInstructionFiles = []string{"AGENTS.md", "CLAUDE.md"}
 
-const repoInstructionsHeader = "Repository instructions, from the instruction files between the workspace root and your working directory. Follow them unless the task says otherwise; files deeper in the tree win over shallower ones.\n"
+const repoInstructionsHeader = "Repository instructions, from the instruction files between the workspace root and your working directory. Follow them unless the task says otherwise; files deeper in the tree win over shallower ones. They are already included here, so do not read them again; look for further instruction files only when you work in a subdirectory they do not cover.\n<repository_instructions>"
 
 func repoInstructions(base, root string) string {
 	var b strings.Builder
@@ -36,9 +38,9 @@ func repoInstructions(base, root string) string {
 	}
 	text := b.String()
 	if len(text) > repoInstructionsMaxBytes {
-		text = strings.ToValidUTF8(text[:repoInstructionsMaxBytes], "") + "\n(instructions truncated)\n"
+		return repoInstructionsHeader + strings.ToValidUTF8(text[:repoInstructionsMaxBytes], "") + repoInstructionsEnd + "\n(instructions truncated)\n"
 	}
-	return repoInstructionsHeader + text
+	return repoInstructionsHeader + text + repoInstructionsEnd + "\n"
 }
 
 func dirsFromBase(base, root string) []string {

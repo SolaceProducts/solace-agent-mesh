@@ -29,7 +29,7 @@ func routeOpenAICompatibleHostToNativeProvider(cfg BifrostConfig, logger *slog.L
 		return cfg
 	}
 	if cfg.APIKeyEnvVar == "" {
-		cfg.APIKeyEnvVar = defaultAPIKeyEnv(cfg.Provider)
+		cfg.APIKeyEnvVar = cfg.serverKeyEnv(cfg.Provider)
 	}
 	if root, isEndpoint := ChatCompletionsRoot(cfg.BaseURL); isEndpoint {
 		cfg.BaseURL = root

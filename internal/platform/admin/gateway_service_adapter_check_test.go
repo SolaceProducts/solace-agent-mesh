@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"testing"
 
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/runas"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 
 	_ "github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/eventmesh"
@@ -54,7 +55,7 @@ func TestGatewayService_Create_AcceptsTypeWithRegisteredAdapter(t *testing.T) {
 				Name:        tc.name + "-ok",
 				Type:        tc.typ,
 				Values:      tc.values,
-			}, "test-user")
+			}, runas.PlatformCaller("test-user"))
 			if err != nil {
 				t.Fatalf("type=%s should be accepted when the adapter is registered: %v", tc.typ, err)
 			}

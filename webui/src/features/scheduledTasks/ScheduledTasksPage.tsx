@@ -39,6 +39,8 @@ const pageTitle = (
     </>
 );
 
+const taskNotFoundMessage = (taskId: string | null) => `Couldn't find scheduled task ${taskId}.`;
+
 function redirectAwaitsData(mode: string, taskId: string | null, tasksLoading: boolean, targetsLoading: boolean): boolean {
     if (mode === "create") {
         return targetsLoading;
@@ -50,7 +52,7 @@ function redirectAwaitsData(mode: string, taskId: string | null, tasksLoading: b
 }
 
 export function ScheduledTasksPage() {
-    const { data: tasksResponse, isLoading, error, refetch: loadTasks } = useScheduledTasks();
+    const { data: tasksResponse, isLoading, isFetching: isFetchingTasks, error, refetch: loadTasks } = useScheduledTasks();
     const { isLoading: targetsLoading, hasNoInvokeAccess, hasCardsError, refetch: refetchTargets, isRefetching: isRefetchingTargets } = useSchedulableTargets();
     const { toggleEnabled, runNow, runNowPendingTaskId } = useScheduledTaskActions();
     const deleteTaskMutation = useDeleteScheduledTask();
@@ -82,7 +84,7 @@ export function ScheduledTasksPage() {
         sessionStorage.removeItem(SESSION_STORAGE_KEYS.REDIRECT_PENDING_ARTIFACTS);
 
         const notifyTaskNotFound = () => {
-            reportAndNotifyError(addNotification, `Couldn't find scheduled task ${taskId}.`, "client");
+            reportAndNotifyError(addNotification, taskNotFoundMessage(taskId), "client");
         };
 
         switch (mode) {
@@ -122,6 +124,15 @@ export function ScheduledTasksPage() {
         nextParams.delete("taskId");
         setSearchParams(nextParams, { replace: true });
     }, [searchParams, setSearchParams, isLoading, targetsLoading, hasNoInvokeAccess, tasks, addNotification]);
+
+    const viewedTaskId = searchParams.get("mode") ? null : searchParams.get("taskId");
+    useEffect(() => {
+        if (!viewedTaskId || isFetchingTasks || error || tasks.some(task => task.id === viewedTaskId)) return;
+        reportAndNotifyError(addNotification, taskNotFoundMessage(viewedTaskId), "client");
+        const nextParams = new URLSearchParams(searchParams);
+        nextParams.delete("taskId");
+        setSearchParams(nextParams, { replace: true });
+    }, [viewedTaskId, isFetchingTasks, error, tasks, searchParams, setSearchParams, addNotification]);
 
     const handleEditTask = (task: ScheduledTask) => {
         setEditingTask(task);

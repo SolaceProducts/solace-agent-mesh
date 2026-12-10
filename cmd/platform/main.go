@@ -114,6 +114,11 @@ func run() error {
 		return err
 	}
 
+	registerOTLPTraces, err := bootstrap.InstallOTLPTraces(ctx, config.AsMap(fullCfg), appConfigs, componentName, logger)
+	if err != nil {
+		return err
+	}
+
 	brk, err := samapp.CreateBrokerFromConfig(samapp.FirstBrokerConfig(appConfigs), logger, componentName)
 	if err != nil {
 		return fmt.Errorf("create broker: %w", err)
@@ -167,6 +172,7 @@ func run() error {
 	rt := runtime.NewRuntime(brk, nil, opts...)
 
 	registerOTLPLogs(rt)
+	registerOTLPTraces(rt)
 
 	rt.Register("extensions", &samembed.ExtensionComponent{EC: ec})
 

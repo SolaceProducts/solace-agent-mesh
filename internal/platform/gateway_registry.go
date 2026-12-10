@@ -45,6 +45,7 @@ type FieldDef struct {
 	MinItems              int
 	ConditionalDisplay    map[string]any
 	RowGroup              string
+	Section               string
 	ClearWhenHidden       bool
 	ExtraValidation       map[string]any
 	Inner                 []FieldDef
@@ -137,6 +138,9 @@ func (f FieldDef) toUIFieldEntry() map[string]any {
 	if f.RowGroup != "" {
 		m["rowGroup"] = f.RowGroup
 	}
+	if f.Section != "" {
+		m["section"] = f.Section
+	}
 	validation := map[string]any{}
 	if f.Pattern != "" {
 		validation["pattern"] = f.Pattern
@@ -225,8 +229,10 @@ const fieldTypeArrayObject = "array<object>"
 const labelDefaultUserIdentity = "Default user identity"
 
 const (
-	labelRunAs = "Run as service account"
-	hintRunAs  = "Service account this entrypoint's requests run as. Leave empty for the built-in default service account, which can invoke any agent or workflow; name a scoped service account to narrow what this entrypoint can reach."
+	labelRunAs = "Run As Service Account"
+
+	EntrypointAccessSection = "Access"
+	hintRunAs               = "Agent Mesh service account this entrypoint runs as. Used for every inbound request."
 )
 
 const MaxPromptFieldLen = 4000
@@ -525,11 +531,12 @@ var webhookType = GatewayTypeDef{
 
 		{
 			Name:       "runAs",
+			Section:    EntrypointAccessSection,
 			Type:       "system_user_select",
 			Label:      labelRunAs,
 			Hint:       hintRunAs,
 			Order:      30,
-			UIVisible:  false,
+			UIVisible:  true,
 			MinLen:     noLenCap,
 			MaxLen:     noLenCap,
 			RuntimeKey: "run_as",
@@ -754,7 +761,7 @@ var googleChatType = GatewayTypeDef{
 			Name:      "auth_audience_type",
 			Type:      "select",
 			Label:     "Authentication audience",
-			Hint:      "HTTPS delivery only: the Chat app's authentication audience. Endpoint URL (the default, and the only option for an add-on Chat app) verifies each request against endpoint_url; project number verifies it against project_number.",
+			Hint:      "HTTPS delivery only: the Chat app's authentication audience. Webhook URL (the default, and the only option for an add-on Chat app) verifies each request against the webhook URL; project number verifies it against project_number.",
 			Order:     26,
 			Default:   "endpoint_url",
 			UIVisible: false,
@@ -762,16 +769,16 @@ var googleChatType = GatewayTypeDef{
 			MaxLen:    noLenCap,
 			OneOf: []FieldOption{
 				{Value: "project_number", Label: "Project number"},
-				{Value: "endpoint_url", Label: "Endpoint URL"},
+				{Value: "endpoint_url", Label: "Webhook URL"},
 			},
 		},
 		{
 			Name:      "endpoint_url",
 			Type:      "string",
-			Label:     "Endpoint URL",
-			Hint:      "The https:// URL Google Chat posts events to, ending in /events. Leave empty to use this entrypoint's own address, shown on its Network tab after you create it; enter that address as the Chat app's HTTP endpoint URL.",
+			Label:     "Webhook URL override",
+			Hint:      "Replaces this entrypoint's webhook URL, the https:// address Google Chat posts events to, ending in /events. Leave empty to use the entrypoint's own Webhook URL, shown on its page after you create it; enter that URL as the Chat app's HTTP endpoint URL.",
 			Order:     2,
-			UIVisible: true,
+			UIVisible: false,
 			MinLen:    noLenCap,
 			MaxLen:    noLenCap,
 		},
@@ -803,9 +810,9 @@ var googleChatType = GatewayTypeDef{
 			Name:      "run_as",
 			Type:      "system_user_select",
 			Label:     labelRunAs,
-			Hint:      "Agent Mesh service account that messages in shared spaces run as. Leave empty for the built-in default service account; name a scoped service account to narrow what shared spaces can reach.",
+			Hint:      "Agent Mesh service account this entrypoint runs as. Used for messages in spaces; direct messages always run as the sender.",
 			Order:     22,
-			UIVisible: false,
+			UIVisible: true,
 			MinLen:    noLenCap,
 			MaxLen:    noLenCap,
 		},
@@ -865,7 +872,8 @@ var eventMeshType = GatewayTypeDef{
 			MinLen:      noLenCap,
 			MaxLen:      noLenCap,
 			ExtraValidation: map[string]any{
-				"errorMsg": "Must be a valid broker URL (e.g., tcps://broker.example.com:55443)",
+				"errorMsg":    "Must be a valid broker URL (e.g., tcps://broker.example.com:55443)",
+				"requiredMsg": "Host is required (e.g., tcps://broker.example.com:55443)",
 			},
 		},
 		{
@@ -1120,9 +1128,9 @@ func eventMeshRuleFields() []FieldDef {
 			Name:       "runAs",
 			Type:       "system_user_select",
 			Label:      labelRunAs,
-			Hint:       "Service account this rule's events run as when no per-message identity resolves. Leave empty for the built-in default service account; name a scoped service account to narrow what this rule can reach.",
+			Hint:       "Agent Mesh service account this rule runs as. Used for its events when the rule sets no user identity.",
 			Order:      10.5,
-			UIVisible:  false,
+			UIVisible:  true,
 			MinLen:     noLenCap,
 			MaxLen:     noLenCap,
 			RuntimeKey: "run_as",
@@ -1502,10 +1510,11 @@ var mcpType = GatewayTypeDef{
 	Fields: []FieldDef{
 		{
 			Name:      "enableAuth",
+			Section:   EntrypointAccessSection,
 			Type:      "select",
 			Label:     "Enable OAuth authentication",
 			Hint:      "Controls authentication only: turning it off does NOT opt the entrypoint out of RBAC. When on, the entrypoint requires a Bearer token on every tool call and joins the cluster's OAuth flow (per-entrypoint signer, IdP from EXTERNAL_AUTH_PROVIDER, scopes from the cluster RBAC catalog). When off, no token is required and calls run as defaultUserIdentity, or as the entrypoint's service account when that field is empty — and are still authorized against that principal's scopes, which also narrows the tools/list response. No-auth / local-dev only.",
-			Order:     1,
+			Order:     90,
 			Default:   "true",
 			Required:  true,
 			UIVisible: true,
@@ -1519,10 +1528,11 @@ var mcpType = GatewayTypeDef{
 		},
 		{
 			Name:               "defaultUserIdentity",
+			Section:            EntrypointAccessSection,
 			Type:               "string",
 			Label:              labelDefaultUserIdentity,
 			Hint:               "User identity attributed to all tool calls when enableAuth is off. Optional — leave empty to run those calls as the entrypoint's service account, which is what carries RBAC scopes. Rejected at startup when enableAuth is on (HTTP transport carries identity via the Bearer token, not this field).",
-			Order:              3,
+			Order:              94,
 			UIVisible:          true,
 			MinLen:             noLenCap,
 			MaxLen:             255,
@@ -1531,11 +1541,12 @@ var mcpType = GatewayTypeDef{
 		},
 		{
 			Name:               "runAs",
+			Section:            EntrypointAccessSection,
 			Type:               "system_user_select",
 			Label:              labelRunAs,
-			Hint:               "Service account unauthenticated tool calls run as when no default user identity is set. Only applies when OAuth is disabled; OAuth-authenticated calls keep the caller's identity. Leave empty for the built-in default service account, which can invoke any agent or workflow; name a scoped service account to narrow what this entrypoint can reach.",
-			Order:              3.5,
-			UIVisible:          false,
+			Hint:               "Agent Mesh service account this entrypoint runs as. Used for tool calls when OAuth is off and no default user identity is set.",
+			Order:              95,
+			UIVisible:          true,
 			MinLen:             noLenCap,
 			MaxLen:             noLenCap,
 			ConditionalDisplay: map[string]any{"enableAuth": "false"},
@@ -1543,10 +1554,11 @@ var mcpType = GatewayTypeDef{
 		},
 		{
 			Name:               "allowedRedirectUris",
+			Section:            EntrypointAccessSection,
 			Type:               fieldTypeArrayObject,
 			Label:              "Allowed MCP-client redirect URIs",
-			Hint:               "Allowlist of MCP-client redirect URIs the entrypoint accepts on /oauth/authorize. Loopback hosts (http://127.0.0.1, http://localhost) match any port per RFC 8252; everything else must match exactly. Empty list with enableAuth on is a known security gap — RFC 7591 DCR is unauthenticated, so any caller could register an attacker-controlled redirect URI. The entrypoint emits a startup WARN when empty.",
-			Order:              4,
+			Hint:               "Allowlist of MCP-client redirect URIs the entrypoint accepts on /oauth/authorize. An empty list accepts any http or https redirect URI with a loopback host, such as 127.0.0.1 or localhost. Once the list has entries, only listed URIs are accepted: a loopback entry matches any port with the same scheme, host, and path; every other entry must match exactly.",
+			Order:              91,
 			Default:            []any{},
 			UIVisible:          true,
 			ConditionalDisplay: map[string]any{"enableAuth": "true"},
@@ -1556,7 +1568,7 @@ var mcpType = GatewayTypeDef{
 					Name:      "uri",
 					Type:      "string",
 					Label:     "Redirect URI",
-					Hint:      "Absolute URI. Use http://127.0.0.1 or http://localhost for any-port loopback matching.",
+					Hint:      "Absolute URI. For a loopback client, use the same host and path the client uses, such as http://localhost/callback; 127.0.0.1 and localhost are different hosts, and the port is ignored.",
 					Order:     1,
 					Required:  true,
 					UIVisible: true,
@@ -1700,10 +1712,11 @@ var mcpType = GatewayTypeDef{
 		},
 		{
 			Name:      "userIdClaim",
+			Section:   EntrypointAccessSection,
 			Type:      "select",
 			Label:     "User ID claim",
 			Hint:      "OIDC claim canonicalized as the Agent Mesh user_id. All choices fall back to 'sub' when the primary claim is missing or carries a sentinel. Defaults to email.",
-			Order:     31,
+			Order:     93.5,
 			Default:   "email",
 			UIVisible: false,
 			MinLen:    noLenCap,
@@ -1737,10 +1750,11 @@ var mcpType = GatewayTypeDef{
 
 		{
 			Name:      "stateRedirectionEnabled",
+			Section:   EntrypointAccessSection,
 			Type:      "select",
 			Label:     "Enable OAuth state redirection",
 			Hint:      "When on, this entrypoint routes its OAuth callback through a single dispatcher entrypoint (the WebUI's /api/v1/auth/callback by default) instead of its own /gw/<slug>/oauth/callback, so the IdP only needs one redirect URI allowlisted for every MCP entrypoint. Leave the dispatcher URL below blank to auto-derive it from the cluster WebUI base. Turn off only for a self-managed IdP that allowlists each entrypoint's own callback.",
-			Order:     33,
+			Order:     92,
 			Default:   "true",
 			UIVisible: true,
 			MinLen:    noLenCap,
@@ -1754,10 +1768,11 @@ var mcpType = GatewayTypeDef{
 		},
 		{
 			Name:               "oauthDispatcherUrl",
+			Section:            EntrypointAccessSection,
 			Type:               "string",
 			Label:              "OAuth dispatcher URL",
 			Hint:               "Absolute URL of the dispatcher entrypoint's OAuth callback the IdP redirects to (e.g. https://your-host/api/v1/auth/callback). Leave blank to auto-derive it from the cluster WebUI base — set it only to target a non-WebUI dispatcher. The dispatcher verifies the state JWS and forwards to this entrypoint's /oauth/finish.",
-			Order:              34,
+			Order:              93,
 			UIVisible:          true,
 			MinLen:             noLenCap,
 			MaxLen:             1024,

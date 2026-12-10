@@ -5,19 +5,18 @@
 
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/tooltip";
 
-import { formatExactUsageMoney, formatUsageMoneyWithFloor, isRoundedUsageMoney } from "@/utils";
-
-const TABLE_MONEY_DECIMALS = 3;
+import { formatTableMoney, tableMoneyRoundedExact } from "@/utils";
 
 export function TableMoney({ amount }: Readonly<{ amount: string }>) {
-    const shown = formatUsageMoneyWithFloor(amount, TABLE_MONEY_DECIMALS);
-    if (!isRoundedUsageMoney(amount, TABLE_MONEY_DECIMALS)) return shown;
+    const shown = formatTableMoney(amount);
+    const exact = tableMoneyRoundedExact(amount);
+    if (!exact) return shown;
     return (
         <Tooltip>
             <TooltipTrigger asChild>
                 <span>{shown}</span>
             </TooltipTrigger>
-            <TooltipContent>{formatExactUsageMoney(amount)}</TooltipContent>
+            <TooltipContent>{exact}</TooltipContent>
         </Tooltip>
     );
 }

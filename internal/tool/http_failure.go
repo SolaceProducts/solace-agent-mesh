@@ -11,6 +11,8 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/taxonomy"
 )
 
+const ResponseStatusCodeKey = "response_status_code"
+
 func HTTPFailureCode(status int) string {
 	switch {
 	case status == http.StatusUnauthorized:

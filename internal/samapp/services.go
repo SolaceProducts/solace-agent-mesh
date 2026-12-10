@@ -6,15 +6,18 @@
 package samapp
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent/session"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/agentmemory"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
 	azurestore "github.com/SolaceProducts/solace-agent-mesh/internal/artifact/azure"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact/filesystem"
@@ -26,6 +29,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/observability"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/settings"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/volume"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/volume/objectvol"
 )
 
 func servicesLogger() *slog.Logger {
@@ -71,6 +75,18 @@ func openSessionStore(dbURL string) (session.Store, error) {
 	if err := store.Migrate(context.Background()); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate session db: %w", err)
+	}
+	return store, nil
+}
+
+func CreateAgentMemoryStore(ctx context.Context, sessions session.Store) (agentmemory.Store, error) {
+	sqlSessions, ok := sessions.(*session.SQLStore)
+	if !ok {
+		return agentmemory.NewInMemoryStore(), nil
+	}
+	store := agentmemory.NewSQLStore(sqlSessions.DB())
+	if err := store.Migrate(ctx); err != nil {
+		return nil, fmt.Errorf("agent memory store: %w", err)
 	}
 	return store, nil
 }
@@ -219,11 +235,6 @@ func createGCSStore(cfg map[string]any) (*gcsstore.Store, error) {
 }
 
 func createAzureStore(cfg map[string]any) (*azurestore.Store, error) {
-	if _, hasBucket := cfg["bucket_name"]; !hasBucket {
-		if name, ok := cfg["container_name"].(string); ok && name != "" {
-			cfg["bucket_name"] = name
-		}
-	}
 	client, err := newObjectStoreOfType(cfg, "azure")
 	if err != nil {
 		return nil, err
@@ -235,6 +246,13 @@ func createAzureStore(cfg map[string]any) (*azurestore.Store, error) {
 func newObjectStoreOfType(cfg map[string]any, want string) (*objectstore.Client, error) {
 	if cfg == nil {
 		cfg = map[string]any{}
+	}
+	if want == "azure" {
+		if _, hasBucket := cfg["bucket_name"]; !hasBucket {
+			if name, ok := cfg["container_name"].(string); ok && name != "" {
+				cfg["bucket_name"] = name
+			}
+		}
 	}
 	cfg["type"] = want
 	client, err := objectstore.NewFromConfig(cfg)
@@ -250,10 +268,38 @@ func newObjectStoreOfType(cfg map[string]any, want string) (*objectstore.Client,
 	return client, nil
 }
 
+const VolumeServiceTypeObjectStore = "objectstore"
+
+func CreateVolumeObjectStore(artifactCfg map[string]any) (*objectstore.Store, error) {
+	svcType, _ := artifactCfg["type"].(string)
+	switch svcType {
+	case "filesystem":
+		basePath, _ := artifactCfg["base_path"].(string)
+		if basePath == "" {
+			basePath = cmp.Or(os.Getenv("SAM_DATA_DIR"), "./sam-data")
+		}
+		return objectstore.NewStore(objectstore.NewFilesystemClient(filepath.Join(basePath, "artifacts"))), nil
+	case "s3", "gcs", "azure":
+		client, err := newObjectStoreOfType(maps.Clone(artifactCfg), svcType)
+		if err != nil {
+			return nil, err
+		}
+		return objectstore.NewStore(client), nil
+	case "memory":
+		return objectstore.NewStore(objectstore.NewMemoryClient()), nil
+	default:
+		return nil, fmt.Errorf("volumes on the object store need an artifact store; artifact_service type %q has none", svcType)
+	}
+}
+
 func CreateVolumeService(cfg map[string]any) (volume.Service, error) {
+	return CreateVolumeServiceWithArtifacts(cfg, nil)
+}
+
+func CreateVolumeServiceWithArtifacts(cfg, artifactCfg map[string]any) (volume.Service, error) {
 	svcType, _ := cfg["type"].(string)
 	switch svcType {
-	case "filesystem", "":
+	case "filesystem", VolumeServiceTypeObjectStore, "":
 		root, _ := cfg["root"].(string)
 		if root == "" {
 			home, err := settings.ResolveHomeDir()
@@ -263,22 +309,35 @@ func CreateVolumeService(cfg map[string]any) (volume.Service, error) {
 			root = filepath.Join(home, "volumes")
 		}
 		databaseURL, _ := cfg["database_url"].(string)
-		store, err := volume.OpenFilesystemStore(context.Background(), volume.FilesystemConfig{
+		storeCfg := volume.FilesystemConfig{
 			Root:        root,
 			DatabaseURL: strings.TrimSpace(databaseURL),
 			Logger:      slog.Default(),
-		})
+		}
+		if svcType == VolumeServiceTypeObjectStore && artifactCfg == nil {
+			slog.Default().Warn("volume_service type objectstore has no artifact_service beside it; this process cannot seed volumes into the bucket or remove their stored files")
+		}
+		if svcType == VolumeServiceTypeObjectStore && artifactCfg != nil {
+			objects, objErr := CreateVolumeObjectStore(artifactCfg)
+			if objErr != nil {
+				return nil, fmt.Errorf("volume_service type %s: %w", VolumeServiceTypeObjectStore, objErr)
+			}
+			storeCfg.Objects = objectvol.New(objects)
+			storeCfg.ObjectLimits = VolumeObjectLimits(cfg)
+		}
+		store, err := volume.OpenFilesystemStore(context.Background(), storeCfg)
 		if err != nil {
 			return nil, fmt.Errorf("create filesystem volume store at %s: %w", root, err)
 		}
 		if q := volumeQuotaBytes(cfg); q > 0 {
 			store.SetPerUserQuotaBytes(q)
 		}
+		store.SetObjectStoreBacked(svcType == VolumeServiceTypeObjectStore)
 		return store, nil
 	case "memory":
 		return volume.NewMemoryStore(), nil
 	default:
-		return nil, fmt.Errorf("unsupported volume_service.type %q (expected filesystem or memory)", svcType)
+		return nil, fmt.Errorf("unsupported volume_service.type %q (expected filesystem, objectstore or memory)", svcType)
 	}
 }
 
@@ -290,6 +349,26 @@ func VolumeServiceConfigEnabled(cfg map[string]any) bool {
 		return v
 	}
 	return true
+}
+
+func VolumeObjectLimits(cfg map[string]any) objectvol.Limits {
+	return objectvol.Limits{
+		MaxFiles: int(configInt64(cfg["max_volume_files"])),
+		MaxBytes: configInt64(cfg["max_volume_bytes"]),
+	}
+}
+
+func configInt64(v any) int64 {
+	switch n := v.(type) {
+	case int:
+		return int64(n)
+	case int64:
+		return n
+	case float64:
+		return int64(n)
+	default:
+		return 0
+	}
 }
 
 func volumeQuotaBytes(cfg map[string]any) int64 {

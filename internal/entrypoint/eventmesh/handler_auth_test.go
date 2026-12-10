@@ -18,6 +18,7 @@ import (
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent/session"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/agentmemory"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
 	corauth "github.com/SolaceProducts/solace-agent-mesh/internal/auth"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
@@ -66,6 +67,7 @@ func (s *stubServicesAuth) Tracer() runtime.Tracer             { return runtime.
 func (s *stubServicesAuth) LLM(_ string) llm.Client            { return nil }
 func (s *stubServicesAuth) Artifacts() *artifact.ScopedService { return s.artifacts }
 func (s *stubServicesAuth) Sessions() session.Store            { return nil }
+func (s *stubServicesAuth) AgentMemory() *agentmemory.Service  { return nil }
 func (s *stubServicesAuth) Authenticator() corauth.Authenticator {
 	return corauth.NoopAuthenticator{}
 }

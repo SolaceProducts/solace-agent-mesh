@@ -21,6 +21,7 @@ func (Session) APIDoc() apidoc.Doc {
 			"ScheduledTaskID":          {Doc: `ScheduledTaskID is the UUID of the scheduled task that created the session. Null unless source is scheduler.`},
 			"ScheduledTaskName":        {Doc: `ScheduledTaskName is the name of that scheduled task. Null unless source is scheduler.`},
 			"IsEphemeralTest":          {Doc: `IsEphemeralTest is true when the session talks to a temporary agent the agent builder started for testing.`},
+			"ShareScope":               {Doc: `ShareScope says how widely the owner shares the session: private when no one else can open it, invited when only people the owner invited can, organization when anyone in the organization with the link can. It never says who. Null when the share scope could not be read.`},
 			"CreatedBy":                {Doc: `CreatedBy identifies the user who owns the session.`},
 			"CreatedTime":              {Doc: `CreatedTime is when the session was created.`},
 			"UpdatedTime":              {Doc: `UpdatedTime is when the session last had activity. Null when it has had none.`},

@@ -7,11 +7,15 @@ package teams
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -77,6 +81,56 @@ func TestFetchToken_MultiTenantURL(t *testing.T) {
 
 	if !strings.HasPrefix(capturedURL, oauthTokenURL) {
 		t.Errorf("token URL = %q, want prefix %q", capturedURL, oauthTokenURL)
+	}
+}
+
+func TestDoJSON_CancelDuringBackoffReturnsOnlyContextError(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var calls int32
+	bc := NewBotClient("app-id", "secret", "", teamsNoopLogger())
+	bc.token = "tok"
+	bc.tokenExpiry = time.Now().Add(time.Hour)
+	bc.client = &http.Client{
+		Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			atomic.AddInt32(&calls, 1)
+			cancel()
+			return &http.Response{
+				StatusCode: http.StatusServiceUnavailable,
+				Body:       io.NopCloser(strings.NewReader("busy")),
+			}, nil
+		}),
+	}
+
+	err := bc.doJSON(ctx, http.MethodPost, "https://bot.example/v3/conversations", map[string]string{"a": "b"}, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if err.Error() != context.Canceled.Error() {
+		t.Errorf("err text = %q, want exactly %q", err.Error(), context.Canceled.Error())
+	}
+	if n := atomic.LoadInt32(&calls); n != 1 {
+		t.Errorf("transport called %d times, want 1", n)
+	}
+}
+
+func TestDoJSON_NonRetryableStatusReturnsHTTPError(t *testing.T) {
+	bc := NewBotClient("app-id", "secret", "", teamsNoopLogger())
+	bc.token = "tok"
+	bc.tokenExpiry = time.Now().Add(time.Hour)
+	bc.client = &http.Client{
+		Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusBadRequest,
+				Body:       io.NopCloser(strings.NewReader("bad")),
+			}, nil
+		}),
+	}
+
+	err := bc.doJSON(t.Context(), http.MethodPost, "https://bot.example/v3/conversations", nil, nil)
+	if err == nil || err.Error() != "HTTP 400: bad" {
+		t.Errorf("err = %v, want HTTP 400: bad", err)
 	}
 }
 

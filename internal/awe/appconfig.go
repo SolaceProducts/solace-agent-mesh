@@ -6,15 +6,20 @@
 package awe
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/agentmemory"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/config"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/llm"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/runtime"
@@ -24,6 +29,7 @@ import (
 	openapipkg "github.com/SolaceProducts/solace-agent-mesh/internal/tool/openapi"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/tool/remote"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/toolinit"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/volumeslot"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/workflow"
 	"github.com/SolaceProducts/solace-agent-mesh/pkg/schema"
 	"github.com/SolaceProducts/solace-agent-mesh/pkg/tools"
@@ -65,6 +71,19 @@ func intWithAliases(cfg config.Config, def int, keys ...string) int {
 		}
 	}
 	return def
+}
+
+func extraAppConfig(cfg config.Config) map[string]any {
+	var extras map[string]any
+	for _, key := range agent.ExtraAppConfigKeys() {
+		if raw := cfg.GetRaw(key); raw != nil {
+			if extras == nil {
+				extras = map[string]any{}
+			}
+			extras[key] = raw
+		}
+	}
+	return extras
 }
 
 func boolPtr(cfg config.Config, key string) *bool {
@@ -120,6 +139,249 @@ func parseAutoSummarization(cfg config.Config) *agent.CompactionConfig {
 		CompactionPercentage: pct,
 		SummaryMaxTokens:     maxTokens,
 	}
+}
+
+const (
+	agentMemoryPath         = "agent_memory"
+	agentMemoryPipelinePath = "agent_memory.pipeline"
+	agentMemoryDecisionPath = "agent_memory.decision"
+)
+
+const emptyMemoryKeyWarning = "agent_memory key is present but empty and was read as unset"
+
+var agentMemoryKeys = []string{
+	"enabled", "digest_max_chars", "max_entries", "max_total_chars", "max_entry_chars", "search_min_score",
+	"recall_limit", "decision", "pipeline",
+}
+
+func memoryKeySet(cfg config.Config, key string) bool {
+	if !cfg.Has(key) {
+		return false
+	}
+	switch v := cfg.GetRaw(key).(type) {
+	case nil:
+		return false
+	case string:
+		return strings.TrimSpace(v) != ""
+	}
+	return true
+}
+
+func parseAgentMemory(cfg config.Config) (*agent.AgentMemoryConfig, error) {
+	if !memoryKeySet(cfg, agentMemoryPath) {
+		return nil, nil
+	}
+	raw, ok := cfg.GetRaw(agentMemoryPath).(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("agent_memory must be a mapping")
+	}
+	for key := range raw {
+		if !slices.Contains(agentMemoryKeys, key) {
+			return nil, fmt.Errorf("agent_memory.%s is not supported; supported keys: %s",
+				key, strings.Join(agentMemoryKeys, ", "))
+		}
+	}
+	memCfg := cfg.GetSection("agent_memory")
+	var limits agentmemory.Config
+	var err error
+	if limits.DigestMaxChars, err = memoryCount(memCfg, agentMemoryPath, "digest_max_chars"); err != nil {
+		return nil, err
+	}
+	if limits.MaxEntries, err = memoryCount(memCfg, agentMemoryPath, "max_entries"); err != nil {
+		return nil, err
+	}
+	if limits.MaxTotalChars, err = memoryCount(memCfg, agentMemoryPath, "max_total_chars"); err != nil {
+		return nil, err
+	}
+	if limits.MaxEntryChars, err = memoryCount(memCfg, agentMemoryPath, "max_entry_chars"); err != nil {
+		return nil, err
+	}
+	if limits.SearchMinScore, err = memoryNumber(memCfg, agentMemoryPath, "search_min_score"); err != nil {
+		return nil, err
+	}
+	if limits.SearchMinScore < 0 {
+		return nil, fmt.Errorf("agent_memory.search_min_score must not be negative")
+	}
+	recall, err := parseRecallLimit(memCfg)
+	if err != nil {
+		return nil, err
+	}
+	limits.RecallLimit = recall
+	decision, err := parseAgentMemoryDecision(memCfg)
+	if err != nil {
+		return nil, err
+	}
+	pipeline, err := parseAgentMemoryPipeline(memCfg)
+	if err != nil {
+		return nil, err
+	}
+	enabled, err := memoryBool(memCfg, agentMemoryPath, "enabled", false)
+	if err != nil {
+		return nil, err
+	}
+	return &agent.AgentMemoryConfig{Enabled: enabled, Limits: limits, Decision: decision, Pipeline: pipeline}, nil
+}
+
+var strictBools = map[string]bool{"true": true, "yes": true, "on": true, "false": false, "no": false, "off": false}
+
+func memoryBool(cfg config.Config, path, key string, fallback bool) (bool, error) {
+	if !memoryKeySet(cfg, key) {
+		return fallback, nil
+	}
+	switch v := cfg.GetRaw(key).(type) {
+	case bool:
+		return v, nil
+	case string:
+		if b, ok := strictBools[strings.ToLower(strings.TrimSpace(v))]; ok {
+			return b, nil
+		}
+	}
+	return false, fmt.Errorf("%s.%s must be true or false", path, key)
+}
+
+func memoryNumber(cfg config.Config, path, key string) (float64, error) {
+	if !memoryKeySet(cfg, key) {
+		return 0, nil
+	}
+	switch v := cfg.GetRaw(key).(type) {
+	case int:
+		return float64(v), nil
+	case int64:
+		return float64(v), nil
+	case float64:
+		if finite(v) {
+			return v, nil
+		}
+	case string:
+		if n, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil && finite(n) {
+			return n, nil
+		}
+	}
+	return 0, fmt.Errorf("%s.%s must be a finite number", path, key)
+}
+
+func finite(n float64) bool { return !math.IsNaN(n) && !math.IsInf(n, 0) }
+
+func memoryCount(cfg config.Config, path, key string) (int, error) {
+	n, err := memoryNumber(cfg, path, key)
+	switch {
+	case err != nil:
+		return 0, err
+	case n != math.Trunc(n):
+		return 0, fmt.Errorf("%s.%s must be a whole number", path, key)
+	case n < 0:
+		return 0, fmt.Errorf("%s.%s must not be negative", path, key)
+	case n > agentmemory.MaxCountLimit:
+		return 0, fmt.Errorf("%s.%s must be at most %d", path, key, agentmemory.MaxCountLimit)
+	}
+	return int(n), nil
+}
+
+func parseRecallLimit(memCfg config.Config) (int, error) {
+	if !memoryKeySet(memCfg, "recall_limit") {
+		return 0, nil
+	}
+	n, err := memoryCount(memCfg, agentMemoryPath, "recall_limit")
+	if err != nil {
+		return 0, err
+	}
+	if n == 0 {
+		return -1, nil
+	}
+	return n, nil
+}
+
+var agentMemoryPipelineKeys = []string{"background", "pre_compaction", "instructions"}
+
+func parseAgentMemoryPipeline(memCfg config.Config) (agent.AgentMemoryPipelineConfig, error) {
+	if !memoryKeySet(memCfg, "pipeline") {
+		return agent.AgentMemoryPipelineConfig{}, nil
+	}
+	raw, ok := memCfg.GetRaw("pipeline").(map[string]any)
+	if !ok {
+		return agent.AgentMemoryPipelineConfig{}, fmt.Errorf("agent_memory.pipeline must be a mapping")
+	}
+	for key := range raw {
+		if !slices.Contains(agentMemoryPipelineKeys, key) {
+			return agent.AgentMemoryPipelineConfig{}, fmt.Errorf("agent_memory.pipeline.%s is not supported; supported keys: %s",
+				key, strings.Join(agentMemoryPipelineKeys, ", "))
+		}
+	}
+	pipeCfg := memCfg.GetSection("pipeline")
+	background, err := memoryBool(pipeCfg, agentMemoryPipelinePath, "background", false)
+	if err != nil {
+		return agent.AgentMemoryPipelineConfig{}, err
+	}
+	preCompaction, err := memoryBool(pipeCfg, agentMemoryPipelinePath, "pre_compaction", false)
+	if err != nil {
+		return agent.AgentMemoryPipelineConfig{}, err
+	}
+	return agent.AgentMemoryPipelineConfig{
+		Background: background, PreCompaction: preCompaction, Instructions: strings.TrimSpace(pipeCfg.GetString("instructions")),
+	}, nil
+}
+
+func parseNamedAgentMemory(cfg config.Config, name string) (*agent.AgentMemoryConfig, error) {
+	memory, err := parseAgentMemory(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("agent %q: %w", name, err)
+	}
+	warnOnEmptyMemoryKeys(cfg, name)
+	return memory, nil
+}
+
+func warnOnEmptyMemoryKeys(cfg config.Config, agentName string) {
+	if !cfg.Has(agentMemoryPath) {
+		return
+	}
+	if !memoryKeySet(cfg, agentMemoryPath) {
+		nlog().Warn(emptyMemoryKeyWarning, "agentName", agentName, "key", agentMemoryPath)
+		return
+	}
+	block := cfg.GetSection(agentMemoryPath)
+	for _, key := range agentMemoryKeys {
+		if block.Has(key) && !memoryKeySet(block, key) {
+			nlog().Warn(emptyMemoryKeyWarning, "agentName", agentName, "key", agentMemoryPath+"."+key)
+		}
+	}
+}
+
+var agentMemoryDecisionKeys = []string{"model_alias", "min_confidence", "screen_saves", "filter_recall"}
+
+func parseAgentMemoryDecision(memCfg config.Config) (*agent.AgentMemoryDecisionConfig, error) {
+	if !memoryKeySet(memCfg, "decision") {
+		return nil, nil
+	}
+	raw, ok := memCfg.GetRaw("decision").(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("agent_memory.decision must be a mapping")
+	}
+	for key := range raw {
+		if !slices.Contains(agentMemoryDecisionKeys, key) {
+			return nil, fmt.Errorf("agent_memory.decision.%s is not supported; supported keys: %s",
+				key, strings.Join(agentMemoryDecisionKeys, ", "))
+		}
+	}
+	decCfg := memCfg.GetSection("decision")
+	alias := strings.TrimSpace(decCfg.GetString("model_alias"))
+	if alias == "" {
+		return nil, fmt.Errorf("agent_memory.decision.model_alias is required")
+	}
+	gate := agentmemory.DecisionConfig{ScreenSaves: true, FilterRecall: true}
+	var err error
+	if gate.ScreenSaves, err = memoryBool(decCfg, agentMemoryDecisionPath, "screen_saves", true); err != nil {
+		return nil, err
+	}
+	if gate.FilterRecall, err = memoryBool(decCfg, agentMemoryDecisionPath, "filter_recall", true); err != nil {
+		return nil, err
+	}
+	if gate.MinConfidence, err = memoryNumber(decCfg, agentMemoryDecisionPath, "min_confidence"); err != nil {
+		return nil, err
+	}
+	if gate.MinConfidence < 0 || gate.MinConfidence > 1 {
+		return nil, fmt.Errorf("agent_memory.decision.min_confidence must be between 0 and 1")
+	}
+	return &agent.AgentMemoryDecisionConfig{ModelAlias: alias, Gate: gate}, nil
 }
 
 type parseOptions struct {
@@ -300,12 +562,20 @@ func ParseAgentConfig(cfg config.Config, opts ...ParseOption) (*agent.AgentConfi
 
 		MaxSubTaskFanout: intDefault(cfg, "max_subtask_fanout", 16),
 
-		MaxMessageRedelivery: intDefault(cfg, "max_message_redelivery", 1),
+		MaxMessageRedelivery: intDefault(cfg, "max_message_redelivery", broker.DefaultMaxRedelivery),
 
 		RespectMessageTTL: boolDefault(cfg, "respect_message_ttl", true),
 	}
 
 	ac.AutoSummarization = parseAutoSummarization(cfg)
+
+	ac.AppConfigExtras = extraAppConfig(cfg)
+
+	ac.LiveAgentID = cfg.GetString(tool.LiveAgentIDConfigKey)
+	if cfg.Has(tool.LiveAgentOwnerIDsConfigKey) {
+		ac.LiveAgentOwnersKnown = true
+		ac.LiveAgentOwnerIDs = cfg.GetStringSlice(tool.LiveAgentOwnerIDsConfigKey)
+	}
 
 	if raw := cfg.GetRaw("mcp_intelligent_processing"); raw != nil {
 		if m, ok := raw.(map[string]any); ok {
@@ -324,9 +594,11 @@ func ParseAgentConfig(cfg config.Config, opts ...ParseOption) (*agent.AgentConfi
 	ac.AutoInjectDataAnalysisTools = boolPtr(cfg, "auto_inject_data_analysis_tools")
 	agent.ApplyDefaultPromptFlags(ac)
 
+	memory, memoryErr := parseNamedAgentMemory(cfg, name)
+	ac.AgentMemory = memory
 	modelRaw, err := resolveModelRaw(cfg, name, po.modelAliases, po.dynamicBindings)
-	if err != nil {
-		return nil, err
+	if joined := errors.Join(err, memoryErr); joined != nil {
+		return nil, joined
 	}
 	if modelRaw != nil {
 		ac.Model = extractModelName(modelRaw)
@@ -925,11 +1197,6 @@ func stringVal(m map[string]any, key string) string {
 	return v
 }
 
-func boolVal(m map[string]any, key string) bool {
-	v, _ := m[key].(bool)
-	return v
-}
-
 func applyHILConfigs(ag *agent.Agent, entries []hilEntryRecord) error {
 	hilConfigs, err := parseHILConfigsFromEntries(entries)
 	if err != nil {
@@ -1003,46 +1270,15 @@ func parseApprovalRules(raw any, toolName string) ([]agent.ApprovalRule, error) 
 }
 
 func parseVolumeSlots(raw []any) ([]agent.VolumeSlot, error) {
-	var slots []agent.VolumeSlot
-	seen := make(map[string]bool)
-	for _, item := range raw {
-		m, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		slot := agent.VolumeSlot{
-			Name:          stringVal(m, "name"),
-			Provision:     stringVal(m, "provision"),
-			VolumeID:      stringVal(m, "volume_id"),
-			TTL:           stringVal(m, "ttl"),
-			Description:   stringVal(m, "description"),
-			PromptMessage: stringVal(m, "prompt_message"),
-			AllowExec:     boolVal(m, "allow_exec"),
-		}
-		if slot.Name == "" {
-			return nil, fmt.Errorf("volume slot missing required 'name'")
-		}
-		if seen[slot.Name] {
-			return nil, fmt.Errorf("duplicate volume slot name %q", slot.Name)
-		}
-		seen[slot.Name] = true
-
-		switch slot.Provision {
-		case "static":
-			if slot.VolumeID == "" {
-				return nil, fmt.Errorf("volume slot %q: static provision requires 'volume_id'", slot.Name)
-			}
-		case "auto_create":
-			if slot.TTL == "" {
-				return nil, fmt.Errorf("volume slot %q: auto_create provision requires 'ttl'", slot.Name)
-			}
-		case "prompt_user":
-		default:
-			return nil, fmt.Errorf("volume slot %q: unknown provision strategy %q (must be static, auto_create, or prompt_user)", slot.Name, slot.Provision)
-		}
-		slots = append(slots, slot)
+	slots, problems := volumeslot.Parse(raw)
+	if len(problems) == 0 {
+		return slots, nil
 	}
-	return slots, nil
+	errs := make([]error, len(problems))
+	for i, problem := range problems {
+		errs[i] = problem
+	}
+	return nil, errors.Join(errs...)
 }
 
 func parseNetworkPolicies(raw []any) ([]agent.NetworkPolicy, error) {

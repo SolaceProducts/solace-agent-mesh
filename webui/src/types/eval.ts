@@ -364,6 +364,13 @@ export interface EvalRun {
     startedBy: string;
     startedAt: string;
     completedAt?: string;
+    cost?: EvalRunCost;
+}
+
+export interface EvalRunCost {
+    total: string | null;
+    trials: number;
+    pricedTrials: number;
 }
 
 export interface EvalRunGroup {
@@ -377,6 +384,7 @@ export interface EvalRunGroup {
     completedAt?: string;
     runs: EvalRun[];
     configOutdated: boolean;
+    cost?: EvalRunCost;
 }
 
 export interface EvalRunGroupResults {
@@ -396,6 +404,7 @@ export interface EvalRunGroupSummary {
     completedAt?: string;
     durationSeconds?: number;
     runCount: number;
+    cost?: EvalRunCost;
 }
 
 export interface DecisionAnswer {
@@ -553,6 +562,7 @@ export interface CreateExperimentRequest {
     maxWorkers?: number;
     evaluatorIds: string[];
     primaryEvaluatorId?: string;
+    runAs?: string;
 }
 
 export type UpdateExperimentRequest = Partial<CreateExperimentRequest>;

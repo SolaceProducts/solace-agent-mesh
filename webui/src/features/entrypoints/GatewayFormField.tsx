@@ -5,7 +5,7 @@
 
 import { Loader2, Search } from "lucide-react";
 import type { Control, FieldError, FieldValues, UseFormRegister } from "react-hook-form";
-import { Controller, useFormContext, useWatch } from "react-hook-form";
+import { Controller, get, useFormContext, useWatch } from "react-hook-form";
 
 import { CharacterCountLabel, RadioOptions } from "@/common/form";
 import { PageLabel, PageLabelWithValue } from "@/common/layout";
@@ -17,17 +17,16 @@ import { Input } from "@/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/ui/select";
 import { Textarea } from "@/ui/textarea";
 
-import { MessageBanner, PasswordInput } from "@/common";
+import { hasNoRunAsChoice, MessageBanner, PasswordInput, RunAsSelect, withStoredAccount } from "@/common";
 
-import { EventRulesList } from "./EventRulesList";
 import { useStoredSecrets } from "./GatewayEdit";
-import { pinRunAsValue, pinWorkflowValue, useAgentOptions, useSystemUserOptions, useWorkflowOptions } from "./hooks";
+import { pinWorkflowValue, useAgentOptions, useSystemUserOptions, useWorkflowOptions } from "./hooks";
 import { StringListField } from "./StringListField";
 
 interface GatewayFormFieldProps {
     name: string;
     label: string;
-    type: "string" | "number" | "password" | "boolean" | "text" | "select" | "textarea" | "array" | "array<object>" | "event_rules" | "agent_select" | "workflow_select" | "system_user_select" | "radio";
+    type: "string" | "number" | "password" | "boolean" | "text" | "select" | "textarea" | "array" | "array<object>" | "agent_select" | "workflow_select" | "system_user_select" | "radio";
     register: UseFormRegister<FieldValues>;
     control?: Control<FieldValues>;
     error?: FieldError;
@@ -51,6 +50,8 @@ interface GatewayFormFieldProps {
     onDismissConnectionTest?: () => void;
     isTestConnectionEnabled?: boolean;
     storedSecretNeedsReentry?: boolean;
+    testConnectionNeedsReentry?: boolean;
+    testConnectionCredentialTyped?: boolean;
 }
 
 function storedSecretHintText(needsReentry: boolean | undefined): string {
@@ -87,12 +88,14 @@ export const GatewayFormField = ({
     onDismissConnectionTest,
     isTestConnectionEnabled,
     storedSecretNeedsReentry,
+    testConnectionNeedsReentry,
+    testConnectionCredentialTyped,
 }: GatewayFormFieldProps) => {
     const { control: formControl } = useFormContext();
     const fieldValue = useWatch({ control: formControl, name });
     const agentOptions = useAgentOptions();
     const { options: workflowOptions, isError: workflowsError } = useWorkflowOptions();
-    const { options: systemUserOptions, isError: systemUsersError } = useSystemUserOptions();
+    const { accounts: runAsAccounts, isLoaded: runAsAccountsLoaded } = useSystemUserOptions({ enabled: type === "system_user_select" });
     const storedSecrets = useStoredSecrets();
 
     const isTextareaType = type === "text" || type === "textarea";
@@ -191,25 +194,11 @@ export const GatewayFormField = ({
         <Controller
             name={name}
             control={ctrl}
-            render={({ field }) => {
-                const options = pinRunAsValue(systemUserOptions, field.value);
-                return (
-                    <div className="flex flex-col gap-1">
-                        <Select value={field.value || ""} onValueChange={field.onChange}>
-                            <SelectTrigger aria-invalid={!!error} className={selectWidthClass}>
-                                <SelectValue placeholder="Select a service account" />
-                            </SelectTrigger>
-                            <SelectContent>
-                                {options.map(user => (
-                                    <SelectItem key={user.name} value={user.name} className="w-lg">
-                                        {user.displayName}
-                                    </SelectItem>
-                                ))}
-                            </SelectContent>
-                        </Select>
-                        {systemUsersError && <div className="text-xs text-(--error-wMain)">Couldn&apos;t load service accounts — you may lack permission to list them. Any configured value is still shown above.</div>}
-                    </div>
-                );
+            render={({ field, formState }) => {
+                const initial = get(formState.defaultValues, name);
+                const value = typeof field.value === "string" ? field.value : "";
+                const accounts = withStoredAccount(runAsAccounts, typeof initial === "string" ? initial : "");
+                return <RunAsSelect value={value} onValueChange={field.onChange} accounts={accounts} placeholder={placeholder} disabled={hasNoRunAsChoice(accounts, value, runAsAccountsLoaded)} invalid={!!error} className={selectWidthClass} />;
             }}
         />
     );
@@ -220,8 +209,6 @@ export const GatewayFormField = ({
         }
         return <Controller name={name} control={control} render={({ field }) => <Input {...field} value={field.value ?? ""} type="text" autoComplete="off" aria-invalid={!!error} />} />;
     };
-
-    const renderEventRules = (ctrl: Control<FieldValues>) => <Controller name={name} control={ctrl} render={({ field }) => <EventRulesList value={field.value ?? []} onChange={field.onChange} />} />;
 
     const renderStringList = (ctrl: Control<FieldValues>) => (
         <Controller name={name} control={ctrl} render={({ field }) => <StringListField value={field.value ?? []} onChange={field.onChange} itemKey={itemKey ?? "value"} itemLabel={itemLabel} placeholder={placeholder} />} />
@@ -239,8 +226,6 @@ export const GatewayFormField = ({
                 return renderRadio(ctrl);
             case "select":
                 return renderSelect(ctrl);
-            case "event_rules":
-                return renderEventRules(ctrl);
             case "array<object>":
                 return renderStringList(ctrl);
             case "agent_select":
@@ -265,7 +250,6 @@ export const GatewayFormField = ({
             case "boolean":
             case "radio":
             case "select":
-            case "event_rules":
             case "array<object>":
             case "agent_select":
             case "workflow_select":
@@ -281,15 +265,6 @@ export const GatewayFormField = ({
             <div className="space-y-1">
                 {renderInput()}
                 {effectiveHint && <div className="text-xs text-(--secondary-text-wMain)">{effectiveHint}</div>}
-            </div>
-        );
-    }
-
-    if (type === "event_rules") {
-        return (
-            <div className="space-y-2">
-                {renderInput()}
-                {error?.message && <ErrorLabel message={error.message} />}
             </div>
         );
     }
@@ -320,7 +295,7 @@ export const GatewayFormField = ({
                 renderInput()
             )}
             {effectiveHint && <div className="text-xs text-(--secondary-text-wMain)">{effectiveHint}</div>}
-            {type === "password" && showTestConnection && (
+            {showTestConnection && (
                 <div className="mt-2 space-y-2">
                     <div className="flex items-center gap-2">
                         <Button
@@ -329,7 +304,7 @@ export const GatewayFormField = ({
                             size="sm"
                             onClick={onTestConnection}
                             disabled={!isTestConnectionEnabled || isTestingConnection}
-                            tooltip={isTestConnectionEnabled ? undefined : heldTestTooltip(storedSecretNeedsReentry, !!fieldValue)}
+                            tooltip={isTestConnectionEnabled ? undefined : heldTestTooltip(testConnectionNeedsReentry, !!testConnectionCredentialTyped)}
                         >
                             Test Connection
                         </Button>

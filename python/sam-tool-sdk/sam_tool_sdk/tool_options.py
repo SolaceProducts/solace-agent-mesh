@@ -65,6 +65,7 @@ class VolumeMount:
     volume_id: str
     mount_path: str
     read_only: bool = False
+    declared_path: str = ""
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "VolumeMount":
@@ -72,6 +73,7 @@ class VolumeMount:
             volume_id=data.get("volume_id", ""),
             mount_path=data.get("mount_path", ""),
             read_only=data.get("read_only", False),
+            declared_path=data.get("declared_path", ""),
         )
 
 

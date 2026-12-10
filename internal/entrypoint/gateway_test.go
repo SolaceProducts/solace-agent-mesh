@@ -2799,7 +2799,7 @@ func TestGatewayCore_SweepKickDropsEntriesOfTasksEndedElsewhere(t *testing.T) {
 	}
 	defer func() { _ = core.Stop(ctx) }()
 	mine := core.tasks.(*dbTaskRegistry)
-	other := NewDBTaskRegistry(mine.repo, silentLogger())
+	other := NewDBTaskRegistry(mine.repo, silentLogger(), "")
 	taskID := idgen.New()
 	if err := mine.Register(taskID, "agent-a", "user-1", TaskIdentity{TraceID: "trace-1"}); err != nil {
 		t.Fatal(err)

@@ -4,7 +4,7 @@
 // included in the LICENSE file.
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { MessageSquare } from "lucide-react";
+import { MessageCircle } from "lucide-react";
 
 import { type ArtifactWithSession, isProjectArtifact, useAllArtifacts, useArtifactVersions } from "@/api/artifacts";
 
@@ -183,13 +183,15 @@ export const AttachArtifactDialog: React.FC<AttachArtifactDialogProps> = ({ isOp
                     <SearchInput className="w-full" value={searchQuery} onChange={setSearchQuery} placeholder="Search artifacts by name, type, session, or project…" testid="attach-artifact-search" />
 
                     <div className="min-h-0 flex-1 overflow-y-auto rounded-md border bg-(--background-w10)">
-                        {isLoading ? (
+                        {isLoading && (
                             <div className="flex h-32 items-center justify-center">
                                 <Spinner />
                             </div>
-                        ) : visibleArtifacts.length === 0 ? (
+                        )}
+                        {!isLoading && visibleArtifacts.length === 0 && (
                             <div className="flex h-32 items-center justify-center px-4 text-center text-sm text-(--secondary-text-wMain)">{searchQuery ? "No artifacts match your search." : "No artifacts available to attach."}</div>
-                        ) : (
+                        )}
+                        {!isLoading && visibleArtifacts.length > 0 && (
                             <ul role="listbox" aria-multiselectable="true" className="divide-y">
                                 {visibleArtifacts.map(({ artifact }) => {
                                     const k = keyFor(artifact);
@@ -243,14 +245,14 @@ export const AttachArtifactDialog: React.FC<AttachArtifactDialogProps> = ({ isOp
                                                     {artifact.projectName ? (
                                                         <>
                                                             <span aria-hidden>·</span>
-                                                            <ProjectBadge text={artifact.projectName} className="flex-shrink-0" />
+                                                            <ProjectBadge text={artifact.projectName} />
                                                         </>
                                                     ) : (
                                                         artifact.sessionName && (
                                                             <>
                                                                 <span aria-hidden>·</span>
                                                                 <span className="flex min-w-0 items-center gap-1">
-                                                                    <MessageSquare className="size-3 flex-shrink-0" />
+                                                                    <MessageCircle className="size-3 flex-shrink-0" />
                                                                     <span className="truncate" title={artifact.sessionName}>
                                                                         {artifact.sessionName}
                                                                     </span>

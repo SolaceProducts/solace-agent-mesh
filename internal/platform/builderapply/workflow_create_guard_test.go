@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/runas"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/rbac"
 )
 
@@ -127,7 +128,7 @@ func TestBuildCreateRacingAWorkflowCreateConflictsInsteadOfOverwriting(t *testin
 			winner := seedStoredWorkflow(t, svc, taken, workflowComponent("order_wf", taken, "Fulfilment"))
 			before := storedSnapshot(t, winner)
 
-			resp := svc.ApplyPlanned(ctx, plans, reg, false, "racer", "")
+			resp := svc.ApplyPlanned(ctx, plans, reg, false, runas.PlatformCaller("racer"), "")
 
 			op := opFor(t, resp, kindWorkflow, "order_wf")
 			if op.Status != statusFailed || op.Error == nil || op.Error.HTTPStatus != http.StatusConflict {

@@ -9,7 +9,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -30,12 +29,13 @@ func pullBudgets(ctx context.Context, c *reconcile.Client, opts Options, res *Re
 		if errors.Is(err, reconcile.ErrBudgetsUnavailable) {
 			return nil, nil, nil
 		}
-		if herr, ok := errors.AsType[*reconcile.HTTPError](err); ok && herr.StatusCode == http.StatusForbidden {
+		if reconcile.IsForbidden(err) {
 			res.Warnings = append(res.Warnings, "budgets not pulled: listing budgets needs the budget:*:read scope")
 			return nil, nil, nil
 		}
 		return nil, nil, err
 	}
+	budgets = slices.DeleteFunc(budgets, func(b wire.BudgetResponse) bool { return b.ManagedBy != nil })
 
 	users, err := pullBudgetUsers(ctx, c, budgets, res)
 	if err != nil {
@@ -91,8 +91,7 @@ func pullBudgetUsers(ctx context.Context, c *reconcile.Client, budgets []wire.Bu
 		return nil, nil
 	}
 	assignments, err := c.ListBudgetAssignments(ctx)
-	var herr *reconcile.HTTPError
-	if errors.As(err, &herr) && herr.StatusCode == http.StatusForbidden {
+	if reconcile.IsForbidden(err) {
 		res.Warnings = append(res.Warnings, "budget users not pulled: listing budget assignments requires the rbac:*:read scope as well as budget:*:read")
 		return nil, nil
 	}
@@ -115,7 +114,7 @@ func pullBudgetUsers(ctx context.Context, c *reconcile.Client, budgets []wire.Bu
 	unwritable := map[string]string{}
 	for i := range assignments {
 		a := &assignments[i]
-		if reconcile.IsHiddenBudgetSubject(a) {
+		if _, listed := names[a.Budget.ID]; !listed || reconcile.IsHiddenBudgetSubject(a) {
 			continue
 		}
 		if idx.IsStale(a) {

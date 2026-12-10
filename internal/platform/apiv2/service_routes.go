@@ -25,7 +25,7 @@ type Health struct {
 type Version struct {
 	Products         []VersionProduct `json:"products"`
 	MinClientVersion *string          `json:"minClientVersion" example:"v2.561.0"`
-	APIVersion       *string          `json:"apiVersion" example:"2026-11-27"`
+	APIVersion       *string          `json:"apiVersion" example:"2026-01-15"`
 }
 
 type VersionProduct struct {

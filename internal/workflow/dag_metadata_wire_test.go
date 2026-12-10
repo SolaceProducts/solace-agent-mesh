@@ -8,6 +8,7 @@ package workflow
 import "testing"
 
 func TestSwitchThatSelectedABranchPublishesNoAbstentionForAnUnevaluatedCase(t *testing.T) {
+	t.Parallel()
 	switchNode := &NodeConfig{
 		ID:   "gate",
 		Type: "switch",
@@ -43,6 +44,7 @@ func TestSwitchThatSelectedABranchPublishesNoAbstentionForAnUnevaluatedCase(t *t
 }
 
 func TestSwitchResultMetadataReachesTheWire(t *testing.T) {
+	t.Parallel()
 	switchNode := &NodeConfig{
 		ID:    "gate",
 		Type:  "switch",
@@ -78,6 +80,7 @@ func TestSwitchResultMetadataReachesTheWire(t *testing.T) {
 }
 
 func TestSkipMetadataReachesTheWireOnlyForAnAbstention(t *testing.T) {
+	t.Parallel()
 	allNodes := []*NodeConfig{
 		{ID: "find_user", Type: "tool", ToolName: "search"},
 		{ID: "abstained", Type: "agent", AgentName: "a"},
@@ -114,6 +117,7 @@ func TestSkipMetadataReachesTheWireOnlyForAnAbstention(t *testing.T) {
 }
 
 func TestSkipMetadataNamesTheAgentASkippedNodeWouldHaveRun(t *testing.T) {
+	t.Parallel()
 	allNodes := []*NodeConfig{
 		{ID: "billing", Type: "agent", AgentName: "BillingAgent"},
 		{ID: "escalation", Type: "workflow", WorkflowName: "ReviewWorkflow"},
@@ -145,6 +149,7 @@ func TestSkipMetadataNamesTheAgentASkippedNodeWouldHaveRun(t *testing.T) {
 }
 
 func TestSkipMetadataPlacesANodeThatNeverStarted(t *testing.T) {
+	t.Parallel()
 	allNodes := []*NodeConfig{
 		{ID: "step", Type: "tool", ToolName: "next_step"},
 		{ID: "merge", Type: "tool", ToolName: "merge_pr", DependsOn: []string{"step"}, When: "'a' == 'b'"},
@@ -183,6 +188,7 @@ func TestSkipMetadataPlacesANodeThatNeverStarted(t *testing.T) {
 }
 
 func TestWhenClauseAbstentionMarkerIsWired(t *testing.T) {
+	t.Parallel()
 	const partiallyStale = `'{{find_user.output.status}}' == 'nope' and '{{find_user.output.hits}}' == '0'`
 
 	allNodes := []*NodeConfig{
@@ -211,6 +217,7 @@ func TestWhenClauseAbstentionMarkerIsWired(t *testing.T) {
 }
 
 func TestAbstentionMarkerSurvivesTheSkipCascade(t *testing.T) {
+	t.Parallel()
 	switchNode := &NodeConfig{
 		ID:    "gate",
 		Type:  "switch",
@@ -241,6 +248,7 @@ func TestAbstentionMarkerSurvivesTheSkipCascade(t *testing.T) {
 }
 
 func TestLoopStoppedReasonReachesTheWire(t *testing.T) {
+	t.Parallel()
 	nodes := loopNodes(`'{{body1.output.count}}' != '10'`, 10)
 	dag, err := BuildDependencyGraph(nodes)
 	if err != nil {

@@ -13,6 +13,7 @@ import (
 )
 
 func TestExecuteSwitchNode_CompoundCaseSelectsOnTheArmThatResolved(t *testing.T) {
+	t.Parallel()
 	const compound = `'{{find_user.output.hits}}' == '' or '{{find_user.output.status}}' == 'success'`
 
 	switchNode := &NodeConfig{
@@ -53,6 +54,7 @@ func TestExecuteSwitchNode_CompoundCaseSelectsOnTheArmThatResolved(t *testing.T)
 }
 
 func TestEvaluateWhenClause_CompoundStaleStillDispatches(t *testing.T) {
+	t.Parallel()
 	const compound = `'{{find_user.output.hits}}' == '' or '{{find_user.output.status}}' == 'success'`
 
 	allNodes := []*NodeConfig{
@@ -82,6 +84,7 @@ func TestEvaluateWhenClause_CompoundStaleStillDispatches(t *testing.T) {
 }
 
 func TestExecuteSwitchNode_AllCasesAbstainWithNoDefault(t *testing.T) {
+	t.Parallel()
 	switchNode := &NodeConfig{
 		ID:   "gate",
 		Type: "switch",
@@ -128,6 +131,7 @@ func TestExecuteSwitchNode_AllCasesAbstainWithNoDefault(t *testing.T) {
 }
 
 func TestSkipMetadata_MarksOnlyTheAbstention(t *testing.T) {
+	t.Parallel()
 	abstain := skipMetadata("when clause references a field the upstream node did not produce", true)
 	if abstain["unresolved_reference"] != true {
 		t.Errorf("abstention not marked: %#v", abstain)
@@ -146,6 +150,7 @@ func TestSkipMetadata_MarksOnlyTheAbstention(t *testing.T) {
 }
 
 func TestSwitchResultMetadata_MatchesTheCardsContract(t *testing.T) {
+	t.Parallel()
 	twoCases := &NodeConfig{ID: "sw", Cases: []SwitchCase{{Node: "a"}, {Node: "b"}}}
 
 	matched := switchResultMetadata(twoCases, "a", 0, 0)

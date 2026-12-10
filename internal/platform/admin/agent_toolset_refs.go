@@ -38,7 +38,7 @@ func (s *AgentService) canonicalizeAndValidateToolsetRefs(ctx context.Context, t
 	if s.toolPackageRepo == nil {
 		return nil
 	}
-	return validateToolsetConfigBindings(ctx, *configs, *toolsets, additionalConfig, s.toolPackageRepo)
+	return validateToolsetConfigBindings(ctx, *configs, *toolsets, additionalConfig, s.toolPackageRepo, s.modelRepo())
 }
 
 func canonicalizeToolsetConfigNames(configs []ToolsetConfigBinding) ([]ToolsetConfigBinding, error) {
@@ -61,7 +61,7 @@ func canonicalizeToolsetConfigNames(configs []ToolsetConfigBinding) ([]ToolsetCo
 	return out, nil
 }
 
-func validateToolsetConfigBindings(ctx context.Context, bindings []ToolsetConfigBinding, boundToolsets []string, additionalConfig json.RawMessage, repo *store.ToolPackageRepo) error {
+func validateToolsetConfigBindings(ctx context.Context, bindings []ToolsetConfigBinding, boundToolsets []string, additionalConfig json.RawMessage, repo *store.ToolPackageRepo, models *store.ModelConfigRepo) error {
 	if len(bindings) == 0 {
 		return nil
 	}
@@ -110,7 +110,7 @@ func validateToolsetConfigBindings(ctx context.Context, bindings []ToolsetConfig
 		if pkg == nil {
 			return &ValidationError{Message: fmt.Sprintf("toolset %q is not a custom tool package or builtin toolset; only those accept config values", b.ToolsetName)}
 		}
-		if err := validateToolsetBindingValues(ctx, b.ToolsetName, pkg.ID, b.ConfigValues, repo); err != nil {
+		if err := validateToolsetBindingValues(ctx, b.ToolsetName, pkg.ID, b.ConfigValues, repo, models); err != nil {
 			return err
 		}
 	}

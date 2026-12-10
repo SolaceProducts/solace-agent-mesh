@@ -61,7 +61,7 @@ func TestBuildSTRRuntimeOptions_InvalidModelLogsButContinues(t *testing.T) {
 	}
 }
 
-func TestNewSTRWorker_PrefersHostViewServiceFromRuntime(t *testing.T) {
+func TestNewEmbeddedSTRWorker_PrefersHostViewServiceFromRuntime(t *testing.T) {
 	hostStore := volume.NewMemoryStore()
 	rt := runtime.NewRuntime(broker.NewDevBroker(), nil,
 		runtime.WithVolumes(hostStore),
@@ -72,16 +72,16 @@ func TestNewSTRWorker_PrefersHostViewServiceFromRuntime(t *testing.T) {
 		"volume_root": "/tmp/should-be-ignored-when-runtime-has-volumes",
 	})
 
-	worker, err := NewSTRWorker(rt.Services(), cfg)
+	worker, err := NewEmbeddedSTRWorker(rt.Services(), cfg)
 	if err != nil {
-		t.Fatalf("NewSTRWorker: %v", err)
+		t.Fatalf("NewEmbeddedSTRWorker: %v", err)
 	}
 	if got := worker.VolumeService(); got != hostStore {
 		t.Errorf("worker.VolumeService() = %p, want runtime-registered host store %p", got, hostStore)
 	}
 }
 
-func TestNewSTRWorker_ConstructsDirectoryStoreWhenNoRuntimeService(t *testing.T) {
+func TestNewEmbeddedSTRWorker_ConstructsDirectoryStoreWhenNoRuntimeService(t *testing.T) {
 	rt := runtime.NewRuntime(broker.NewDevBroker(), nil)
 
 	volumeRoot := t.TempDir()
@@ -90,9 +90,9 @@ func TestNewSTRWorker_ConstructsDirectoryStoreWhenNoRuntimeService(t *testing.T)
 		"volume_root": volumeRoot,
 	})
 
-	worker, err := NewSTRWorker(rt.Services(), cfg)
+	worker, err := NewEmbeddedSTRWorker(rt.Services(), cfg)
 	if err != nil {
-		t.Fatalf("NewSTRWorker: %v", err)
+		t.Fatalf("NewEmbeddedSTRWorker: %v", err)
 	}
 	if worker.VolumeService() == nil {
 		t.Fatal("expected DirectoryStore fallback, got nil")

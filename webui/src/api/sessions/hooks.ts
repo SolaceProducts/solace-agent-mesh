@@ -4,7 +4,7 @@
 // included in the LICENSE file.
 
 import { useEffect, useMemo } from "react";
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, skipToken, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import type { ModelConfig } from "@/api/models/types";
 import { modelsApi } from "@/api/models/versioned";
@@ -49,25 +49,60 @@ function coalescedHandler(invalidate: () => void): { handler: () => void; cancel
     return { handler, cancel };
 }
 
-export function useRecentSessions(maxItems: number = MAX_RECENT_CHATS, agentId?: string) {
-    const queryClient = useQueryClient();
-    const userId = useCacheUserId();
+interface RecentsListener {
+    subscribers: number;
+    detach: () => void;
+}
 
-    useEffect(() => {
-        const { handler, cancel } = coalescedHandler(() => {
-            queryClient.invalidateQueries({ queryKey: sessionKeys.recents(userId) });
-        });
+const recentsListeners = new WeakMap<QueryClient, Map<string, RecentsListener>>();
 
-        SESSION_LIST_EVENTS.forEach(e => globalThis.addEventListener(e, handler));
-        return () => {
+function subscribeToRecentsEvents(queryClient: QueryClient, userId: ReturnType<typeof useCacheUserId>): () => void {
+    const queryKey = sessionKeys.recents(userId);
+    const listenerKey = JSON.stringify(queryKey);
+    const listenersForClient = recentsListeners.get(queryClient) ?? new Map<string, RecentsListener>();
+    recentsListeners.set(queryClient, listenersForClient);
+
+    const existing = listenersForClient.get(listenerKey);
+    const listener = existing ?? attachRecentsListener(queryClient, queryKey);
+    listener.subscribers += 1;
+    listenersForClient.set(listenerKey, listener);
+
+    return () => {
+        listener.subscribers -= 1;
+        if (listener.subscribers > 0) return;
+        listener.detach();
+        listenersForClient.delete(listenerKey);
+    };
+}
+
+function attachRecentsListener(queryClient: QueryClient, queryKey: ReturnType<typeof sessionKeys.recents>): RecentsListener {
+    const { handler, cancel } = coalescedHandler(() => {
+        queryClient.invalidateQueries({ queryKey });
+    });
+    SESSION_LIST_EVENTS.forEach(e => globalThis.addEventListener(e, handler));
+    return {
+        subscribers: 0,
+        detach: () => {
             SESSION_LIST_EVENTS.forEach(e => globalThis.removeEventListener(e, handler));
             cancel();
-        };
-    }, [maxItems, agentId, queryClient, userId]);
+        },
+    };
+}
+
+export function useRecentSessions(maxItems: number = MAX_RECENT_CHATS, agentId?: string, options?: { enabled?: boolean }) {
+    const queryClient = useQueryClient();
+    const userId = useCacheUserId();
+    const enabled = options?.enabled ?? true;
+
+    useEffect(() => {
+        if (!enabled) return;
+        return subscribeToRecentsEvents(queryClient, userId);
+    }, [queryClient, userId, enabled]);
 
     return useQuery({
         queryKey: sessionKeys.recent(userId, maxItems, agentId),
         queryFn: () => sessionService.getRecentSessions(maxItems, agentId),
+        enabled,
     });
 }
 
@@ -179,5 +214,28 @@ export function useCompactSession(sessionId: string) {
             queryClient.invalidateQueries({ queryKey: sessionKeys.chatTasks(sessionId) });
             queryClient.invalidateQueries({ queryKey: [...sessionKeys.detail(sessionId), "context-usage"] });
         },
+    });
+}
+
+export function useSessionDetail(sessionId: string, options?: { enabled?: boolean }) {
+    const queryClient = useQueryClient();
+
+    useEffect(() => {
+        if (!sessionId) return;
+        const { handler, cancel } = coalescedHandler(() => {
+            queryClient.invalidateQueries({ queryKey: sessionKeys.detail(sessionId), exact: true });
+        });
+        SESSION_LIST_EVENTS.forEach(e => globalThis.addEventListener(e, handler));
+        return () => {
+            SESSION_LIST_EVENTS.forEach(e => globalThis.removeEventListener(e, handler));
+            cancel();
+        };
+    }, [sessionId, queryClient]);
+
+    return useQuery({
+        queryKey: sessionKeys.detail(sessionId),
+        queryFn: sessionId && (options?.enabled ?? true) ? () => sessionService.getSession(sessionId) : skipToken,
+        retry: false,
+        staleTime: 60_000,
     });
 }

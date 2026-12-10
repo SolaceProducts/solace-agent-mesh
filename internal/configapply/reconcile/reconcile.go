@@ -663,12 +663,17 @@ func planAllAgents(ctx context.Context, c *Client, m *manifest.Manifest, r *reso
 	if out.Toolsets != nil {
 		reg.SetDesiredToolsets(toolsetNamesFromPlan(out.Toolsets))
 	}
+	modelRefs, err := modelRefNamerForPlan(ctx, c, "agents", out)
+	if err != nil {
+		return err
+	}
 	hooks := translate.AgentHooks{
 		LookupSkillID:       reg.LookupSkillID,
 		LookupConnectorID:   reg.LookupConnectorID,
 		ValidateToolset:     reg.ValidateToolset,
 		LookupSkillName:     reg.LookupSkillName,
 		LookupConnectorName: reg.LookupConnectorName,
+		NameModelRefs:       modelRefs.NameAll,
 	}
 	actual, err := c.ListAgentsWithSkillConfigs(ctx)
 	if err != nil {
@@ -679,6 +684,7 @@ func planAllAgents(ctx context.Context, c *Client, m *manifest.Manifest, r *reso
 		return err
 	}
 	ap.noteClears()
+	out.Warnings = append(out.Warnings, repoModelIDWarnings("agent", desired, modelRefs.IDRef)...)
 	out.Agents = ap
 	return nil
 }
@@ -839,10 +845,15 @@ func planAllEval(ctx context.Context, c *Client, m *manifest.Manifest, r *resolv
 			return err
 		}
 		evalRegLoaded = true
-		ep, err := planEvaluators(desired, evaluatorsActual)
+		modelRefs, err := modelRefNamerForPlan(ctx, c, "evaluators", out)
 		if err != nil {
 			return err
 		}
+		ep, err := planEvaluators(desired, evaluatorsActual, modelRefs)
+		if err != nil {
+			return err
+		}
+		out.Warnings = append(out.Warnings, repoModelIDWarnings("evaluator", desired, modelRefs.IDRef)...)
 		out.Evaluators = ep
 	}
 	if _, declared := m.Resources["experiments"]; !declared {
@@ -870,6 +881,8 @@ func planAllExperiments(ctx context.Context, c *Client, r *resolve.Resolver, out
 	}
 	hooks := evalExperimentHooks(datasetsActual, evaluatorsActual,
 		datasetCreateNameSet(out.Datasets), evaluatorCreateNameSet(out.Evaluators))
+	modelRefs := newExperimentModelRefs(func() ([]wire.ModelResponse, error) { return c.ListModels(ctx) }, modelCreateNameSet(out.Models))
+	hooks.LookupModelID, hooks.DescribeModel = modelRefs.lookupID, modelRefs.describe
 	actual, err := c.ListExperiments(ctx)
 	if err != nil {
 		return err
@@ -881,6 +894,8 @@ func planAllExperiments(ctx context.Context, c *Client, r *resolve.Resolver, out
 	if refErr := validateExperimentWorkflowRefs(ctx, c, r, changedExperiments(desired, xp)); refErr != nil {
 		return refErr
 	}
+	xp.modelsThisApplyCreates = modelRefs.pending
+	out.Warnings = append(out.Warnings, repoModelIDWarnings("experiment", desired, modelRefs.idRef)...)
 	out.Experiments = xp
 	return nil
 }
@@ -1024,14 +1039,17 @@ func Apply(ctx context.Context, t target.Target, repoRoot string, m *manifest.Ma
 
 func applyPlan(ctx context.Context, c *Client, plan *PlanResult, opts ApplyOptions, out *ApplyResult) error {
 	modelDeletes := &pendingModelDeletes{plan: plan.Models}
+	systemUserDeletes := &pendingSystemUserDeletes{plan: plan.SystemUsers}
 	if err := applyConfigSync(ctx, c, plan, opts, out, modelDeletes); err != nil {
 		modelDeletes.skip(opts, out.Models)
+		systemUserDeletes.skip(rbacApplyOptions(plan, opts), out)
 		return err
 	}
 	if !opts.NoDeploy {
 		runDeployments(ctx, c, opts, out)
 	}
 	modelDeletes.run(ctx, c, opts, out.Models)
+	systemUserDeletes.run(ctx, c, rbacApplyOptions(plan, opts), out)
 	return nil
 }
 
@@ -1093,6 +1111,7 @@ func applyConfigSync(ctx context.Context, c *Client, plan *PlanResult, opts Appl
 	if plan.LinkAgents != nil {
 		out.LinkAgents = applyLinkAgentDeletes(ctx, c, plan.LinkAgents, opts)
 	}
+	applyServiceAccountUpserts(ctx, c, plan, opts, out)
 	if plan.Gateways != nil {
 		out.Gateways = applyGatewayUpserts(ctx, c, plan.Gateways)
 	}
@@ -1119,7 +1138,7 @@ func applyConfigSync(ctx context.Context, c *Client, plan *PlanResult, opts Appl
 	}
 	applyRBACPhase(ctx, c, plan, opts, out)
 	if plan.Experiments != nil {
-		if plan.Datasets != nil || plan.Evaluators != nil {
+		if plan.Datasets != nil || plan.Evaluators != nil || len(plan.Experiments.modelsThisApplyCreates) > 0 {
 			if err := resolvePlaceholderExperimentRefs(ctx, c, plan.Experiments); err != nil {
 				return fmt.Errorf("resolve experiment placeholders: %w", err)
 			}

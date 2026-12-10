@@ -7,14 +7,16 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { RefreshCw } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 
-import { useAgentCards } from "@/api/agent-cards/hooks";
 import { useAllArtifacts } from "@/api/artifacts/hooks";
+import { useTaskCosts } from "@/api/taskCosts";
 import { isTaskRunning, useActivityTasks } from "@/api/tasks";
 
 import { useChatContext, useTaskContext, useUserContext } from "@/providers/contexts";
 import { useTaskActivityEvents } from "@/providers/task/useTaskActivityEvents";
 
-import { ACTIVITY_MONITOR_DISPLAY_NAME, canActivityMonitorReadTask, hasTenantOrTraceReach, resolveActivityMonitor } from "@/utils/activityMonitor";
+import { useActivityMonitorChat } from "@/hooks/useActivityMonitorChat";
+
+import { ACTIVITY_MONITOR_DISPLAY_NAME, canActivityMonitorReadTask, hasTenantOrTraceReach } from "@/utils/activityMonitor";
 
 import { processTaskForVisualization } from "@/features/activities/taskVisualizerProcessor";
 
@@ -81,6 +83,7 @@ export const ActivitiesPage: React.FC = () => {
         error: restTasksError,
         refetch: refetchRestTasks,
     } = useActivityTasks({ userId: ownerUserId, search: search || undefined, enabled: capabilitiesLoaded, pollWhileOpen: true });
+    const { costs: taskCosts, refetch: refetchTaskCosts } = useTaskCosts(restTasks, capabilitiesLoaded);
     const [refreshing, setRefreshing] = useState(false);
 
     const tasksById = useMemo(() => {
@@ -114,19 +117,18 @@ export const ActivitiesPage: React.FC = () => {
 
     const handleViewArtifact = useCallback((artifact: ArtifactInfo, version?: number) => viewArtifactHandler(artifact, version, chatContextRef.current, navigate), [navigate]);
 
-    const { data: agentCards, isError: agentCardsUnavailable } = useAgentCards();
-    const activityMonitor = resolveActivityMonitor(agentCards);
+    const { startChat, agentCardsUnavailable } = useActivityMonitorChat();
     const askAiFor = useCallback(
         (task: TaskFE): AskAiAction | undefined =>
-            activityMonitor
+            startChat
                 ? {
                       canStart: canActivityMonitorReadTask(task.userId, username, scopes),
-                      onStart: () => navigate("/chat", { state: { promptText: buildTaskTracePrefill(task), groupId: `activity-trace-${task.taskId}`, groupName: ACTIVITY_MONITOR_DISPLAY_NAME, agentName: activityMonitor.name } }),
+                      onStart: () => startChat(buildTaskTracePrefill(task), { id: `activity-trace-${task.taskId}`, name: ACTIVITY_MONITOR_DISPLAY_NAME }),
                   }
                 : agentCardsUnavailable
                   ? AGENT_LIST_UNAVAILABLE_ACTION
                   : undefined,
-        [activityMonitor, agentCardsUnavailable, username, scopes, navigate]
+        [startChat, agentCardsUnavailable, username, scopes]
     );
 
     const toggleSessionExpansion = (sessionKey: string) => setExpandedSessionKeys(prev => toggleMember(prev, sessionKey));
@@ -311,7 +313,7 @@ export const ActivitiesPage: React.FC = () => {
 
     const refreshTasks = () => {
         setRefreshing(true);
-        void refetchRestTasks().finally(() => setRefreshing(false));
+        void Promise.all([refetchRestTasks(), refetchTaskCosts()]).finally(() => setRefreshing(false));
     };
     const refreshButton = (
         <Button key="refresh" variant="ghost" className="px-3 sm:px-4" onClick={refreshTasks} disabled={refreshing} title="Refresh tasks" data-testid="refresh-tasks">
@@ -359,6 +361,7 @@ export const ActivitiesPage: React.FC = () => {
                                         expandedTaskIds={expandedParentTaskIds}
                                         onToggleExpand={toggleTaskExpansion}
                                         framed={!showDetailPanel}
+                                        taskCosts={taskCosts}
                                     />
                                 )}
                             </div>

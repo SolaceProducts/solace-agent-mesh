@@ -101,6 +101,7 @@ func ragUpdates(t *testing.T, brk *capturingBroker) []ragUpdate {
 }
 
 func TestTwoWebSearchToolNodesNumberTheirCitationsApart(t *testing.T) {
+	t.Parallel()
 	srv := newMockSearchProviders(t)
 	nodes := []*NodeConfig{
 		{ID: "google", Type: "tool", ToolName: "web_search_google", Input: map[string]any{"query": "first"}},
@@ -139,6 +140,7 @@ func TestTwoWebSearchToolNodesNumberTheirCitationsApart(t *testing.T) {
 }
 
 func TestReconstructedExecutionContinuesTheSearchTurns(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{Name: "wf", Namespace: "ns"}
 	w := newTestWorkflowInstance(cfg, &stubServices{brk: stubBroker{}})
 	w.ctx = t.Context()

@@ -47,6 +47,7 @@ export const getEmptyResponses = (urls: string[]) => {
 export const withDefaults = (...handlers: RequestHandler[]): RequestHandler[] => [...handlers, ...defaultHandlers];
 
 export const defaultHandlers: RequestHandler[] = [
+    http.get("*/api/internal/platform/modelCatalog/entry", () => HttpResponse.json({ message: "The model catalog has no entry for this model", errorId: "story-catalog-miss" }, { status: 404 })),
     http.get("*/api/v1/config", () => {
         return HttpResponse.json({});
     }),
@@ -88,6 +89,22 @@ export const defaultHandlers: RequestHandler[] = [
             paginatedResponse([
                 { id: "6dbe83db-3549-4d99-b4fb-c3aea7b75219", sub: "system:default", name: "default", displayName: "Default", roleIds: ["system_agent_invoke"] },
                 { id: "5f1c2d3e-4b5a-6c7d-8e9f-0a1b2c3d4e5f", sub: "system:helpdesk", name: "helpdesk", displayName: "Helpdesk", roleIds: [] },
+            ])
+        )
+    ),
+    http.get("*/api/internal/platform/runAsAccounts", () =>
+        HttpResponse.json(
+            paginatedResponse([
+                { name: "default", sub: "system:default", displayName: "Default", isDefault: true },
+                { name: "helpdesk", sub: "system:helpdesk", displayName: "Helpdesk", isDefault: false },
+            ])
+        )
+    ),
+    http.get("*/api/internal/platform/evaluations/runAsAccounts", () =>
+        HttpResponse.json(
+            paginatedResponse([
+                { name: "eval", sub: "system:eval", displayName: "Eval", isDefault: true },
+                { name: "helpdesk", sub: "system:helpdesk", displayName: "Helpdesk", isDefault: false },
             ])
         )
     ),

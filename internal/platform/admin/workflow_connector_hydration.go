@@ -561,13 +561,16 @@ func selectAPIConnectorToolName(conn *store.Connector, names []string, sel strin
 	return "", fmt.Errorf("connector %q emits no tool named %q; available: %s", conn.Name, sel, strings.Join(names, ", "))
 }
 
-func connectorIsAgentOnly(connType string) bool {
-	return connType == webSearchConnectorType
+func connectorIsAgentOnly(connType, subtype string) bool {
+	return connType == webSearchConnectorType || isAWSContextConnector(connType, subtype)
 }
 
 func refuseAgentOnlyConnector(conn *store.Connector) error {
-	if !connectorIsAgentOnly(conn.Type) {
+	if !connectorIsAgentOnly(conn.Type, derefStr(conn.Subtype)) {
 		return nil
+	}
+	if isAWSContextConnector(conn.Type, derefStr(conn.Subtype)) {
+		return fmt.Errorf("AWS Context connector %q is available only to agents; use an agent node whose agent has the connector assigned", conn.Name)
 	}
 	return fmt.Errorf("connector %q is a Web Search connector, which is %s", conn.Name, reasonAgentNodeOnly)
 }

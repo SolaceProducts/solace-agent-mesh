@@ -6,10 +6,17 @@
 package exporters
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
+
+	"github.com/SolaceProducts/solace-agent-mesh/internal/logging"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/observability/tracing"
 )
 
 const (
@@ -25,6 +32,8 @@ const (
 
 const TypeOTLP = "otlp"
 
+const DefaultSampleRatio = 1.0
+
 const (
 	DefaultLogLevel    = "INFO"
 	DefaultTimeoutSec  = 10
@@ -38,14 +47,24 @@ var (
 		"protocol": {},
 	}
 	optionalFields = map[string]struct{}{
-		"metrics":          {},
-		"logs":             {},
-		"log_level":        {},
-		"headers":          {},
-		"timeout":          {},
-		"compression":      {},
-		"insecure":         {},
-		"certificate_file": {},
+		"metrics":                 {},
+		"logs":                    {},
+		"traces":                  {},
+		"capture_content":         {},
+		"content_max_bytes":       {},
+		"user_id_mode":            {},
+		"user_id_salt":            {},
+		"sample_ratio":            {},
+		"propagate_trace_context": {},
+		"langsmith_attributes":    {},
+		"inbound_trace_context":   {},
+		"broker_trace_context":    {},
+		"log_level":               {},
+		"headers":                 {},
+		"timeout":                 {},
+		"compression":             {},
+		"insecure":                {},
+		"certificate_file":        {},
 	}
 	validProtocols = map[string]struct{}{
 		ProtocolHTTP: {},
@@ -55,6 +74,15 @@ var (
 		CompressionNone:    {},
 		CompressionGzip:    {},
 		CompressionDeflate: {},
+	}
+	validUserIDModes = map[string]struct{}{
+		string(tracing.UserIDModeRaw):    {},
+		string(tracing.UserIDModeHashed): {},
+		string(tracing.UserIDModeOmit):   {},
+	}
+	validInboundModes = map[string]struct{}{
+		string(tracing.InboundModeParent): {},
+		string(tracing.InboundModeLink):   {},
 	}
 	validLogLevels = map[string]struct{}{
 		"DEBUG":    {},
@@ -66,17 +94,28 @@ var (
 )
 
 type ExporterConfig struct {
-	Type            string
-	Endpoint        string
-	Protocol        string
-	Metrics         bool
-	Logs            bool
-	LogLevel        string
-	Headers         map[string]string
-	Timeout         float64
-	Compression     string
-	Insecure        bool
-	CertificateFile string
+	Type                  string
+	Endpoint              string
+	Protocol              string
+	Metrics               bool
+	Logs                  bool
+	Traces                bool
+	CaptureContent        bool
+	ContentMaxBytes       int
+	UserIDMode            string
+	UserIDSalt            RedactedString
+	SampleRatio           float64
+	PropagateTraceContext bool
+	LangSmithAttrs        LangSmithAttributes
+	InboundTraceContext   tracing.InboundMode
+	BrokerTraceContext    bool
+	TraceConfigError      error
+	LogLevel              string
+	Headers               map[string]string
+	Timeout               float64
+	Compression           string
+	Insecure              bool
+	CertificateFile       string
 }
 
 func ParseExporters(raw map[string]any, logger *slog.Logger) []ExporterConfig {
@@ -108,11 +147,31 @@ func ParseExporters(raw map[string]any, logger *slog.Logger) []ExporterConfig {
 		}
 		cfg, err := ValidateExporterConfig(m, logger)
 		if err != nil {
-			logger.Error("invalid exporter config",
-				"index", idx,
-				"endpoint", stringOr(m["endpoint"], "unknown"),
-				"error", err)
-			continue
+			var traceErr *TraceSettingsError
+			isTraceErr := errors.As(err, &traceErr)
+			if isTraceErr && !tracesEnabled(m) {
+				logger.Warn("exporter entry has invalid trace settings; traces are off, so metrics and logs still export",
+					"index", idx,
+					"endpoint", logging.RedactURL(stringOr(m["endpoint"], "unknown")),
+					"error", err)
+			} else {
+				logger.Error("invalid exporter config",
+					"index", idx,
+					"endpoint", logging.RedactURL(stringOr(m["endpoint"], "unknown")),
+					"error", err)
+			}
+			if isTraceErr {
+				cfg.TraceConfigError = err
+				cfg.UserIDSalt = ""
+			} else if tracesEnabled(m) {
+				cfg = ExporterConfig{
+					Endpoint:         stringOr(m["endpoint"], "unknown"),
+					Traces:           true,
+					TraceConfigError: err,
+				}
+			} else {
+				continue
+			}
 		}
 		out = append(out, cfg)
 	}
@@ -150,23 +209,21 @@ func ValidateExporterConfig(raw map[string]any, logger *slog.Logger) (ExporterCo
 	}
 	cfg.Protocol = protocol
 
-	if v, present := raw["metrics"]; present {
-		b, ok := v.(bool)
-		if !ok {
-			return cfg, fmt.Errorf("'metrics' must be a boolean, got: %T", v)
+	for _, f := range []struct {
+		key string
+		dst *bool
+	}{
+		{"metrics", &cfg.Metrics},
+		{"logs", &cfg.Logs},
+		{"traces", &cfg.Traces},
+	} {
+		if err := setBool(raw, f.key, f.dst); err != nil {
+			return cfg, err
 		}
-		cfg.Metrics = b
 	}
-	if v, present := raw["logs"]; present {
-		b, ok := v.(bool)
-		if !ok {
-			return cfg, fmt.Errorf("'logs' must be a boolean, got: %T", v)
-		}
-		cfg.Logs = b
-	}
-	if !cfg.Metrics && !cfg.Logs {
-		logger.Warn("exporter configured with both metrics and logs disabled — will be a no-op",
-			"endpoint", cfg.Endpoint)
+	if !cfg.Metrics && !cfg.Logs && !cfg.Traces {
+		logger.Warn("exporter configured with metrics, logs and traces all disabled — will be a no-op",
+			"endpoint", logging.RedactURL(cfg.Endpoint))
 	}
 
 	cfg.LogLevel = DefaultLogLevel
@@ -238,11 +295,194 @@ func ValidateExporterConfig(raw map[string]any, logger *slog.Logger) (ExporterCo
 		return cfg, fmt.Errorf("'insecure: true' and 'certificate_file' are mutually exclusive")
 	}
 
+	warnTLSMisconfiguration(cfg, logger)
+
 	if unknown := unknownFields(raw); len(unknown) > 0 {
 		logger.Warn("unknown exporter config fields will be ignored", "fields", unknown)
 	}
 
+	if err := parseTraceSettings(raw, &cfg); err != nil {
+		return cfg, &TraceSettingsError{Err: err}
+	}
+
 	return cfg, nil
+}
+
+func parseTraceSettings(raw map[string]any, cfg *ExporterConfig) error {
+	if err := setBool(raw, "capture_content", &cfg.CaptureContent); err != nil {
+		return err
+	}
+	maxBytes, err := parseContentMaxBytes(raw)
+	if err != nil {
+		return err
+	}
+	cfg.ContentMaxBytes = maxBytes
+	sampleRatio, err := parseSampleRatio(raw)
+	if err != nil {
+		return err
+	}
+	cfg.SampleRatio = sampleRatio
+	propagate, err := parsePropagateTraceContext(raw)
+	if err != nil {
+		return err
+	}
+	cfg.PropagateTraceContext = propagate
+	langSmith, err := parseLangSmithAttributes(raw)
+	if err != nil {
+		return err
+	}
+	cfg.LangSmithAttrs = langSmith
+	inbound, err := parseInboundTraceContext(raw)
+	if err != nil {
+		return err
+	}
+	cfg.InboundTraceContext = inbound
+	if err := setBool(raw, "broker_trace_context", &cfg.BrokerTraceContext); err != nil {
+		return err
+	}
+	return parseUserID(raw, cfg)
+}
+
+func parseInboundTraceContext(raw map[string]any) (tracing.InboundMode, error) {
+	v, present := raw["inbound_trace_context"]
+	if !present {
+		return tracing.DefaultInboundMode, nil
+	}
+	s, ok := v.(string)
+	if _, valid := validInboundModes[s]; !ok || !valid {
+		return "", fmt.Errorf("'inbound_trace_context' must be one of %v, got: %v", sortedKeys(validInboundModes), v)
+	}
+	return tracing.InboundMode(s), nil
+}
+
+func parseLangSmithAttributes(raw map[string]any) (LangSmithAttributes, error) {
+	v, present := raw["langsmith_attributes"]
+	if !present {
+		return LangSmithAttributesAuto, nil
+	}
+	switch val := v.(type) {
+	case bool:
+		if val {
+			return LangSmithAttributesOn, nil
+		}
+		return LangSmithAttributesOff, nil
+	case string:
+		if val == string(LangSmithAttributesAuto) {
+			return LangSmithAttributesAuto, nil
+		}
+	}
+	return "", fmt.Errorf("'langsmith_attributes' must be true, false or %q, got: %v", LangSmithAttributesAuto, v)
+}
+
+func tracesEnabled(raw map[string]any) bool {
+	v, present := raw["traces"]
+	return present && v != false
+}
+
+type RedactedString string
+
+const redactedPlaceholder = "[redacted]"
+
+func (r RedactedString) String() string {
+	if r == "" {
+		return ""
+	}
+	return redactedPlaceholder
+}
+
+func (r RedactedString) GoString() string { return strconv.Quote(r.String()) }
+
+func (r RedactedString) MarshalJSON() ([]byte, error) {
+	return json.Marshal(r.String())
+}
+
+func (r RedactedString) LogValue() slog.Value { return slog.StringValue(r.String()) }
+
+type TraceSettingsError struct{ Err error }
+
+func (e *TraceSettingsError) Error() string { return e.Err.Error() }
+
+func (e *TraceSettingsError) Unwrap() error { return e.Err }
+
+func setBool(raw map[string]any, key string, dst *bool) error {
+	v, present := raw[key]
+	if !present {
+		return nil
+	}
+	b, ok := v.(bool)
+	if !ok {
+		return fmt.Errorf("'%s' must be a boolean, got: %T", key, v)
+	}
+	*dst = b
+	return nil
+}
+
+func parseContentMaxBytes(raw map[string]any) (int, error) {
+	v, present := raw["content_max_bytes"]
+	if !present {
+		return tracing.DefaultContentMaxBytes, nil
+	}
+	f, ok := toFloat(v)
+	if !ok || f <= 0 || f != float64(int(f)) {
+		return 0, fmt.Errorf("'content_max_bytes' must be a positive integer, got: %v", v)
+	}
+	return int(f), nil
+}
+
+func parseSampleRatio(raw map[string]any) (float64, error) {
+	v, present := raw["sample_ratio"]
+	if !present {
+		return DefaultSampleRatio, nil
+	}
+	f, ok := toFloat(v)
+	if !ok || math.IsNaN(f) || f < 0 || f > 1 {
+		return 0, fmt.Errorf("'sample_ratio' must be a number between 0 and 1, got: %v", v)
+	}
+	return f, nil
+}
+
+func parsePropagateTraceContext(raw map[string]any) (bool, error) {
+	propagate := true
+	err := setBool(raw, "propagate_trace_context", &propagate)
+	return propagate, err
+}
+
+func parseUserID(raw map[string]any, cfg *ExporterConfig) error {
+	cfg.UserIDMode = string(tracing.UserIDModeRaw)
+	if v, present := raw["user_id_mode"]; present {
+		s, ok := v.(string)
+		if !ok {
+			return fmt.Errorf("'user_id_mode' must be a string, got: %T", v)
+		}
+		if _, ok := validUserIDModes[s]; !ok {
+			return fmt.Errorf("'user_id_mode' must be one of %v (the configured value of %d bytes is not valid)", sortedKeys(validUserIDModes), len(s))
+		}
+		cfg.UserIDMode = s
+	}
+	if v, present := raw["user_id_salt"]; present {
+		s, ok := v.(string)
+		if !ok {
+			return fmt.Errorf("'user_id_salt' must be a string, got: %T", v)
+		}
+		cfg.UserIDSalt = RedactedString(s)
+	}
+	if cfg.UserIDMode == string(tracing.UserIDModeHashed) && len(cfg.UserIDSalt) < tracing.MinUserIDSaltBytes {
+		return fmt.Errorf("'user_id_salt' must be at least %d bytes when 'user_id_mode' is %q", tracing.MinUserIDSaltBytes, tracing.UserIDModeHashed)
+	}
+	return nil
+}
+
+func (c ExporterConfig) LogValue() slog.Value {
+	return slog.StringValue(c.String())
+}
+
+func (c ExporterConfig) String() string {
+	salt := ""
+	if c.UserIDSalt != "" {
+		salt = redactedPlaceholder
+	}
+	return fmt.Sprintf("ExporterConfig{Type:%s Endpoint:%s Protocol:%s Traces:%t CaptureContent:%t UserIDMode:%s UserIDSalt:%s SampleRatio:%g PropagateTraceContext:%t LangSmithAttributes:%s}",
+		c.Type, c.Endpoint, c.Protocol, c.Traces, c.CaptureContent, c.UserIDMode, salt, c.SampleRatio, c.PropagateTraceContext, c.LangSmithAttrs.normalized())
 }
 
 func missingRequired(raw map[string]any) []string {

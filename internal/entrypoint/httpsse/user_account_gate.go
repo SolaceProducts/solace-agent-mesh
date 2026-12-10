@@ -6,6 +6,7 @@
 package httpsse
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/auth"
@@ -29,15 +30,18 @@ func requireUserAccount(message string, next http.HandlerFunc) http.HandlerFunc 
 }
 
 func isMachineCaller(r *http.Request) bool {
-	identity, ok := auth.SubjectFromContext(r.Context())
+	return isMachineCallerCtx(r.Context())
+}
+
+func isMachineCallerCtx(ctx context.Context) bool {
+	identity, ok := auth.SubjectFromContext(ctx)
 	return ok && identity != nil &&
 		(identity.IsAPIKey() || rbac.IsSystemPrincipal(identity.UserID()))
 }
 
-func writeEmailRequired(w http.ResponseWriter, userID string) {
+func notOwnerSnapshotMessage(userID string) string {
 	if rbac.IsSystemPrincipal(userID) {
-		writeError(w, http.StatusForbidden, msgShareLinksNeedUserAccount)
-		return
+		return msgShareLinksNeedUserAccount
 	}
-	writeError(w, http.StatusUnauthorized, "Email required")
+	return errOnlyOwnerUpdatesSnapshot
 }

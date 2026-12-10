@@ -8,6 +8,8 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"runtime"
+	"slices"
 	"testing"
 	"time"
 
@@ -97,7 +99,10 @@ func TestScheduledTaskRepo_Update(t *testing.T) {
 	ctx := t.Context()
 
 	task := newTestScheduledTask(tid("st-002"), "ns1", "hourly-check")
-	_ = repo.Create(ctx, task)
+	if err := repo.Create(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	waitForClockPast(t, task.CreatedAt)
 
 	err := repo.Update(ctx, tid("st-002"), map[string]any{
 		"name":                "renamed-check",
@@ -116,6 +121,17 @@ func TestScheduledTaskRepo_Update(t *testing.T) {
 	}
 	if got.UpdatedAt <= got.CreatedAt {
 		t.Error("expected updated_at > created_at after update")
+	}
+}
+
+func waitForClockPast(t *testing.T, unixMilli int64) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().UnixMilli() <= unixMilli {
+		if time.Now().After(deadline) {
+			t.Fatalf("clock did not pass %d ms within 2s", unixMilli)
+		}
+		runtime.Gosched()
 	}
 }
 
@@ -645,6 +661,39 @@ func TestScheduledTaskRepo_DeleteOldestExecutions(t *testing.T) {
 	}
 	if remaining[1].ID != tid("exec-d-3") {
 		t.Errorf("second = %s, want exec-d-3", remaining[1].ID)
+	}
+}
+
+func TestScheduledTaskRepo_DeleteOldestExecutions_NeverPrunesUnfinishedRuns(t *testing.T) {
+	repo := NewScheduledTaskRepo(newTestDB(t))
+	ctx := t.Context()
+	taskID := tid("st-del-unfinished")
+	_ = repo.Create(ctx, newTestScheduledTask(taskID, "ns1", "del-unfinished-parent"))
+	statuses := []string{"pending", "running", "completed", "failed", "completed", "pending", "completed"}
+	baseTime := time.Now().UnixMilli()
+	for i, status := range statuses {
+		if err := repo.CreateExecution(ctx, &ScheduledTaskExecution{
+			ID: tid(fmt.Sprintf("exec-u-%d", i)), ScheduledTaskID: taskID, Status: status, ScheduledFor: baseTime + int64(i*1000),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	deleted, err := repo.DeleteOldestExecutions(ctx, taskID, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	remaining, _ := repo.FindExecutionsByTask(ctx, taskID, 20, 0, nil, nil)
+	var got []string
+	for _, e := range remaining {
+		got = append(got, e.ID)
+	}
+	slices.Sort(got)
+	want := []string{tid("exec-u-0"), tid("exec-u-1"), tid("exec-u-5"), tid("exec-u-6")}
+	slices.Sort(want)
+	if deleted != 3 || !slices.Equal(got, want) {
+		t.Errorf("deleted = %d, remaining = %v; want the 3 finished runs outside the window gone and every pending or running run kept: %v", deleted, got, want)
 	}
 }
 

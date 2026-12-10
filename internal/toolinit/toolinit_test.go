@@ -17,6 +17,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/runtime"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/tool"
@@ -32,6 +35,7 @@ type testHost struct {
 	mu        sync.Mutex
 	subs      []Startable
 	auth      []string
+	authSwaps []string
 	authMCP   []string
 	authDereg []string
 }
@@ -57,6 +61,56 @@ func (h *testHost) RegisterAuthHandler(ah tool.AuthResponseHandler) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.auth = append(h.auth, ah.CredentialKey())
+}
+
+func (h *testHost) SwapAuthHandler(previous, next tool.AuthResponseHandler) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.authSwaps = append(h.authSwaps, credentialKeyOf(previous)+"->"+credentialKeyOf(next))
+}
+
+type keyOnlyAuthHandler struct{ key string }
+
+func (h *keyOnlyAuthHandler) CredentialKey() string { return h.key }
+
+func (*keyOnlyAuthHandler) HandleAuthResponse(context.Context, *a2a.AuthResponseData, *tool.Context) error {
+	return nil
+}
+
+func TestARemoteToolAuthSwapReachesTheHostAsOneSwap(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name         string
+		previousKeys []string
+		nextKeys     []string
+		wantSwaps    []string
+	}{
+		{name: "the first init declares auth", nextKeys: []string{"reports"}, wantSwaps: []string{"->reports"}},
+		{name: "a re-init moves to another key", previousKeys: []string{"reports"}, nextKeys: []string{"reports_v2"}, wantSwaps: []string{"reports->reports_v2"}},
+		{name: "a re-init drops the auth declaration", previousKeys: []string{"reports"}, wantSwaps: []string{"reports->"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			host := newTestHost("agent")
+			var previous, next tool.AuthResponseHandler
+			for _, key := range tt.previousKeys {
+				previous = &keyOnlyAuthHandler{key: key}
+			}
+			for _, key := range tt.nextKeys {
+				next = &keyOnlyAuthHandler{key: key}
+			}
+
+			buildAuthNotifier(host, "report_tool", slog.Default())(previous, next)
+
+			if diff := cmp.Diff(tt.wantSwaps, host.authSwaps); diff != "" {
+				t.Errorf("swaps (-want +got):\n%s", diff)
+			}
+			if len(host.auth) != 0 || len(host.authDereg) != 0 {
+				t.Errorf("registered %v and deregistered %v, want only the swap", host.auth, host.authDereg)
+			}
+		})
+	}
 }
 
 func (h *testHost) DeregisterAuthHandler(credentialKey string) {
@@ -818,6 +872,34 @@ func TestRenamedBuiltinTool_UnscopedStaysUnscoped(t *testing.T) {
 	}
 }
 
+type kindedBuiltinFake struct {
+	tool.BuiltinTool
+	kind tool.Kind
+}
+
+func (k kindedBuiltinFake) ToolKind() tool.Kind { return k.kind }
+
+func TestRenamedBuiltinTool_ReportsItsInnerToolKind(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		inner tool.BuiltinTool
+		want  tool.Kind
+	}{
+		{"a built-in that reports no kind", LookupBuiltinTool("get_current_time", nil, Options{}), tool.KindBuiltin},
+		{"an inner tool that reports a kind", kindedBuiltinFake{BuiltinTool: LookupBuiltinTool("get_current_time", nil, Options{}), kind: tool.KindFunction}, tool.KindFunction},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			renamed := &renamedBuiltinTool{BuiltinTool: tc.inner, name: "my-skill:get_current_time"}
+			if got := tool.KindOf(renamed); got != tc.want {
+				t.Errorf("KindOf(renamed) = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 type resultSchemaBuiltinFake struct {
 	tool.BuiltinTool
 	schema *tool.JSONSchema
@@ -1214,5 +1296,16 @@ func TestRegisterOneToolEntry_AnInvalidEntryIsNotRetried(t *testing.T) {
 		if _, err := RegisterOneToolEntry(host, entry, exec, Options{}, slog.Default()); err == nil || IsUnavailable(err) {
 			t.Errorf("entry %v: err = %v, want an error a retry cannot fix", entry, err)
 		}
+	}
+}
+
+func TestRenamedBuiltinTool_KeepsTheAgentMemoryMarker(t *testing.T) {
+	memory := &renamedBuiltinTool{BuiltinTool: LookupBuiltinTool("memory_save", nil, Options{}), name: "my-skill:memory_save"}
+	if !tool.IsAgentMemoryTool(memory) {
+		t.Error("a renamed memory tool is no longer recognised as a memory tool")
+	}
+	other := &renamedBuiltinTool{BuiltinTool: LookupBuiltinTool("get_current_time", nil, Options{}), name: "my-skill:get_current_time"}
+	if tool.IsAgentMemoryTool(other) {
+		t.Error("a renamed ordinary tool is recognised as a memory tool")
 	}
 }

@@ -12,6 +12,9 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
+
+	"github.com/SolaceProducts/solace-agent-mesh/internal/volumeslot"
 )
 
 func validateAdditionalConfigurationsTier2(raw, stored json.RawMessage, strict bool) (warnings []string, err error) {
@@ -28,13 +31,15 @@ func tier2WithOptionalBounds(raw, stored json.RawMessage, strict, checkBounds bo
 	}
 
 	var found extraConfigFindings
-	walkExtraConfigSchema(obj, agentExtraConfigSchema, "", &found)
+	walkExtraConfigSchema(obj, agentExtraConfigSchema, "", false, &found)
+	found.rules = append(found.rules, volumeSlotViolations(obj)...)
 	unknown := found.unknown
 	if !checkBounds {
 		found.rules = nil
 	}
-	blockingRules, carriedRules := splitByStoredValue(found.rules, obj, stored)
-	typeErrors := slices.Concat(found.typeErrors, blockingRules)
+	blockingTypeErrors, storedTypeErrors := splitByKeptWhenStored(found.typeErrors)
+	blockingRules, carriedRules := splitByStoredValue(slices.Concat(found.rules, storedTypeErrors), obj, stored)
+	typeErrors := slices.Concat(blockingTypeErrors, blockingRules)
 
 	if len(typeErrors) > 0 {
 		sort.Strings(typeErrors)
@@ -78,25 +83,60 @@ func tier2WithOptionalBounds(raw, stored json.RawMessage, strict, checkBounds bo
 	return warnings, nil
 }
 
+func volumeSlotViolations(obj map[string]any) []extraConfigRuleViolation {
+	raw, ok := obj[volumeSlotsKey].([]any)
+	if !ok {
+		return nil
+	}
+	_, problems := volumeslot.Parse(raw)
+	violations := make([]extraConfigRuleViolation, 0, len(problems))
+	for _, p := range problems {
+		violations = append(violations, extraConfigRuleViolation{
+			topKey:  volumeSlotsKey,
+			message: fmt.Sprintf("%s[%d].%s: %s", volumeSlotsKey, p.Index, p.Field, p.Message),
+		})
+	}
+	return violations
+}
+
+func splitByKeptWhenStored(typeErrors []extraConfigRuleViolation) (blocking []string, keptWhenStored []extraConfigRuleViolation) {
+	for _, v := range typeErrors {
+		if agentExtraConfigSchema[v.topKey].TypeErrorsKeptWhenStored {
+			keptWhenStored = append(keptWhenStored, v)
+			continue
+		}
+		blocking = append(blocking, v.message)
+	}
+	return blocking, keptWhenStored
+}
+
 type extraConfigFindings struct {
 	unknown    []string
-	typeErrors []string
+	typeErrors []extraConfigRuleViolation
 	rules      []extraConfigRuleViolation
 }
 
-func walkExtraConfigSchema(obj map[string]any, schema map[string]agentExtraConfigKey, path string, found *extraConfigFindings) {
+func (f *extraConfigFindings) addTypeError(path, message string) {
+	f.typeErrors = append(f.typeErrors, extraConfigRuleViolation{topKey: topLevelKey(path), message: message})
+}
+
+func walkExtraConfigSchema(obj map[string]any, schema map[string]agentExtraConfigKey, path string, closed bool, found *extraConfigFindings) {
 	for key, val := range obj {
 		fullPath := key
 		if path != "" {
 			fullPath = path + "." + key
 		}
 		entry, recognised := schema[key]
+		if !recognised && closed {
+			found.addTypeError(fullPath, fmt.Sprintf("%s: is not a supported key; the agent refuses to load with it", fullPath))
+			continue
+		}
 		if !recognised {
 			found.unknown = append(found.unknown, fullPath)
 			continue
 		}
 		if msg := checkExtraConfigType(entry, val, fullPath); msg != "" {
-			found.typeErrors = append(found.typeErrors, msg)
+			found.addTypeError(fullPath, msg)
 			continue
 		}
 		if msg := checkExtraConfigRule(entry, val, fullPath); msg != "" {
@@ -107,7 +147,14 @@ func walkExtraConfigSchema(obj map[string]any, schema map[string]agentExtraConfi
 			if !ok {
 				continue
 			}
-			walkExtraConfigSchema(child, entry.Nested, fullPath, found)
+			walkExtraConfigSchema(child, entry.Nested, fullPath, entry.Closed, found)
+			for nestedKey, nestedEntry := range entry.Nested {
+				if _, present := child[nestedKey]; nestedEntry.Required && !present {
+					found.rules = append(found.rules, extraConfigRuleViolation{
+						topKey: topLevelKey(fullPath), message: fmt.Sprintf("%s.%s: required", fullPath, nestedKey),
+					})
+				}
+			}
 		}
 		if entry.Type == extraTypeList && entry.Nested != nil {
 			arr, ok := val.([]any)
@@ -118,10 +165,10 @@ func walkExtraConfigSchema(obj map[string]any, schema map[string]agentExtraConfi
 				itemPath := fullPath + "[" + strconv.Itoa(i) + "]"
 				m, ok := item.(map[string]any)
 				if !ok {
-					found.typeErrors = append(found.typeErrors, fmt.Sprintf("%s: expected object, got %s", itemPath, jsonTypeName(item)))
+					found.addTypeError(itemPath, fmt.Sprintf("%s: expected object, got %s", itemPath, jsonTypeName(item)))
 					continue
 				}
-				walkExtraConfigSchema(m, entry.Nested, itemPath, found)
+				walkExtraConfigSchema(m, entry.Nested, itemPath, false, found)
 			}
 		}
 	}
@@ -181,8 +228,22 @@ func checkExtraConfigType(entry agentExtraConfigKey, val any, path string) strin
 }
 
 func checkExtraConfigRule(entry agentExtraConfigKey, val any, path string) string {
+	if s, isString := val.(string); isString && entry.NonEmpty && strings.TrimSpace(s) == "" {
+		return fmt.Sprintf("%s: must not be empty", path)
+	}
 	if f, isNumber := val.(float64); isNumber && entry.Type == extraTypeInt && entry.IntMin != nil && belowMinimum(f, *entry.IntMin) {
 		return fmt.Sprintf("%s: value %v is below minimum %d", path, f, *entry.IntMin)
+	}
+	if f, isNumber := val.(float64); isNumber && entry.Type == extraTypeInt && entry.IntMax != nil && f > float64(*entry.IntMax) {
+		return fmt.Sprintf("%s: value %.0f is above maximum %d", path, f, *entry.IntMax)
+	}
+	if f, isNumber := val.(float64); isNumber && entry.Type == extraTypeNumber {
+		if entry.NumMin != nil && f < *entry.NumMin {
+			return fmt.Sprintf("%s: value %v is below minimum %v", path, f, *entry.NumMin)
+		}
+		if entry.NumMax != nil && f > *entry.NumMax {
+			return fmt.Sprintf("%s: value %v is above maximum %v", path, f, *entry.NumMax)
+		}
 	}
 	return ""
 }

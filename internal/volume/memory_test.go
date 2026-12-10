@@ -230,8 +230,8 @@ func TestMemoryStore_CleanupExpired(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CleanupExpired: %v", err)
 	}
-	if removed != 1 {
-		t.Errorf("removed = %d, want 1", removed)
+	if len(removed) != 1 || removed[0].Name != "short" {
+		t.Errorf("removed = %v, want only the expired volume \"short\"", removed)
 	}
 
 	vols, _ := store.List(ctx, "u", ListFilter{})
@@ -344,8 +344,8 @@ func TestMemoryStore_CleanupExpiredCascadesSessionAssociations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CleanupExpired: %v", err)
 	}
-	if removed != 1 {
-		t.Errorf("removed = %d, want 1", removed)
+	if len(removed) != 1 || removed[0].ID != id {
+		t.Errorf("removed = %v, want only %s", removed, id)
 	}
 
 	ids, _ := store.ListSessionVolumes(ctx, "sess-1")

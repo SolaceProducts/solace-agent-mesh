@@ -53,7 +53,7 @@ func (rt *ResourceTracker) Start(ctx context.Context) error {
 	rt.queue, err = rt.brk.CreateQueue(a2a.QueueName(rt.namespace, "platform", "resource_tracker"), broker.QueueOptions{
 		Named:         true,
 		Exclusive:     true,
-		MaxRedelivery: 5,
+		MaxRedelivery: broker.DefaultMaxRedelivery,
 	})
 	if err != nil {
 		return fmt.Errorf("create resource tracker queue: %w", err)

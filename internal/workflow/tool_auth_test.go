@@ -73,7 +73,7 @@ func (h *recordingAuthHandler) CheckStoredCredential(_ context.Context, toolCtx 
 	return tool.StoredCredential{Connected: h.stored[slot(toolCtx)]}
 }
 
-func (h *recordingAuthHandler) BuildAuthSignal(_ context.Context, toolCtx *tool.Context) (*a2a.AuthenticationRequiredData, error) {
+func (h *recordingAuthHandler) BeginConnectFlow(_ context.Context, toolCtx *tool.Context) (*a2a.AuthenticationRequiredData, error) {
 	h.record(toolCtx)
 	return &a2a.AuthenticationRequiredData{CredentialKey: h.key, TargetAgent: toolCtx.AgentName}, nil
 }
@@ -103,6 +103,7 @@ func (h *recordingAuthHandler) lastCall() tool.Context {
 }
 
 func TestWorkflowToolAuthControlMethods(t *testing.T) {
+	t.Parallel()
 	creds := &markedCredentials{}
 	svc := &stubServices{brk: &capturingBroker{}, creds: creds}
 	w := newAuthzWorkflowInstance(t, "orders-flow", svc)
@@ -192,6 +193,7 @@ func assertNoRunStarted(t *testing.T, brk *capturingBroker) {
 }
 
 func TestWorkflowStoresAnAuthResponseWithoutRunning(t *testing.T) {
+	t.Parallel()
 	brk := &capturingBroker{}
 	creds := &markedCredentials{}
 	w := newAuthzWorkflowInstance(t, "orders-flow", &stubServices{brk: brk, creds: creds})
@@ -226,6 +228,7 @@ func TestWorkflowStoresAnAuthResponseWithoutRunning(t *testing.T) {
 }
 
 func TestWorkflowAuthResponseFailureLogOmitsTheProvidersAnswer(t *testing.T) {
+	t.Parallel()
 	const canary = "PROVIDER-FREE-TEXT-CANARY"
 	for name, answer := range map[string]*oauth2.RetrieveError{
 		"html page": {
@@ -264,6 +267,7 @@ func TestWorkflowAuthResponseFailureLogOmitsTheProvidersAnswer(t *testing.T) {
 }
 
 func TestWorkflowAuthResponseUnderRBAC(t *testing.T) {
+	t.Parallel()
 	newWorkflow := func(t *testing.T, authn *fakeAuthn) (*WorkflowInstance, *capturingBroker, *recordingAuthHandler) {
 		brk := &capturingBroker{}
 		w := newAuthzWorkflowInstance(t, authzWorkflowCard, &stubServices{
@@ -314,6 +318,7 @@ func TestWorkflowAuthResponseUnderRBAC(t *testing.T) {
 }
 
 func TestToolNodeContextCarriesCredentialsAndTrigger(t *testing.T) {
+	t.Parallel()
 	creds := &markedCredentials{}
 	w := newAuthzWorkflowInstance(t, "orders-flow", &stubServices{brk: &capturingBroker{}, creds: creds})
 	for _, tc := range []struct{ wire, want string }{
@@ -331,5 +336,124 @@ func TestToolNodeContextCarriesCredentialsAndTrigger(t *testing.T) {
 		if !toolCtx.AuthPromptUnavailable {
 			t.Error("a tool node's context must say it cannot prompt, so an auth wall starts no flow and keeps the credential")
 		}
+	}
+}
+
+type scopedRecordingAuthHandler struct {
+	*recordingAuthHandler
+	scopes []string
+}
+
+func (h *scopedRecordingAuthHandler) ConfiguredScopes() ([]string, bool) { return h.scopes, true }
+
+func scopedCRMHandler(scopes ...string) *scopedRecordingAuthHandler {
+	return &scopedRecordingAuthHandler{recordingAuthHandler: newRecordingAuthHandler("crm"), scopes: scopes}
+}
+
+func newSharedKeyWorkflowHost(t *testing.T) (workflowToolinitHost, *WorkflowInstance) {
+	t.Helper()
+	svc := &stubServices{brk: &capturingBroker{}, creds: &markedCredentials{}}
+	w := newAuthzWorkflowInstance(t, "orders-flow", svc)
+	return workflowToolinitHost{w: w}, w
+}
+
+func TestWorkflowSharedCredentialKeyKeepsTheWiderTool(t *testing.T) {
+	t.Parallel()
+	host, w := newSharedKeyWorkflowHost(t)
+	wide := scopedCRMHandler("read", "export")
+
+	host.RegisterAuthHandler(wide)
+	host.RegisterAuthHandler(scopedCRMHandler("read"))
+
+	if got, _ := w.toolAuth.get("crm"); got != wide {
+		t.Errorf("registered handler for crm = %p, want the wider tool's %p", got, wide)
+	}
+}
+
+func TestWorkflowMCPRegistrationOnASharedKeyKeepsTheWiderTool(t *testing.T) {
+	t.Parallel()
+	host, w := newSharedKeyWorkflowHost(t)
+	wide := scopedCRMHandler("read", "export")
+	host.RegisterAuthHandler(wide)
+
+	host.RegisterMCPAuthHandler(scopedCRMHandler("read"))
+
+	if got, _ := w.toolAuth.get("crm"); got != wide {
+		t.Errorf("registered handler for crm after a narrower MCP registration = %p, want the wider tool's %p", got, wide)
+	}
+}
+
+func TestWorkflowRemoteToolSwap(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name          string
+		siblingScopes [][]string
+		ownScopes     []string
+		swapToScopes  [][]string
+		want          string
+	}{
+		{name: "a lone tool narrowing replaces its own handler", ownScopes: []string{"read", "export"}, swapToScopes: [][]string{{"read"}}, want: "swapped"},
+		{name: "a tool narrowing beside a wider sibling leaves the sibling", siblingScopes: [][]string{{"read", "export"}}, ownScopes: []string{"read"}, swapToScopes: [][]string{{"read"}}, want: "sibling"},
+		{name: "a lone tool dropping its auth frees the key", ownScopes: []string{"read"}, want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			host, w := newSharedKeyWorkflowHost(t)
+			names := map[tool.AuthResponseHandler]string{}
+			for _, scopes := range tt.siblingScopes {
+				sibling := scopedCRMHandler(scopes...)
+				names[sibling] = "sibling"
+				host.RegisterAuthHandler(sibling)
+			}
+			own := scopedCRMHandler(tt.ownScopes...)
+			host.RegisterAuthHandler(own)
+			var next tool.AuthResponseHandler
+			for _, scopes := range tt.swapToScopes {
+				swapped := scopedCRMHandler(scopes...)
+				names[swapped] = "swapped"
+				next = swapped
+			}
+
+			host.SwapAuthHandler(own, next)
+
+			got, _ := w.toolAuth.get("crm")
+			if name := names[got]; name != tt.want {
+				t.Errorf("handler for crm = %q, want %q", name, tt.want)
+			}
+		})
+	}
+}
+
+type workflowWarningCapture struct {
+	mu       sync.Mutex
+	warnings []string
+}
+
+func (c *workflowWarningCapture) Enabled(context.Context, slog.Level) bool { return true }
+
+func (c *workflowWarningCapture) Handle(_ context.Context, r slog.Record) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if r.Level == slog.LevelWarn {
+		c.warnings = append(c.warnings, r.Message)
+	}
+	return nil
+}
+
+func (c *workflowWarningCapture) WithAttrs([]slog.Attr) slog.Handler { return c }
+func (c *workflowWarningCapture) WithGroup(string) slog.Handler      { return c }
+
+func TestWorkflowIncomparableScopesOnASharedKeyWarn(t *testing.T) {
+	t.Parallel()
+	host, w := newSharedKeyWorkflowHost(t)
+	capture := &workflowWarningCapture{}
+	w.logger = slog.New(capture)
+	host.RegisterAuthHandler(scopedCRMHandler("read", "export"))
+
+	host.RegisterAuthHandler(scopedCRMHandler("read", "admin"))
+
+	if len(capture.warnings) != 1 || capture.warnings[0] != tool.SharedCredentialKeyIncomparableScopesMessage {
+		t.Errorf("warnings = %q, want one %q", capture.warnings, tool.SharedCredentialKeyIncomparableScopesMessage)
 	}
 }

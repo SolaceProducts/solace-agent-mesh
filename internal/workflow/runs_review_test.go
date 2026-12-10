@@ -16,12 +16,14 @@ import (
 	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/auth"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/features"
 	wfstore "github.com/SolaceProducts/solace-agent-mesh/internal/workflow/store"
 )
 
 func TestRun_DeadlineTimerOfAParkedRunPublishesItsDeadline(t *testing.T) {
+	t.Parallel()
 	a, _ := newHILWorkflow(t, gatedCallNode())
 	a.cfg.WorkflowTimeout = 300 * time.Millisecond
 	deadlines := subscribed(t, a.svc.Broker(), a2a.WorkflowDeadlineSubscription("test-ns", "wf"))
@@ -55,6 +57,7 @@ func hidePausesOnce(t *testing.T, w *WorkflowInstance, restoreAfter time.Duratio
 }
 
 func TestRun_AnswerWhoseClaimFailedIsAppliedWhenTheRunParksAgain(t *testing.T) {
+	t.Parallel()
 	a, rec := newHILWorkflow(t, gatedCallNode(), otherAgentNode())
 	const taskID = "task-claim-failed"
 	var acks ackCounter
@@ -77,6 +80,7 @@ func TestRun_AnswerWhoseClaimFailedIsAppliedWhenTheRunParksAgain(t *testing.T) {
 }
 
 func TestRun_UnreadableOpenPausesReturnTheAnswerForItsRedelivery(t *testing.T) {
+	t.Parallel()
 	a, _ := newHILWorkflow(t, twoGatesNodes()...)
 	a.checkpointRepo = wfstore.NewRunRepo(a.pausedDB)
 	const taskID = "task-unreadable-pauses"
@@ -126,8 +130,9 @@ func TestRun_UnreadableOpenPausesReturnTheAnswerForItsRedelivery(t *testing.T) {
 }
 
 func TestAnswer_StopLandingDuringTheClaimLeavesTheAnswerOnThePause(t *testing.T) {
+	t.Parallel()
 	f := newHILStopFixture(t, false)
-	f.w.resumeClaimHook = f.w.failInFlightExecutions
+	f.w.resumeClaimHook = func() { f.w.failInFlightExecutions(false) }
 
 	f.w.answer(t.Context(), hilStopRequestID, "resumed", "approved", nil)
 
@@ -143,20 +148,45 @@ func TestAnswer_StopLandingDuringTheClaimLeavesTheAnswerOnThePause(t *testing.T)
 	f.requireNoTerminal(t)
 }
 
+func hilInstanceNodes() []*NodeConfig {
+	return []*NodeConfig{
+		{ID: "approve", Type: "agent", AgentName: "approver"},
+		{ID: "next", Type: "agent", AgentName: "nextAgent", DependsOn: []string{"approve"}},
+		{ID: "other", Type: "agent", AgentName: "otherAgent"},
+	}
+}
+
 func startedHILInstance(t *testing.T, brk broker.Broker, dbURL string) *WorkflowInstance {
+	t.Helper()
+	return startedHILInstanceFrom(t, brk, dbURL, hilInstanceSetup{nodes: hilInstanceNodes()})
+}
+
+type hilInstanceSetup struct {
+	name   string
+	nodes  []*NodeConfig
+	onExit *ExitHandler
+	audit  auth.AuditLogger
+}
+
+func startedHILInstanceFrom(t *testing.T, brk broker.Broker, dbURL string, setup hilInstanceSetup) *WorkflowInstance {
 	t.Helper()
 	reg := features.NewRegistry()
 	reg.Register(features.Definition{Key: "workflow_hil_pause_resume", Default: true})
+	name := setup.name
+	if name == "" {
+		name = "wf"
+	}
 	w := NewWorkflowInstance(&WorkflowConfig{
-		Name: "wf", Namespace: "test-ns", HILDatabaseURL: dbURL,
-		Nodes: []*NodeConfig{
-			{ID: "approve", Type: "agent", AgentName: "approver"},
-			{ID: "next", Type: "agent", AgentName: "nextAgent", DependsOn: []string{"approve"}},
-			{ID: "other", Type: "agent", AgentName: "otherAgent"},
-		},
+		Name: name, Namespace: "test-ns", HILDatabaseURL: dbURL,
+		Nodes: setup.nodes, OnExit: setup.onExit,
 	})
-	if err := w.Init(t.Context(), nil, &stubServices{brk: brk, features: reg, logger: slog.Default()}); err != nil {
+	if err := w.Init(t.Context(), nil, &stubServices{brk: brk, features: reg, logger: slog.Default(), audit: setup.audit}); err != nil {
 		t.Fatalf("Init: %v", err)
+	}
+	if setup.onExit != nil {
+		for _, id := range exitHandlerNodeIDs(setup.onExit) {
+			w.dag.InnerNodes[id] = true
+		}
 	}
 	if err := w.Start(t.Context()); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -167,13 +197,17 @@ func startedHILInstance(t *testing.T, brk broker.Broker, dbURL string) *Workflow
 
 func pausedRunOn(t *testing.T, w *WorkflowInstance, executionID, taskID, requestID string, pending ...string) *DAGExecutor {
 	t.Helper()
+	return pausedRunFor(t, w, callerProps(), executionID, taskID, requestID, pending...)
+}
+
+func pausedRunFor(t *testing.T, w *WorkflowInstance, props a2a.UserProperties, executionID, taskID, requestID string, pending ...string) *DAGExecutor {
+	t.Helper()
 	state := NewExecutionState("wf", executionID)
 	state.AddPending("approve")
 	for _, id := range pending {
 		state.AddPending(id)
 	}
-	execCtx := NewExecutionContext(w.ctx, taskID, "ctx-1", nil,
-		a2a.UserProperties{UserID: "alice", ReplyTo: requestAckReplyTo}, false)
+	execCtx := NewExecutionContext(w.ctx, taskID, "ctx-1", nil, props, false)
 	e := &DAGExecutor{cfg: w.cfg, dag: w.dag, instance: w, state: state, execCtx: execCtx, logger: slog.Default()}
 	w.registerExecution(executionID, &WorkflowExecution{State: state, Context: execCtx, Executor: e})
 	e.mu.Lock()
@@ -212,6 +246,7 @@ func runStatusIs(w *WorkflowInstance, executionID, status string) func() bool {
 }
 
 func TestQueue_AnswersAndDeadlinesReachAStartedInstance(t *testing.T) {
+	t.Parallel()
 	brk := broker.NewDevBroker()
 	if err := brk.Connect(t.Context()); err != nil {
 		t.Fatalf("connect: %v", err)
@@ -240,6 +275,7 @@ func TestQueue_AnswersAndDeadlinesReachAStartedInstance(t *testing.T) {
 }
 
 func TestQueue_AnswerPassedOnIsAppliedByTheAWERunningTheRun(t *testing.T) {
+	t.Parallel()
 	brk := broker.NewDevBroker()
 	if err := brk.Connect(t.Context()); err != nil {
 		t.Fatalf("connect: %v", err)
@@ -266,6 +302,7 @@ func TestQueue_AnswerPassedOnIsAppliedByTheAWERunningTheRun(t *testing.T) {
 }
 
 func TestRun_SiblingStepDoesNotParkTheRunOverAClaimedAnswer(t *testing.T) {
+	t.Parallel()
 	a, rec := newHILWorkflow(t, gatedCallNode(), otherAgentNode())
 	const taskID = "task-claim-park-race"
 	var acks ackCounter
@@ -294,6 +331,7 @@ func TestRun_SiblingStepDoesNotParkTheRunOverAClaimedAnswer(t *testing.T) {
 }
 
 func TestRun_RestoreUnderAnAnswerNeverAppliedAsksNoOneAgain(t *testing.T) {
+	t.Parallel()
 	a, _ := newHILWorkflow(t, gatedCallNode(), afterNode())
 	a.checkpointRepo = wfstore.NewRunRepo(a.pausedDB)
 	const taskID = "task-answer-never-applied"
@@ -346,6 +384,7 @@ func TestRun_RequestWhoseRunLookupFailsOnceIsStillDropped(t *testing.T) {
 }
 
 func TestRun_EventRedeliveredAfterItsAWEDiedEndsTheRunOnce(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		want   a2a.TaskState
@@ -422,6 +461,7 @@ func TestRun_EventRedeliveredAfterItsAWEDiedEndsTheRunOnce(t *testing.T) {
 }
 
 func TestRun_SweepSendsTheDeadlineOfAParkedRunWhoseTimerWasLost(t *testing.T) {
+	t.Parallel()
 	a, _ := newHILWorkflow(t, gatedCallNode())
 	deadlines := subscribed(t, a.svc.Broker(), a2a.WorkflowDeadlineSubscription("test-ns", "wf"))
 	_, executionID := parkedTask(t, a, "task-lost-timer")
@@ -439,6 +479,7 @@ func TestRun_SweepSendsTheDeadlineOfAParkedRunWhoseTimerWasLost(t *testing.T) {
 }
 
 func TestRun_EventRetakenWhileItsExitHandlerRanEndsTheRun(t *testing.T) {
+	t.Parallel()
 	sendDeadline := func(w *WorkflowInstance, executionID, _ string, acks *ackCounter, redelivered bool) {
 		msg := broker.NewDeliveredMessage("d1", a2a.WorkflowDeadlineTopic("test-ns", "wf", executionID), []byte("d1"),
 			func() { acks.n.Add(1) }, func() {})
@@ -452,65 +493,89 @@ func TestRun_EventRetakenWhileItsExitHandlerRanEndsTheRun(t *testing.T) {
 		w.handleCancelRequest(t.Context(), a2a.Request{Method: "tasks/cancel", Params: map[string]any{"id": taskID}}, msg)
 	}
 	for name, send := range map[string]func(*WorkflowInstance, string, string, *ackCounter, bool){"deadline": sendDeadline, "cancel": sendCancel} {
-		t.Run(name, func(t *testing.T) {
-			cleanup := &NodeConfig{ID: "cleanup", Type: "agent", AgentName: "cleanupAgent"}
-			a, _ := newHILWorkflow(t, gatedCallNode(), cleanup)
-			a.cfg.OnExit = &ExitHandler{Always: "cleanup"}
-			a.dag.InnerNodes["cleanup"] = true
-			a.checkpointRepo = wfstore.NewRunRepo(a.pausedDB)
-			taskID := "task-exit-retake-" + name
-			_, executionID := parkedTask(t, a, taskID)
+		for _, recorded := range []bool{false, true} {
+			testEventRetakenWhileItsExitHandlerRan(t, name, send, recorded)
+		}
+	}
+}
 
-			b, _, _ := newPeer(t, a)
-			b.checkpointRepo = a.checkpointRepo
-			var bAcks ackCounter
-			send(b, executionID, taskID, &bAcks, false)
-			b.wg.Wait()
-			exec := b.residentByID(executionID)
-			if exec == nil {
-				t.Fatal("the event did not take the parked run over")
-			}
-			exec.Executor.mu.Lock()
-			inExit := exec.State.InExitHandler
-			exec.Executor.mu.Unlock()
-			if !inExit {
-				t.Fatal("the exit handler is not in flight on the AWE that took the event")
-			}
-			deadHandler := subTaskOf(t, exec, "cleanup")
-			if snap := runRowOf(t, b, executionID).StateSnapshot; !strings.Contains(snap, "in_exit_handler") {
-				t.Fatalf("stored state does not show the exit handler in flight: %.300s", snap)
-			}
+func testEventRetakenWhileItsExitHandlerRan(t *testing.T, name string, send func(*WorkflowInstance, string, string, *ackCounter, bool), replyRecorded bool) {
+	t.Helper()
+	if replyRecorded {
+		name += "/reply recorded while no AWE tracked the handler"
+	}
+	t.Run(name, func(t *testing.T) {
+		cleanup := &NodeConfig{ID: "cleanup", Type: "agent", AgentName: "cleanupAgent"}
+		a, _ := newHILWorkflow(t, gatedCallNode(), cleanup)
+		a.cfg.OnExit = &ExitHandler{Always: "cleanup"}
+		a.dag.InnerNodes["cleanup"] = true
+		a.checkpointRepo = wfstore.NewRunRepo(a.pausedDB)
+		taskID := "task-exit-retake-" + name
+		_, executionID := parkedTask(t, a, taskID)
 
-			c, _, brkC := newPeer(t, a)
-			c.checkpointRepo = a.checkpointRepo
-			replies := subscribed(t, brkC, requestAckReplyTo)
-			var cAcks ackCounter
-			send(c, executionID, taskID, &cAcks, true)
-			c.wg.Wait()
+		b, _, _ := newPeer(t, a)
+		b.checkpointRepo = a.checkpointRepo
+		var bAcks ackCounter
+		send(b, executionID, taskID, &bAcks, false)
+		b.wg.Wait()
+		exec := b.residentByID(executionID)
+		if exec == nil {
+			t.Fatal("the event did not take the parked run over")
+		}
+		exec.Executor.mu.Lock()
+		inExit := exec.State.InExitHandler
+		exec.Executor.mu.Unlock()
+		if !inExit {
+			t.Fatal("the exit handler is not in flight on the AWE that took the event")
+		}
+		deadHandler := subTaskOf(t, exec, "cleanup")
+		if snap := runRowOf(t, b, executionID).StateSnapshot; !strings.Contains(snap, "in_exit_handler") {
+			t.Fatalf("stored state does not show the exit handler in flight: %.300s", snap)
+		}
+
+		c, _, brkC := newPeer(t, a)
+		c.checkpointRepo = a.checkpointRepo
+		replies := subscribed(t, brkC, requestAckReplyTo)
+		cleanupRequests := subscribed(t, brkC, a2a.AgentRequestTopic("test-ns", "cleanupAgent"))
+		if replyRecorded {
+			if err := a.checkpointRepo.RecordStepReply(t.Context(), a.cfg.Name, deadHandler, stepReplyPayload(t, deadHandler, "cleaned")); err != nil {
+				t.Fatalf("record the exit handler's reply: %v", err)
+			}
+		}
+		var cAcks ackCounter
+		send(c, executionID, taskID, &cAcks, true)
+		c.wg.Wait()
+		if !replyRecorded {
 			restored := c.residentByID(executionID)
 			if restored == nil {
 				t.Fatal("the redelivered event did not continue the run")
 			}
-			handler := subTaskOf(t, restored, "cleanup")
-			if handler == deadHandler {
-				t.Fatal("the exit handler in flight on the dead AWE was not dispatched again")
+			if handler := subTaskOf(t, restored, "cleanup"); handler != deadHandler {
+				t.Fatalf("restored run dispatched the exit handler again as %s, want it waiting for the running %s", handler, deadHandler)
 			}
-			deliverSubTaskResult(t, c, handler, a2a.TaskStateCompleted)
+			if routed, node := c.findExecutionForSubTask(deadHandler); routed != restored || node != "cleanup" {
+				t.Fatalf("reply of the running exit handler routes to %p node %q, want the restored run's node cleanup", routed, node)
+			}
+			deliverSubTaskResult(t, c, deadHandler, a2a.TaskStateCompleted)
 			c.wg.Wait()
+		}
 
-			if got := finalState(t, brkC, replies); got != a2a.TaskStateCancelled {
-				t.Errorf("final state = %q, want canceled", got)
-			}
-			waitForCondition(t, 2*time.Second, func() bool { return cAcks.acks() == 1 },
-				"the redelivered event was not acknowledged once the run ended")
-			if run := runRowOf(t, c, executionID); run.Status != "ended" {
-				t.Errorf("run = %s, want ended", run.Status)
-			}
-		})
-	}
+		if got := finalState(t, brkC, replies); got != a2a.TaskStateCancelled {
+			t.Errorf("final state = %q, want canceled", got)
+		}
+		waitForCondition(t, 2*time.Second, func() bool { return cAcks.acks() == 1 },
+			"the redelivered event was not acknowledged once the run ended")
+		if run := runRowOf(t, c, executionID); run.Status != "ended" {
+			t.Errorf("run = %s, want ended", run.Status)
+		}
+		if again := pendingOn(t, brkC, cleanupRequests); again != nil {
+			t.Errorf("the restored run dispatched the exit handler again: %s", again.Payload)
+		}
+	})
 }
 
 func TestRun_AnswerWhoseClaimLandedButReturnedAnErrorIsAppliedOnce(t *testing.T) {
+	t.Parallel()
 	a, rec := newHILWorkflow(t, gatedCallNode(), otherAgentNode())
 	const taskID = "task-claim-landed"
 	var acks ackCounter

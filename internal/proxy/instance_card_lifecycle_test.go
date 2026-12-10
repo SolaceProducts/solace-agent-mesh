@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -221,6 +222,76 @@ func TestStop_NoCardAfterRemoval(t *testing.T) {
 			time.Sleep(100 * time.Millisecond)
 			if got := events.lastEvent(); got != "removal" {
 				t.Errorf("last discovery publish = %q, want the removal card", got)
+			}
+		})
+	}
+}
+
+func (b *cardEventBroker) snapshot() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.events)
+}
+
+func TestStopForReplace_LeavesTheRemovalCardToTheExecutor(t *testing.T) {
+	t.Parallel()
+	p := newBrokerProxy(t)
+	events := &cardEventBroker{DevBroker: p.svc.Broker().(*broker.DevBroker)}
+	p.svc.(*mockServices).brk = events
+	adapter := &switchableAdapter{}
+	adapter.set(verifiedRemoteCard(), nil)
+	p.adapter = adapter
+	p.cfg.TaskCleanupIntervalMinutes = 0
+	if err := p.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	<-p.FirstCardAttempted()
+	if err := p.StopForReplace(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := events.snapshot(); !slices.Equal(got, []string{"card"}) {
+		t.Fatalf("discovery publishes after the replace stop = %v, want only the first card", got)
+	}
+	p.PublishRemovalCard(context.Background())
+	if got := events.lastEvent(); got != "removal" {
+		t.Errorf("last discovery publish = %q, want the removal card", got)
+	}
+}
+
+type cardFetchUntilCancelAdapter struct {
+	switchableAdapter
+}
+
+func (a *cardFetchUntilCancelAdapter) FetchAgentCard(ctx context.Context) (*a2a.AgentCard, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestFirstCardAttemptedClosesWhenStoppedBeforeTheFirstCard(t *testing.T) {
+	t.Parallel()
+	for _, stop := range []string{"Stop", "StopForReplace"} {
+		t.Run(stop, func(t *testing.T) {
+			t.Parallel()
+			p := newBrokerProxy(t)
+			p.adapter = &cardFetchUntilCancelAdapter{}
+			p.cfg.TaskCleanupIntervalMinutes = 0
+			if err := p.Start(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			attempted := p.FirstCardAttempted()
+			var err error
+			if stop == "Stop" {
+				err = p.Stop(context.Background())
+			} else {
+				err = p.StopForReplace(context.Background())
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-attempted:
+			case <-time.After(5 * time.Second):
+				t.Fatal("FirstCardAttempted did not close after the stop cancelled the card fetch")
 			}
 		})
 	}

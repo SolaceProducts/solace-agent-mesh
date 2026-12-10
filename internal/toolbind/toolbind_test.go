@@ -112,34 +112,42 @@ func TestExplainNamesEveryToolInOrder(t *testing.T) {
 
 func TestFindingAdviceTakesAdvicesRoutesInAnOperatorsWords(t *testing.T) {
 	tests := []struct {
-		tool    string
-		want    []string
-		wantNot []string
+		tool      string
+		wantCause []string
+		wantStep  []string
+		wantNot   []string
 	}{
-		{"xlsx_read", []string{"built-in skill sam-excel", "attach the skill sam-excel"}, nil},
-		{"sam-excel__xlsx_read", []string{"sam-excel"}, nil},
-		{"execute_sql_query", []string{"SQL connectors", "`type: sql`", "attach a SQL connector"}, nil},
-		{"sub_task", []string{"every agent already has it", "need not name it"}, nil},
-		{"select_voice", []string{"belongs to no built-in group", "front matter tools: of a custom skill"}, []string{"agent's or a skill's"}},
-		{"pptx_markdown_to_pptx", []string{"provides it", "replace it with a tool the agent has"}, nil},
-		{"web_request", []string{"nothing this agent is given provides it", "grant that toolset to the agent"}, []string{"no built-in tool, group"}},
+		{"xlsx_read", []string{"built-in skill sam-excel"}, []string{"attach the skill sam-excel"}, nil},
+		{"sam-excel__xlsx_read", []string{"sam-excel"}, []string{"sam-excel"}, nil},
+		{"execute_sql_query", []string{"SQL connectors", "`type: sql`"}, []string{"attach a SQL connector"}, nil},
+		{"sub_task", []string{"every agent already has it"}, []string{"need not name it"}, nil},
+		{"select_voice", []string{"belongs to no built-in group"}, []string{"front matter tools: of a custom skill"}, []string{"agent's or a skill's"}},
+		{"pptx_markdown_to_pptx", []string{"provides it"}, []string{"replace it with a tool the agent has"}, nil},
+		{"web_request", []string{"nothing this agent is given provides it"}, []string{"grant that toolset to the agent"}, []string{"no built-in tool, group"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.tool, func(t *testing.T) {
-			got := FindingAdvice(tt.tool)
-			for _, want := range tt.want {
-				if !strings.Contains(got, want) {
-					t.Errorf("FindingAdvice(%q) = %q, want it to contain %q", tt.tool, got, want)
+			cause, step := FindingAdvice(tt.tool)
+			for _, part := range []struct {
+				name, got string
+				want      []string
+			}{{"cause", cause, tt.wantCause}, {"step", step, tt.wantStep}} {
+				for _, want := range part.want {
+					if !strings.Contains(part.got, want) {
+						t.Errorf("FindingAdvice(%q) %s = %q, want it to contain %q", tt.tool, part.name, part.got, want)
+					}
 				}
 			}
-			for _, bad := range tt.wantNot {
-				if strings.Contains(got, bad) {
-					t.Errorf("FindingAdvice(%q) = %q, must not contain %q", tt.tool, got, bad)
+			for _, got := range []string{cause, step} {
+				for _, bad := range tt.wantNot {
+					if strings.Contains(got, bad) {
+						t.Errorf("FindingAdvice(%q) = %q, must not contain %q", tt.tool, got, bad)
+					}
 				}
-			}
-			for _, builderOnly := range []string{"build-manifest", "depends_on", "tell the user"} {
-				if strings.Contains(got, builderOnly) {
-					t.Errorf("FindingAdvice(%q) = %q speaks to the Builder (%q)", tt.tool, got, builderOnly)
+				for _, builderOnly := range []string{"build-manifest", "depends_on", "tell the user"} {
+					if strings.Contains(got, builderOnly) {
+						t.Errorf("FindingAdvice(%q) = %q speaks to the Builder (%q)", tt.tool, got, builderOnly)
+					}
 				}
 			}
 		})

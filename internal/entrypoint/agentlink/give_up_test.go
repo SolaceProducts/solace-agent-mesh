@@ -29,6 +29,7 @@ func giveUpTimes(t *testing.T, s *agentState, wakes interface{ Load() int32 }, n
 }
 
 func TestTheRelistWaitStaysAtADayForAnyNumberOfGiveUps(t *testing.T) {
+	t.Parallel()
 	for _, n := range []int32{53, 100, 1 << 20, 1<<31 - 1} {
 		if got := relistWait(n); got != maxRelistWait {
 			t.Errorf("relistWait(%d)=%v", n, got)
@@ -37,6 +38,7 @@ func TestTheRelistWaitStaysAtADayForAnyNumberOfGiveUps(t *testing.T) {
 }
 
 func TestTheSweepWakesTheAgentAgainAfterTheDoubledWait(t *testing.T) {
+	t.Parallel()
 	url, wakes := answeringRuntime(t, func(int32) int { return http.StatusServiceUnavailable })
 	r := startedWithWake(t, map[string]any{"wake": map[string]any{"url": url}}, lease("running"))
 	s := r.adapter.agent(agentName)
@@ -71,6 +73,7 @@ func TestASecondGiveUpIsAWarnWithTheGiveUpsAndTheNextWait(t *testing.T) {
 }
 
 func TestAReleaseAfterGiveUpsStartsTheCountAgain(t *testing.T) {
+	t.Parallel()
 	url, wakes := answeringRuntime(t, func(int32) int { return http.StatusServiceUnavailable })
 	r := startedWithWake(t, map[string]any{"wake": map[string]any{"url": url}}, lease("running"))
 	s := r.adapter.agent(agentName)
@@ -84,6 +87,7 @@ func TestAReleaseAfterGiveUpsStartsTheCountAgain(t *testing.T) {
 }
 
 func TestAnAgentListedWhileTheWakesRunStartsTheCountAgain(t *testing.T) {
+	t.Parallel()
 	url, wakes := answeringRuntime(t, func(int32) int { return http.StatusServiceUnavailable })
 	r := startedWithWake(t, map[string]any{"wake": map[string]any{"url": url}}, lease("running"))
 	s := r.adapter.agent(agentName)

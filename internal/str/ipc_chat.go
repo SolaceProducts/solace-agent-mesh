@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"strings"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/budget"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/llm"
@@ -164,7 +166,7 @@ func chatResultFromLLM(resp *llm.ChatResponse) chatResult {
 			PromptTokens:     u.PromptTokens,
 			CompletionTokens: u.CompletionTokens,
 			TotalTokens:      u.TotalTokens,
-			CachedTokens:     u.CachedTokens,
+			CachedTokens:     u.Buckets().CacheRead,
 		}
 	}
 	return out
@@ -188,9 +190,16 @@ func chatErrorCategory(ctx context.Context, err error) string {
 		return llm.ErrorCategoryTimeout
 	}
 	if llmErr, ok := errors.AsType[*llm.Error](err); ok {
-		return llmErr.Category()
+		if category := llmErr.Category(); category != llm.ErrorCategoryUnknown || !providerUnavailable(llmErr) {
+			return category
+		}
+		return chatErrorUnavailable
 	}
 	return llm.ErrorCategoryUnknown
+}
+
+func providerUnavailable(e *llm.Error) bool {
+	return e.StatusCode >= http.StatusInternalServerError || strings.Contains(strings.ToLower(e.Type+" "+e.Message), "overloaded")
 }
 
 func chatFailure(id string, code int, category, message string) *ipcResponse {

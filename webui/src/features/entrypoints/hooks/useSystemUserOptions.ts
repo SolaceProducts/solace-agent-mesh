@@ -5,38 +5,30 @@
 
 import { useMemo } from "react";
 
-import { useSystemUsers } from "@/api/rbac";
+import { useRunAsAccounts } from "@/api/rbac";
 
-export interface SystemUserOption {
-    name: string;
-    displayName: string;
-}
+import { type RunAsChoice, toRunAsChoices } from "@/common";
+import type { RunAsAccount } from "@/types";
 
 export interface SystemUserOptions {
-    options: SystemUserOption[];
+    accounts: RunAsChoice[];
     isError: boolean;
+    isLoaded: boolean;
+    isLoading: boolean;
+    defaultAccountName: string | null;
 }
 
-const EMPTY: never[] = [];
+const EMPTY: RunAsAccount[] = [];
 
-export const useSystemUserOptions = (): SystemUserOptions => {
-    const { data: systemUsers = EMPTY, isError } = useSystemUsers();
+const storedName = (account: RunAsAccount): string => account.name;
 
-    const options = useMemo(() => {
-        return (systemUsers ?? EMPTY)
-            .map(u => ({ name: u.name, displayName: u.displayName || u.name }))
-            .sort((a, b) => {
-                if (a.name === "default") return -1;
-                if (b.name === "default") return 1;
-                return a.displayName.localeCompare(b.displayName);
-            });
-    }, [systemUsers]);
+export const useSystemUserOptions = ({ enabled = true }: { enabled?: boolean } = {}): SystemUserOptions => {
+    const { data, isError, isSuccess, isLoading, isFetched } = useRunAsAccounts({ enabled });
+    const listed = data ?? EMPTY;
 
-    return { options, isError };
-};
+    const accounts = useMemo(() => toRunAsChoices(listed, storedName), [listed]);
 
-export const pinRunAsValue = (options: SystemUserOption[], value: string | undefined | null): SystemUserOption[] => {
-    if (!value) return options;
-    if (options.some(o => o.name === value)) return options;
-    return [...options, { name: value, displayName: value }];
+    const defaultAccountName = useMemo(() => listed.find(account => account.isDefault)?.name ?? null, [listed]);
+
+    return { accounts, isError, isLoaded: isSuccess, isLoading: isLoading && !isFetched, defaultAccountName };
 };

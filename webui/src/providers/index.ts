@@ -8,7 +8,6 @@ export { AuthProvider } from "./AuthProvider";
 export { BuilderProvider } from "./BuilderProvider";
 export { ChatProvider } from "./ChatProvider";
 export { ConfigProvider } from "./ConfigProvider";
-export { CsrfProvider } from "./CsrfProvider";
 export { FeatureFlagProvider } from "./FeatureFlagProvider";
 export { ProjectProvider, registerProjectDeletedCallback } from "./ProjectProvider";
 export { queryClient } from "./query/QueryClient";

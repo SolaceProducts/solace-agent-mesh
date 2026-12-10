@@ -3,7 +3,7 @@
 // Use of this software is governed by the Business Source License (BUSL-1.1)
 // included in the LICENSE file.
 
-import { type ReactNode, useEffect, useMemo } from "react";
+import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import { ExternalLink } from "lucide-react";
 import { useWatch } from "react-hook-form";
 
@@ -11,26 +11,32 @@ import { useGateways } from "@/api/gateways";
 
 import { useConfigContext } from "@/providers/contexts";
 
+import { useIsRunAsSelectorEnabled } from "@/hooks/useIsRunAsSelectorEnabled";
+
 import { PAGE_COMMON_CLASSES, PageLabel, PageSection } from "@/common/layout";
 
-import { MessageBanner } from "@/common";
-import { AppForm, CheckboxField, ChipListField, NumberField, SelectField, type SelectOption, TextAreaField, TextField, useAppForm } from "@/forms";
+import { isBlankValue } from "@/utils/isBlankValue";
+import { RUN_AS_CHOICE_REQUIRED_MESSAGE } from "@/utils/runAsMessages";
+
+import { hasNoRunAsChoice, LoadingBlocker, MessageBanner, RunAsAccountBanners, RunAsSelect } from "@/common";
+import { AppForm, CheckboxField, ChipListField, FieldShell, NumberField, SelectField, type SelectOption, TextAreaField, TextField, useAppForm } from "@/forms";
 import type { Gateway } from "@/types";
 import { DOC_LINKS } from "@/utils";
 
 import type { GatewayEditProps } from "../GatewayEdit";
-import { type AgentOption, findAgentOption, isAgentNotDeployed, useAgentOptions } from "../hooks";
+import { type AgentOption, findAgentOption, isAgentNotDeployed, type SystemUserOptions, useAgentOptions, useSystemUserOptions } from "../hooks";
+import { runAsIsUnused, runAsPlaceholder } from "../runAs";
 
 import { ConnectSection } from "./ConnectSection";
 import { googleChatFormDefaults, hasStoredKey } from "./defaults";
 import { parseDomainEntry } from "./domains";
-import { addressSegment, endpointPrefix, isHttpsBase } from "./endpoint";
+import { addressSegment, endpointPrefix, googleChatExternalBase, isHttpsBase } from "./endpoint";
 import { type GoogleChatDirty, type GoogleChatFormInput, type GoogleChatFormOutput, googleChatFormSchema, toGoogleChatValues } from "./schemas";
 
 const NO_HTTPS_ADDRESS =
-    "Google Chat can only send events to an https address, and this deployment's external web address (WEBUI_FRONTEND_SERVER_URL) is not set to one. Set it to the deployment's public https address, or create the entrypoint through YAML or the API with an endpoint URL.";
+    "Google Chat can only send events to an https address, and this deployment's external web address (WEBUI_FRONTEND_SERVER_URL) is not set to one. Set it to the deployment's public https address, or create the entrypoint through YAML or the API with a webhook URL override (endpoint_url).";
 
-const URL_ENDPOINT_HELP = "Forms part of the address that Google Chat sends events to. It can't be changed after the entrypoint is created and it can't have a duplicated name.";
+const WEBHOOK_PATH_HELP = "Forms part of the address that Google Chat sends events to. It can't be changed after the entrypoint is created and it can't have a duplicated name.";
 
 const NOT_DEPLOYED = "Not deployed";
 const DESCRIPTION_MAX = 1000;
@@ -48,6 +54,38 @@ function AgentField() {
     const value = useWatch<GoogleChatFormInput, "values.default_agent_name">({ name: "values.default_agent_name" });
     const items = useMemo(() => agentItems(options, value ?? ""), [options, value]);
     return <SelectField name="values.default_agent_name" label="Assigned agent" description="The agent that handles messages when no specific agent is mentioned." required options={items} placeholder="Select an agent" />;
+}
+
+const RUN_AS_HINT = "Agent Mesh service account this entrypoint runs as. Used for messages in spaces; direct messages always run as the sender.";
+
+function RunAsField({ choices, isNew, mustChoose }: Readonly<{ choices: SystemUserOptions; isNew: boolean; mustChoose: boolean }>) {
+    const value = useWatch<GoogleChatFormInput, "values.run_as">({ name: "values.run_as" });
+    const nothingToChoose = hasNoRunAsChoice(choices.accounts, value ?? "", choices.isLoaded);
+    return (
+        <div className="space-y-2">
+            <RunAsAccountBanners loadFailed={choices.isError} noAccounts={mustChoose && nothingToChoose} />
+            <div className="md:w-1/2">
+                <FieldShell name="values.run_as" label="Run As Service Account" description={RUN_AS_HINT} required={isNew}>
+                    {({ field, fieldState, controlProps }) => (
+                        <RunAsSelect
+                            value={field.value ?? ""}
+                            onValueChange={field.onChange}
+                            accounts={choices.accounts}
+                            placeholder={runAsPlaceholder(isNew)}
+                            disabled={nothingToChoose}
+                            invalid={fieldState.invalid}
+                            triggerProps={{ id: controlProps.id, "aria-describedby": controlProps["aria-describedby"], "aria-required": controlProps["aria-required"], ref: field.ref, onBlur: field.onBlur }}
+                        />
+                    )}
+                </FieldShell>
+            </div>
+        </div>
+    );
+}
+
+function runAsChoiceMessage(choices: SystemUserOptions, enabled: boolean, mustChoose: boolean): string | null {
+    if (!enabled || !mustChoose || (!choices.isLoaded && !choices.isError)) return null;
+    return RUN_AS_CHOICE_REQUIRED_MESSAGE;
 }
 
 function Section({ title, children }: Readonly<{ title: string; children: ReactNode }>) {
@@ -71,10 +109,10 @@ function PrerequisitesNote({ text }: Readonly<{ text?: string }>) {
 }
 
 function SlugField({ isNew, prefix, segment }: Readonly<{ isNew: boolean; prefix: string; segment: string }>) {
-    if (isNew) return <TextField name="slug" label="URL endpoint" description={URL_ENDPOINT_HELP} required prefix={prefix} />;
+    if (isNew) return <TextField name="slug" label="Webhook path" description={WEBHOOK_PATH_HELP} required prefix={prefix} />;
     return (
         <div>
-            <PageLabel className="mb-1">URL endpoint</PageLabel>
+            <PageLabel className="mb-1">Webhook path</PageLabel>
             <div className="font-mono text-sm">{`${prefix}${segment}`}</div>
         </div>
     );
@@ -88,11 +126,32 @@ export function GoogleChatEdit({ schemaInfo, initialGatewayToEdit, isNew = false
     const others = useMemo(() => (gateways ?? []).filter(gateway => gateway.id !== entrypointId), [gateways, entrypointId]);
     const takenSlugs = useMemo(() => new Set(others.flatMap(gateway => (gateway.slug ? [gateway.slug] : []))), [others]);
     const takenNames = useMemo(() => new Set(others.map(gateway => gateway.name)), [others]);
-    const schema = useMemo(() => googleChatFormSchema({ isNew, hasStoredKey: storedKey, takenSlugs, takenNames }), [isNew, storedKey, takenSlugs, takenNames]);
+    const runAsSelectorEnabled = useIsRunAsSelectorEnabled();
+    const runAsChoices = useSystemUserOptions({ enabled: runAsSelectorEnabled });
+    const storedRunAs = typeof initialGatewayToEdit?.values?.run_as === "string" ? initialGatewayToEdit.values.run_as.trim() : "";
+    const storedRunAsUnused = runAsIsUnused(schemaInfo.type, initialGatewayToEdit?.values);
+    const runAsMustBeChosen = isNew || storedRunAs !== "" || storedRunAsUnused;
+    const choiceMessage = runAsChoiceMessage(runAsChoices, runAsSelectorEnabled, runAsMustBeChosen);
+    const schema = useMemo(() => googleChatFormSchema({ isNew, hasStoredKey: storedKey, takenSlugs, takenNames, runAsChoiceMessage: choiceMessage }), [isNew, storedKey, takenSlugs, takenNames, choiceMessage]);
     const initialValues = useMemo(() => googleChatFormDefaults(schemaInfo, initialGatewayToEdit, isNew), [schemaInfo, initialGatewayToEdit, isNew]);
-    const prefix = endpointPrefix(googleChatEndpointBase || globalThis.location.origin);
+    const prefix = endpointPrefix(googleChatExternalBase(googleChatEndpointBase));
     const form = useAppForm(schema, isNew ? { defaultValues: initialValues } : { values: initialValues });
     const { isDirty } = form.formState;
+    const { defaultAccountName } = runAsChoices;
+    const keepsRealUser = useWatch({ control: form.control, name: "values.use_user_identity_in_channels" });
+    const prefilledRunAs = useRef(false);
+
+    useEffect(() => {
+        if (!isNew || !runAsSelectorEnabled || !defaultAccountName) return;
+        const value = form.getValues("values.run_as");
+        if (!keepsRealUser && isBlankValue(value)) {
+            form.setValue("values.run_as", defaultAccountName);
+            prefilledRunAs.current = true;
+        } else if (keepsRealUser && prefilledRunAs.current && value === defaultAccountName) {
+            form.setValue("values.run_as", "");
+            prefilledRunAs.current = false;
+        }
+    }, [isNew, runAsSelectorEnabled, defaultAccountName, keepsRealUser, form]);
 
     useEffect(() => {
         onDirtyStateChange?.(isDirty);
@@ -109,6 +168,8 @@ export function GoogleChatEdit({ schemaInfo, initialGatewayToEdit, isNew = false
         };
         return onSubmit(gateway);
     };
+
+    if (runAsChoices.isLoading) return <LoadingBlocker isLoading />;
 
     return (
         <div className={PAGE_COMMON_CLASSES}>
@@ -134,6 +195,7 @@ export function GoogleChatEdit({ schemaInfo, initialGatewayToEdit, isNew = false
                         label="Use real user identity in spaces"
                         description="When not selected, messages in spaces run as an Agent Mesh service account. Direct messages always run as the sender."
                     />
+                    {runAsSelectorEnabled && !keepsRealUser && <RunAsField choices={runAsChoices} isNew={isNew} mustChoose={runAsMustBeChosen} />}
                 </Section>
                 <Section title="Agent Settings">
                     <div className="md:w-1/2">

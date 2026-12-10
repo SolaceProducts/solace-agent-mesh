@@ -55,6 +55,7 @@ func newHILInstance(t *testing.T) (*WorkflowInstance, broker.Broker) {
 }
 
 func TestPauseEventForResult(t *testing.T) {
+	t.Parallel()
 	routing := NodeCompletion{NodeID: "n", SubTaskID: "st", MapNodeID: "m", ItemIndex: 3}
 
 	if ev := pauseEventForResult(routing, &tool.Result{Status: tool.StatusSuccess}); ev != nil {
@@ -79,6 +80,7 @@ func TestPauseEventForResult(t *testing.T) {
 }
 
 func TestPauseWorkflowNode_PersistsAndRoutes(t *testing.T) {
+	t.Parallel()
 	w, brk := newHILInstance(t)
 	ctx := t.Context()
 
@@ -135,6 +137,7 @@ func TestPauseWorkflowNode_PersistsAndRoutes(t *testing.T) {
 }
 
 func TestReconstructExecution_RestoresState(t *testing.T) {
+	t.Parallel()
 	w, _ := newHILInstance(t)
 	w.cfg = &WorkflowConfig{Name: "wf", Namespace: "test-ns"}
 	w.dag = &DependencyGraph{}
@@ -171,6 +174,7 @@ func TestReconstructExecution_RestoresState(t *testing.T) {
 }
 
 func TestResumePausedNode_FirstWins(t *testing.T) {
+	t.Parallel()
 	w, brk := newHILInstance(t)
 	ctx := t.Context()
 
@@ -257,6 +261,7 @@ func seedOneNodePaused(t *testing.T, w *WorkflowInstance, requestID string, expi
 }
 
 func TestHandlePause_ViaAdvance(t *testing.T) {
+	t.Parallel()
 	w, brk := newHILInstance(t)
 	ctx := t.Context()
 	q, err := brk.CreateQueue("nreq2", broker.QueueOptions{Named: true})
@@ -303,6 +308,7 @@ func TestHandlePause_ViaAdvance(t *testing.T) {
 }
 
 func TestHandleWorkflowHILResponse_ResumesAndGuards(t *testing.T) {
+	t.Parallel()
 	w, _ := newHILInstance(t)
 	ctx := t.Context()
 	seedOneNodePaused(t, w, "req-H", nil)
@@ -356,6 +362,7 @@ func TestSweepHILTimeouts_PublishesATimeoutPastTheMargin(t *testing.T) {
 }
 
 func TestWorkflowHILEnabled(t *testing.T) {
+	t.Parallel()
 	w := &WorkflowInstance{}
 	if w.workflowHILEnabled() {
 		t.Error("disabled without a paused repo")
@@ -367,6 +374,7 @@ func TestWorkflowHILEnabled(t *testing.T) {
 }
 
 func TestWorkflowInstance_HILLifecycle(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	brk := broker.NewDevBroker()
 	if err := brk.Connect(ctx); err != nil {
@@ -412,6 +420,7 @@ func TestWorkflowInstance_HILLifecycle(t *testing.T) {
 }
 
 func TestRouteMessage_DispatchesHILResponse(t *testing.T) {
+	t.Parallel()
 	w, _ := newHILInstance(t)
 	ctx := t.Context()
 	seedOneNodePaused(t, w, "req-R", nil)
@@ -433,6 +442,7 @@ func TestRouteMessage_DispatchesHILResponse(t *testing.T) {
 }
 
 func TestHandlePause_PersistFailureFailsNode(t *testing.T) {
+	t.Parallel()
 	w, _ := newHILInstance(t)
 	ctx := t.Context()
 	node := &NodeConfig{ID: "approve", Type: "tool", ToolName: "ask"}
@@ -457,11 +467,13 @@ func TestHandlePause_PersistFailureFailsNode(t *testing.T) {
 }
 
 func TestEventNodePaused_IsEvent(t *testing.T) {
+	t.Parallel()
 	var ev Event = &EventNodePaused{}
 	ev.isWorkflowEvent()
 }
 
 func TestParseExpiresMs(t *testing.T) {
+	t.Parallel()
 	if parseExpiresMs("") != nil {
 		t.Error("empty → nil (no deadline)")
 	}
@@ -475,6 +487,7 @@ func TestParseExpiresMs(t *testing.T) {
 }
 
 func TestPauseWorkflowNode_EmptyRecipientFails(t *testing.T) {
+	t.Parallel()
 	w, _ := newHILInstance(t)
 	state := NewExecutionState("wf", "exec-er")
 	state.AddPending("approve")
@@ -489,6 +502,7 @@ func TestPauseWorkflowNode_EmptyRecipientFails(t *testing.T) {
 }
 
 func TestPauseWorkflowNode_PublishFailureCleansUpRow(t *testing.T) {
+	t.Parallel()
 	w, brk := newHILInstance(t)
 	state := NewExecutionState("wf", "exec-pf")
 	state.AddPending("approve")
@@ -510,6 +524,7 @@ func TestPauseWorkflowNode_PublishFailureCleansUpRow(t *testing.T) {
 }
 
 func TestResumePausedNode_ReconstructFailLeavesRowPaused(t *testing.T) {
+	t.Parallel()
 	w, _ := newHILInstance(t)
 	ctx := t.Context()
 	if err := w.pausedRepo.Insert(ctx, wfstore.PausedWorkflow{
@@ -525,6 +540,7 @@ func TestResumePausedNode_ReconstructFailLeavesRowPaused(t *testing.T) {
 }
 
 func TestResumePausedNode_MalformedRoutingLeavesRowPaused(t *testing.T) {
+	t.Parallel()
 	w, _ := newHILInstance(t)
 	ctx := t.Context()
 	if err := w.pausedRepo.Insert(ctx, wfstore.PausedWorkflow{
@@ -540,6 +556,7 @@ func TestResumePausedNode_MalformedRoutingLeavesRowPaused(t *testing.T) {
 }
 
 func TestInit_BadHILDatabaseURLFails(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	brk := broker.NewDevBroker()
 	if err := brk.Connect(ctx); err != nil {
@@ -561,6 +578,7 @@ func TestInit_BadHILDatabaseURLFails(t *testing.T) {
 }
 
 func TestPausedExecutionResumesWithItsSpendOrigin(t *testing.T) {
+	t.Parallel()
 	w, _ := newHILInstance(t)
 	w.dag = &DependencyGraph{}
 	state := NewExecutionState("wf", "exec-1")
@@ -582,6 +600,7 @@ func TestPausedExecutionResumesWithItsSpendOrigin(t *testing.T) {
 }
 
 func TestAWorkflowPausedBeforeItsSpendOriginWasKeptResumesWithItUnrecorded(t *testing.T) {
+	t.Parallel()
 	w, _ := newHILInstance(t)
 	w.dag = &DependencyGraph{}
 	state := NewExecutionState("wf", "exec-1")

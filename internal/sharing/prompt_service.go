@@ -81,6 +81,15 @@ func (s *PromptService) BatchShare(ctx context.Context, promptGroupID string, sh
 		for _, c := range current {
 			prevLevel[c.SharedWithUserEmail] = c.AccessLevel
 		}
+		total := len(current)
+		for _, in := range inputs {
+			if _, ok := prevLevel[in.UserEmail]; !ok {
+				total++
+			}
+		}
+		if total > entrypoint.MaxPromptGroupShares {
+			return entrypoint.ErrShareLimit
+		}
 		created, updated, err = repo.BatchShareTx(ctx, tx, promptGroupID, store.ResourceTypePromptGroup, inputs, sharedBy)
 		if err != nil {
 			return fmt.Errorf("upsert collaborators: %w", err)

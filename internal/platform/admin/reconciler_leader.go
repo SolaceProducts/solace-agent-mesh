@@ -42,6 +42,7 @@ func (r *Reconciler) serve(ctx context.Context, _ leader.Term) error {
 	topics := []string{
 		a2a.AWEAgentsRequestTopic(r.namespace),
 		a2a.LifecycleTopic(r.namespace, "str", "started"),
+		a2a.STRStateRequestTopic(r.namespace),
 	}
 	if !r.entrypointsStartedByGateway {
 		topics = append(topics, a2a.LifecycleTopic(r.namespace, "gateway", "started"))
@@ -72,6 +73,10 @@ func (r *Reconciler) serve(ctx context.Context, _ leader.Term) error {
 			go r.pushAllBindings(ctx)
 			if r.strReconcileHandler != nil {
 				go r.strReconcileHandler.Handle(ctx)
+			}
+		case a2a.STRStateRequestTopic(r.namespace):
+			if r.strReconcileHandler != nil {
+				go r.strReconcileHandler.AnswerStateRequest(ctx, msg.Payload)
 			}
 		case a2a.LifecycleTopic(r.namespace, "gateway", "started"):
 			go r.reconcileGateways(ctx)

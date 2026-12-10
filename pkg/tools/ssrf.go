@@ -17,12 +17,17 @@ import (
 	"time"
 
 	"golang.org/x/net/http/httpproxy"
+
+	"github.com/SolaceProducts/solace-agent-mesh/internal/observability/tracing"
 )
 
 func newSSRFSafeClient(timeout time.Duration, allowLoopback bool) *http.Client {
 	return &http.Client{
-		Timeout:   timeout,
-		Transport: NewSSRFSafeTransport(allowLoopback),
+		Timeout: timeout,
+		Transport: tracing.Transport(NewSSRFSafeTransport(allowLoopback), tracing.TransportOptions{
+			SuppressPropagation: true,
+			HideDestination:     true,
+		}),
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= defaultMaxRedirects {
 				return fmt.Errorf("too many redirects (>= %d)", defaultMaxRedirects)

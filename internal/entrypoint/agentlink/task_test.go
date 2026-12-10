@@ -29,6 +29,7 @@ import (
 )
 
 func TestAnAgentOfferingTheProtocolGetsItWithItsLimits(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	r.offTheMesh()
 	for _, offer := range [][]string{{subprotocol}, {subprotocol, "sam-agent-link.v1"}, {"sam-agent-link.v1", subprotocol}} {
@@ -53,6 +54,7 @@ func TestAnAgentOfferingTheProtocolGetsItWithItsLimits(t *testing.T) {
 }
 
 func TestAnAgentOfferingOnlyTheRetiredFirstVersionIsClosedNamingTheProtocol(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	c, resp, err := r.dial(agentName, token, "sam-agent-link.v1")
 	if err != nil {
@@ -67,6 +69,7 @@ func TestAnAgentOfferingOnlyTheRetiredFirstVersionIsClosedNamingTheProtocol(t *t
 }
 
 func TestAnAgentOfferingNoKnownVersionIsClosed(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	c, _, err := r.dial(agentName, token, "sam-agent-link.v3")
 	if err != nil {
@@ -78,6 +81,7 @@ func TestAnAgentOfferingNoKnownVersionIsClosed(t *testing.T) {
 }
 
 func TestAnAgentGetsATaskWithoutTheUsersTokenOrAddresses(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, map[string]any{"share_user_profile": true})
 	msg := map[string]any{"role": "user", "contextId": "chat-1", "metadata": map[string]any{
 		"system_purpose": "Help with claims", "conversation_context": "earlier in the thread",
@@ -116,6 +120,7 @@ func TestAnAgentGetsATaskWithoutTheUsersTokenOrAddresses(t *testing.T) {
 }
 
 func TestTheUsersProfileIsWithheldUnlessTheAgentIsTrustedWithIt(t *testing.T) {
+	t.Parallel()
 	for share, want := range map[bool]string{false: "", true: "Alice"} {
 		cfg := map[string]any{}
 		if share {
@@ -135,6 +140,7 @@ func TestTheUsersProfileIsWithheldUnlessTheAgentIsTrustedWithIt(t *testing.T) {
 }
 
 func TestAWorkflowNodeTaskCarriesItsInputAndNode(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	input := base64.StdEncoding.EncodeToString([]byte(`{"claimId":"C-7","amount":120}`))
 	msg := map[string]any{"role": "user", "parts": []any{
@@ -156,6 +162,7 @@ func TestAWorkflowNodeTaskCarriesItsInputAndNode(t *testing.T) {
 }
 
 func TestACancelReachesTheAgentAsACancelFrame(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	r.cancel("T1")
@@ -166,6 +173,7 @@ func TestACancelReachesTheAgentAsACancelFrame(t *testing.T) {
 }
 
 func TestEveryEventKindPublishesWhatANativeAgentPublishes(t *testing.T) {
+	t.Parallel()
 	const model = "openai/gpt-4o"
 	classify := func(sp *agent.StatusPublisher) { sp.ClassifyModel(agent.ModelFacts(model, "openai", "")) }
 	for name, tc := range map[string]struct {
@@ -241,6 +249,7 @@ func TestEveryEventKindPublishesWhatANativeAgentPublishes(t *testing.T) {
 }
 
 func TestAFailedModelCallPublishesNothingOfItsOwnButStampsTheModel(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	published := r.listen(statusTopic("T1"))
@@ -253,6 +262,7 @@ func TestAFailedModelCallPublishesNothingOfItsOwnButStampsTheModel(t *testing.T)
 }
 
 func TestToolCallsOfOneModelCallAreGroupedAsParallel(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	published := r.listen(statusTopic("T1"))
@@ -272,6 +282,7 @@ func TestToolCallsOfOneModelCallAreGroupedAsParallel(t *testing.T) {
 }
 
 func TestSpendIsRecordedFromModelEventsUnderTheTasksUser(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	ledger := r.listen(a2a.SpendEventTopic(testNS))
@@ -297,6 +308,7 @@ func TestSpendIsRecordedFromModelEventsUnderTheTasksUser(t *testing.T) {
 }
 
 func TestAnAgentCannotFileSpendOfItsOwnOrForAnotherTask(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	ledger := r.listen(a2a.SpendEventTopic(testNS))
@@ -321,6 +333,7 @@ func finalTask(t *testing.T, m *broker.Message) a2a.Task {
 }
 
 func TestTheFinalTaskCarriesTokenUsageSummedFromModelEvents(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	answers := r.listen(responseTopic("T1"))
@@ -352,6 +365,7 @@ func TestTheFinalTaskCarriesTokenUsageSummedFromModelEvents(t *testing.T) {
 }
 
 func TestAFailedModelCallEndsTheTaskWithItsCategoryAndUsage(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	answers := r.listen(responseTopic("T1"))
@@ -370,6 +384,7 @@ func TestAFailedModelCallEndsTheTaskWithItsCategoryAndUsage(t *testing.T) {
 }
 
 func TestACanceledResultIsTheCancelledTaskANativeAgentSends(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	answers := r.listen(responseTopic("T1"))
@@ -384,6 +399,7 @@ func TestACanceledResultIsTheCancelledTaskANativeAgentSends(t *testing.T) {
 }
 
 func TestARunBasedTaskEndsWithAFinalStatusEventBeforeItsAnswer(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	status := r.listen(statusTopic("T1"))
 	answers := r.listen(responseTopic("T1"))
@@ -407,6 +423,7 @@ func TestARunBasedTaskEndsWithAFinalStatusEventBeforeItsAnswer(t *testing.T) {
 }
 
 func TestAResultThatCouldNotBePublishedCanBeSentAgain(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	answers := r.listen(responseTopic("T1"))
@@ -419,6 +436,7 @@ func TestAResultThatCouldNotBePublishedCanBeSentAgain(t *testing.T) {
 }
 
 func TestUnknownFrameTypesAndEventKindsAreRefused(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	published := r.listen(statusTopic("T1"))
@@ -438,6 +456,7 @@ func TestUnknownFrameTypesAndEventKindsAreRefused(t *testing.T) {
 }
 
 func TestMalformedEventsAndResultsAreRefusedWithoutPublishing(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	published := r.listen(statusTopic("T1"))
@@ -479,6 +498,7 @@ func (scopeAuthorizer) AuthorizeAgentScopes(_ context.Context, identity *auth.Id
 }
 
 func TestTheScopesADescribedAgentRequiresAreEnforcedBeforeDelivery(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, scopeAuthorizer{})
 	c := r.connect()
 	c.send(map[string]any{"type": typeDescribe, "agent": map[string]any{"requiredScopes": []any{"agent:claims:special"}}})
@@ -492,6 +512,7 @@ func TestTheScopesADescribedAgentRequiresAreEnforcedBeforeDelivery(t *testing.T)
 }
 
 func TestAUserWhoHoldsTheRequiredScopeGetsTheTaskUnlessTheRequestNarrowsItAway(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, scopeAuthorizer{})
 	c := r.connect()
 	c.send(map[string]any{"type": typeDescribe, "agent": map[string]any{"requiredScopes": []any{"agent:claims:use"}}})
@@ -507,6 +528,7 @@ func TestAUserWhoHoldsTheRequiredScopeGetsTheTaskUnlessTheRequestNarrowsItAway(t
 }
 
 func TestAnAgentThatRetiresItsCardKeepsItsRequiredScopes(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, scopeAuthorizer{})
 	c := r.connect()
 	c.send(map[string]any{"type": typeDescribe, "agent": map[string]any{"requiredScopes": []any{"agent:claims:special"}}})
@@ -523,6 +545,7 @@ func TestAnAgentThatRetiresItsCardKeepsItsRequiredScopes(t *testing.T) {
 }
 
 func TestAFrameOverTheSizeLimitClosesTheConnection(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	c := r.connect()
 	_ = c.ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"event","event":{"kind":"text","text":"`+strings.Repeat("x", defaultMaxFrameBytes)+`"}}`))
@@ -532,6 +555,7 @@ func TestAFrameOverTheSizeLimitClosesTheConnection(t *testing.T) {
 }
 
 func TestAFrameHoldingMoreJSONValuesThanTheLimitIsRefusedNamingItsTask(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	status := r.listen(statusTopic("T1"))
@@ -567,6 +591,7 @@ func TestAFrameHoldingMoreJSONValuesThanTheLimitIsRefusedNamingItsTask(t *testin
 }
 
 func TestTheValuesOfAJSONTextAreCountedAsTheSDKCountsThem(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		text   string
 		values int
@@ -583,6 +608,7 @@ func TestTheValuesOfAJSONTextAreCountedAsTheSDKCountsThem(t *testing.T) {
 }
 
 func TestAnEventsNamesIdsAndToolCallsAreBounded(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	long := strings.Repeat("m", maxNameBytes+1)
@@ -626,6 +652,7 @@ func TestAnEventsNamesIdsAndToolCallsAreBounded(t *testing.T) {
 }
 
 func TestAToolCallForgetsItsParallelGroupOnceStarted(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	status := r.listen(statusTopic("T1"))
@@ -650,6 +677,7 @@ func TestAToolCallForgetsItsParallelGroupOnceStarted(t *testing.T) {
 }
 
 func TestAResultSentAgainAfterPublishFailedPublishesTheFinalStatusOnceAndKeepsItsSequenceNumber(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	status := r.listen(statusTopic("T1"))
 	answers := r.listen(responseTopic("T1"))
@@ -678,6 +706,7 @@ func TestAResultSentAgainAfterPublishFailedPublishesTheFinalStatusOnceAndKeepsIt
 }
 
 func TestATaskLargerThanTheFrameLimitIsRefusedToItsCallerAndNotRedelivered(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	r.adapter.cfg.MaxFrameBytes = 64 << 10
 	c := r.connect()
@@ -701,6 +730,7 @@ func TestATaskLargerThanTheFrameLimitIsRefusedToItsCallerAndNotRedelivered(t *te
 }
 
 func TestTheTaskFrameIsTheOneTheFrameStructEncodes(t *testing.T) {
+	t.Parallel()
 	awkward := "<b>&amp;</b> \u2028\u2029 \"quoted\" back\\slash \xff\xfe"
 	task := &taskObject{ContextID: awkward, Text: awkward, Files: []taskFile{{Name: awkward, Bytes: "AA=="}},
 		SessionBehavior: sessionSession, User: taskUser{ID: awkward}, Trigger: awkward, GrantedToolScopes: []string{awkward},

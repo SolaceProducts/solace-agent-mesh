@@ -3,27 +3,150 @@
 // Use of this software is governed by the Business Source License (BUSL-1.1)
 // included in the LICENSE file.
 
-import { AlertCircle, ArrowLeft, Info, Loader2, MessageSquare, UserLock } from "lucide-react";
+import { AlertCircle, ArrowLeft } from "lucide-react";
+import type { ReactNode } from "react";
 import { useDefaultLayout } from "react-resizable-panels";
 
 import { SharedChatProvider } from "@/providers/SharedChatProvider";
 
-import { ChatMessage } from "@/features/chat";
-import { formatDateYMD, useSharedSession } from "@/features/share/hooks";
-import { SharedSidePanel } from "@/features/share/SharedSidePanel";
+import { SharedItemUnavailable } from "@/common/share/SharedItemUnavailable";
+import { ToastList } from "@/common/toast/ToastContainer";
 
-import { Button, ResizableHandle, ResizablePanel, ResizablePanelGroup, Spinner, Tooltip, TooltipContent, TooltipTrigger } from "@/ui";
+import { ChatMessage } from "@/features/chat";
+import { SessionHeader } from "@/features/chat/sessionHeader";
+import { useSharedSession } from "@/features/share/hooks";
+import { SHARE_UNAVAILABLE_MESSAGE, SHARE_UNAVAILABLE_TITLE } from "@/features/share/shareAccess";
+import { SharedChatShareControl } from "@/features/share/SharedChatShareControl";
+import { ownedSessionIdOf, SharedChatFooter, SharedChatStamp } from "@/features/share/SharedChatFooter";
+import { SharedSidePanel } from "@/features/share/SharedSidePanel";
+import { useStandaloneToasts } from "@/features/share/useStandaloneToasts";
+
+import { Button, ResizableHandle, ResizablePanel, ResizablePanelGroup, Spinner } from "@/ui";
 
 export function SharedSessionPage() {
     const shared = useSharedSession();
+    const { notifications, notify } = useStandaloneToasts();
     const { defaultLayout, onLayoutChanged } = useDefaultLayout({ id: "shared-session-side-panel", panelIds: ["shared-session-messages-panel", "shared-session-side-panel"] });
+    const statusPage = sharedSessionStatusPage(shared);
+    if (statusPage) {
+        return (
+            <>
+                {statusPage}
+                <ToastList notifications={notifications} />
+            </>
+        );
+    }
+    if (!shared.session) return null;
 
+    const { session } = shared;
+    const ownedSessionId = ownedSessionIdOf(session);
+    const panelSizes = sidePanelSizes(shared.isSidePanelCollapsed);
+
+    return (
+        <SharedChatProvider
+            artifacts={shared.convertedArtifacts}
+            ragData={shared.ragData}
+            sessionId={shared.sessionIdForProvider}
+            shareId={shared.shareId || ""}
+            previewInviteeId={shared.previewInviteeId}
+            onOpenSidePanelTab={shared.handleProviderTabOpen}
+            onSetTaskIdInSidePanel={shared.setSelectedTaskId}
+        >
+            <div className="flex h-screen flex-col">
+                <SessionHeader
+                    title={session.title}
+                    titleAsHeading
+                    showMobileNav={false}
+                    leadingAction={
+                        <Button variant="ghost" onClick={() => shared.navigate("/")} tooltip="Back" aria-label="Back">
+                            <ArrowLeft className="size-5" />
+                        </Button>
+                    }
+                    buttons={[<SharedChatStamp key="stamp" session={session} />, <SharedChatShareControl key="share" chatTitle={session.title} ownedSessionId={ownedSessionId} onNotify={notify} />]}
+                />
+
+                <div className="relative min-h-0 flex-1">
+                    <ResizablePanelGroup orientation="horizontal" id="shared-session-side-panel" defaultLayout={defaultLayout} onLayoutChanged={onLayoutChanged} className="h-full">
+                        <ResizablePanel defaultSize={panelSizes.messages} minSize="50%" id="shared-session-messages-panel">
+                            <div className="relative flex h-full flex-col">
+                                <main className="min-h-0 flex-1 overflow-y-auto p-6">
+                                    <div className="mx-auto max-w-3xl space-y-4">
+                                        <SharedMessageList messages={shared.messages} lastMessageIndexByTaskId={shared.lastMessageIndexByTaskId} />
+                                    </div>
+                                </main>
+                                <div className="z-10 flex-shrink-0 px-6 pt-2 pb-4">
+                                    <SharedChatFooter shared={shared} onNotify={notify} />
+                                </div>
+                            </div>
+                        </ResizablePanel>
+
+                        <ResizableHandle />
+
+                        <ResizablePanel defaultSize={panelSizes.side} minSize={panelSizes.sideMin} maxSize={panelSizes.sideMax} id="shared-session-side-panel">
+                            <SharedSidePanel
+                                isCollapsed={shared.isSidePanelCollapsed}
+                                activeTab={shared.activeSidePanelTab}
+                                onTabChange={shared.setActiveSidePanelTab}
+                                onToggle={shared.toggleSidePanel}
+                                onOpenTab={shared.openSidePanelTab}
+                                hasRagSources={shared.hasRagSources}
+                                handleSharedArtifactDownload={shared.handleSharedArtifactDownload}
+                                session={session}
+                                selectedTaskId={shared.selectedTaskId}
+                                onTaskSelect={shared.setSelectedTaskId}
+                                ragData={shared.ragData}
+                            />
+                        </ResizablePanel>
+                    </ResizablePanelGroup>
+                </div>
+            </div>
+            <ToastList notifications={notifications} />
+        </SharedChatProvider>
+    );
+}
+
+type SharedMessages = ReturnType<typeof useSharedSession>["messages"];
+
+const COLLAPSED_PANEL_SIZES = { messages: "96%", side: "4%", sideMin: "4%", sideMax: "4%" };
+const EXPANDED_PANEL_SIZES = { messages: "70%", side: "30%", sideMin: "20%", sideMax: "50%" };
+
+function sidePanelSizes(collapsed: boolean) {
+    return collapsed ? COLLAPSED_PANEL_SIZES : EXPANDED_PANEL_SIZES;
+}
+
+function SharedMessageList({ messages, lastMessageIndexByTaskId }: Readonly<{ messages: SharedMessages; lastMessageIndexByTaskId: Map<string, number> }>) {
+    if (messages.length === 0) {
+        return (
+            <div className="py-12 text-center text-(--secondary-text-wMain)">
+                <p>No messages in this session.</p>
+            </div>
+        );
+    }
+    return messages.map((message, index) => {
+        const isLastWithTaskId = !!(message.taskId && lastMessageIndexByTaskId.get(message.taskId) === index);
+        return (
+            <div key={message.metadata?.messageId || `msg-${index}`}>
+                <ChatMessage message={message} isLastWithTaskId={isLastWithTaskId} />
+            </div>
+        );
+    });
+}
+
+function sharedSessionStatusPage(shared: ReturnType<typeof useSharedSession>): ReactNode {
     if (shared.loading) {
         return (
             <div className="flex h-screen items-center justify-center">
                 <Spinner size="large" variant="primary">
                     <p className="mt-4 text-sm text-(--secondary-text-wMain)">Loading shared session...</p>
                 </Spinner>
+            </div>
+        );
+    }
+
+    if (shared.isUnavailable) {
+        return (
+            <div className="flex h-screen flex-col items-center justify-center gap-4 p-8">
+                <SharedItemUnavailable title={SHARE_UNAVAILABLE_TITLE} message={SHARE_UNAVAILABLE_MESSAGE} onGoBack={() => shared.navigate("/")} goBackLabel="Go Home" />
             </div>
         );
     }
@@ -53,114 +176,5 @@ export function SharedSessionPage() {
             </div>
         );
     }
-
-    const { session } = shared;
-
-    return (
-        <SharedChatProvider
-            artifacts={shared.convertedArtifacts}
-            ragData={shared.ragData}
-            sessionId={shared.sessionIdForProvider}
-            shareId={shared.shareId || ""}
-            onOpenSidePanelTab={shared.handleProviderTabOpen}
-            onSetTaskIdInSidePanel={shared.setSelectedTaskId}
-        >
-            <div className="flex h-screen flex-col">
-                <header className="border-b px-6 py-4">
-                    <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-4">
-                            <Button variant="ghost" size="sm" onClick={() => shared.navigate("/")}>
-                                <ArrowLeft className="mr-2 h-4 w-4" />
-                                Back
-                            </Button>
-                            <div className="h-6 border-r" />
-                            <div>
-                                <h1 className="text-lg font-semibold">{session.title}</h1>
-                            </div>
-                        </div>
-                        <div className="flex items-center gap-4">
-                            <div className="flex items-center gap-2 text-sm text-(--secondary-text-wMain)">
-                                <Tooltip>
-                                    <TooltipTrigger asChild>
-                                        <span className="inline-flex cursor-pointer">
-                                            <UserLock className="h-4 w-4 text-(--secondary-wMain)" />
-                                        </span>
-                                    </TooltipTrigger>
-                                    <TooltipContent>
-                                        You are a <span className="font-bold">viewer</span> of this chat
-                                    </TooltipContent>
-                                </Tooltip>
-                                <span>Viewer</span>
-                                <div className="h-4 w-px bg-(--secondary-w40)" />
-                                {session.snapshotTime ? (
-                                    <span>
-                                        Snapshot from <span className="font-bold">{formatDateYMD(session.snapshotTime)}</span>
-                                    </span>
-                                ) : (
-                                    <span>
-                                        Shared by <span className="font-bold">{session.tasks[0]?.userId || "Unknown"}</span> on <span className="font-bold">{formatDateYMD(session.createdAt)}</span>
-                                    </span>
-                                )}
-                            </div>
-                        </div>
-                    </div>
-                </header>
-
-                <div className="relative min-h-0 flex-1">
-                    <ResizablePanelGroup orientation="horizontal" id="shared-session-side-panel" defaultLayout={defaultLayout} onLayoutChanged={onLayoutChanged} className="h-full">
-                        <ResizablePanel defaultSize={`${shared.isSidePanelCollapsed ? 96 : 70}%`} minSize="50%" id="shared-session-messages-panel">
-                            <div className="relative flex h-full flex-col">
-                                <main className="min-h-0 flex-1 overflow-y-auto p-6">
-                                    <div className="mx-auto max-w-3xl space-y-4">
-                                        {shared.messages.length === 0 ? (
-                                            <div className="py-12 text-center text-(--secondary-text-wMain)">
-                                                <p>No messages in this session.</p>
-                                            </div>
-                                        ) : (
-                                            shared.messages.map((message, index) => {
-                                                const isLastWithTaskId = !!(message.taskId && shared.lastMessageIndexByTaskId.get(message.taskId) === index);
-                                                return (
-                                                    <div key={message.metadata?.messageId || `msg-${index}`}>
-                                                        <ChatMessage message={message} isLastWithTaskId={isLastWithTaskId} />
-                                                    </div>
-                                                );
-                                            })
-                                        )}
-                                    </div>
-                                </main>
-                                <div className="z-10 flex-shrink-0 px-6 pt-2 pb-4">
-                                    <div className="mx-auto flex max-w-3xl items-center gap-3 rounded-lg border border-(--secondary-w20) bg-(--background-w20) px-4 py-3 shadow-sm">
-                                        <Info className="h-5 w-5 flex-shrink-0 text-(--secondary-text-wMain)" />
-                                        <span className="text-sm text-(--secondary-text-wMain)">This chat is read-only. To build off of it, continue a new conversation.</span>
-                                        <Button variant="outline" size="sm" onClick={shared.handleForkChat} disabled={shared.isForking} className="ml-auto flex-shrink-0">
-                                            {shared.isForking ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <MessageSquare className="mr-2 h-4 w-4" />}
-                                            Continue in New Chat
-                                        </Button>
-                                    </div>
-                                </div>
-                            </div>
-                        </ResizablePanel>
-
-                        <ResizableHandle />
-
-                        <ResizablePanel defaultSize={`${shared.isSidePanelCollapsed ? 4 : 30}%`} minSize={`${shared.isSidePanelCollapsed ? 4 : 20}%`} maxSize={`${shared.isSidePanelCollapsed ? 4 : 50}%`} id="shared-session-side-panel">
-                            <SharedSidePanel
-                                isCollapsed={shared.isSidePanelCollapsed}
-                                activeTab={shared.activeSidePanelTab}
-                                onTabChange={shared.setActiveSidePanelTab}
-                                onToggle={shared.toggleSidePanel}
-                                onOpenTab={shared.openSidePanelTab}
-                                hasRagSources={shared.hasRagSources}
-                                handleSharedArtifactDownload={shared.handleSharedArtifactDownload}
-                                session={session}
-                                selectedTaskId={shared.selectedTaskId}
-                                onTaskSelect={shared.setSelectedTaskId}
-                                ragData={shared.ragData}
-                            />
-                        </ResizablePanel>
-                    </ResizablePanelGroup>
-                </div>
-            </div>
-        </SharedChatProvider>
-    );
+    return null;
 }

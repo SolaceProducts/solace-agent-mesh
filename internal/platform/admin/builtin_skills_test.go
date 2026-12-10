@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -134,6 +135,42 @@ func TestReconcileBuiltinSkills_UploadsAllOnEmptyStore(t *testing.T) {
 			t.Errorf("reconciled %q is empty", key)
 		}
 	}
+}
+
+var portableMetadataName = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
+
+func assertMetadataNamesAcceptedByAzureBlob(t *testing.T, store ResourceStore, namespace string, skillNames []string) {
+	t.Helper()
+	if len(skillNames) == 0 {
+		t.Fatal("no skills to check; the check asserted nothing")
+	}
+	ctx := context.Background()
+	for _, name := range skillNames {
+		key := skillRuntimeKey(namespace, name)
+		md, err := store.Head(ctx, key)
+		if err != nil {
+			t.Fatalf("Head %q: %v", key, err)
+		}
+		if len(md) == 0 {
+			t.Fatalf("%q carries no metadata; the check asserted nothing", key)
+		}
+		for metadataName := range md {
+			if !portableMetadataName.MatchString(metadataName) {
+				t.Errorf("%q carries metadata name %q; use lowercase letters, digits and underscores only: Azure Blob Storage rejects a name that is not a C# identifier with 400 InvalidMetadata, and the S3, GCS and Azure heads lowercase the names they return, so a mixed-case name never matches on the next reconcile", key, metadataName)
+			}
+		}
+	}
+}
+
+func TestReconcileBuiltinSkills_MetadataNamesAreAcceptedByAzureBlob(t *testing.T) {
+	t.Parallel()
+	store := newReconcileTestStore()
+
+	if err := reconcileBuiltinSkills(context.Background(), store, "test-ns", slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatalf("reconcileBuiltinSkills: %v", err)
+	}
+
+	assertMetadataNamesAcceptedByAzureBlob(t, store, "test-ns", builtinskills.Names())
 }
 
 func TestReconcileBuiltinSkills_SkipsWhenHashMatches(t *testing.T) {

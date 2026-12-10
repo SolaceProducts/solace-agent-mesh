@@ -15,6 +15,7 @@ import (
 )
 
 func TestAgentNodeRetryKeepsItsGroupAcrossAttempts(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{{ID: "a", Type: "agent", AgentName: "agentA"}}
 	dag, _ := BuildDependencyGraph(nodes)
 	cfg := &WorkflowConfig{Name: "wf", Namespace: "ns", Nodes: nodes, OutputMapping: map[string]any{"done": "yes"},
@@ -48,6 +49,7 @@ func TestAgentNodeRetryKeepsItsGroupAcrossAttempts(t *testing.T) {
 }
 
 func TestRetryGroupSurvivesAStateSnapshot(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{{ID: "a", Type: "agent", AgentName: "agentA"}}
 	dag, _ := BuildDependencyGraph(nodes)
 	cfg := &WorkflowConfig{Name: "wf", Namespace: "ns", Nodes: nodes}
@@ -85,6 +87,7 @@ func TestRetryGroupSurvivesAStateSnapshot(t *testing.T) {
 }
 
 func TestMapIterationsAreDistinctRetryGroups(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "each", Type: "map", TemplateNode: "body", ItemsExpression: []any{"x", "y"}},
 		{ID: "body", Type: "agent", AgentName: "agentA", DependsOn: []string{"each"}},

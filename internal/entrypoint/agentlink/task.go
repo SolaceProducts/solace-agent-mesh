@@ -155,7 +155,9 @@ func (s *agentState) grantedToolScopes(ctx context.Context, identity *auth.Ident
 	}
 	perScope := make([]auth.ToolInfo, 0, len(toolScopes))
 	for _, scope := range toolScopes {
-		perScope = append(perScope, auth.ToolInfo{Name: scope, RequiredScopes: []string{scope}})
+		if s.cfg.allowsToolScope(scope) {
+			perScope = append(perScope, auth.ToolInfo{Name: scope, RequiredScopes: []string{scope}})
+		}
 	}
 	for _, allowed := range s.a.core.Services().ToolAuthorizer().FilterTools(ctx, identity, perScope) {
 		granted = append(granted, allowed.Name)

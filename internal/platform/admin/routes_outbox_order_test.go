@@ -128,8 +128,8 @@ func TestBuildOutboxRoutes_NilPublishersOmitted(t *testing.T) {
 
 	redeployOnly := &orderRecorder{label: "redeploy", callOrder: &callOrder}
 	routes = buildOutboxRoutes(nil, redeployOnly, nil, nil, nil)
-	if len(routes) != 3 {
-		t.Errorf("redeployOnly should yield 3 routes (connector., tool., skill.); got %d", len(routes))
+	if want := 3 + len(withheldRedeployRoutes); len(routes) != want {
+		t.Errorf("redeployOnly should yield %d routes (connector., tool., skill. and the withheld routes); got %d", want, len(routes))
 	}
 
 	modelOnly := &orderRecorder{label: "model", callOrder: &callOrder}

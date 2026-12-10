@@ -20,6 +20,7 @@ import type { AgentOption } from "@/features/entrypoints/hooks";
 import type { WorkflowOption } from "@/features/evaluations/hooks/useWorkflowOptions";
 
 import { StoryProvider } from "@/testing/providers/StoryProvider";
+import type { RunAsAccount } from "@/types";
 
 const mockGetExperiment = vi.fn();
 const mockAgentOptions = vi.fn<() => AgentOption[]>(() => []);
@@ -36,6 +37,12 @@ const defaultToolAuthChecklist = {
     allowListIsWildcard: false,
 };
 const mockToolAuthChecklist = vi.fn<() => unknown>(() => defaultToolAuthChecklist);
+const mockRunAsAccounts = vi.fn<() => RunAsAccount[]>(() => []);
+
+vi.mock("@/api/rbac", async () => {
+    const actual = await vi.importActual<Record<string, unknown>>("@/api/rbac");
+    return { ...actual, useExperimentRunAsAccounts: () => ({ data: mockRunAsAccounts(), isSuccess: true, isError: false }) };
+});
 
 vi.mock("react-router-dom", async () => {
     const actual = await vi.importActual<typeof import("react-router-dom")>("react-router-dom");
@@ -135,13 +142,19 @@ interface RenderOptions {
     readonly handoffState?: boolean;
     readonly runNotStarted?: string;
     readonly flagValues?: Record<string, boolean>;
+    readonly scopes?: string[];
+    readonly runAs?: boolean;
 }
 
 function renderPage(options: RenderOptions = {}) {
     const handoff = options.handoffState || options.runNotStarted ? { agentNotDeployed: options.handoffState, runNotStarted: options.runNotStarted } : undefined;
     const initialEntry = handoff ? { pathname: "/evaluations/experiments/exp-under-test", state: handoff } : "/evaluations/experiments/exp-under-test";
     return render(
-        <StoryProvider flagValues={options.flagValues}>
+        <StoryProvider
+            flagValues={options.runAs ? { rbac: true, service_accounts: true } : options.flagValues}
+            configContextValues={options.runAs ? { configUseAuthorization: true } : undefined}
+            userContextValues={options.scopes ? { scopes: options.scopes, isSuperAdmin: false } : undefined}
+        >
             <MemoryRouter initialEntries={[initialEntry]}>
                 <Routes>
                     <Route path="/evaluations/experiments/:experimentId" element={<EvalExperimentDetailPage />} />
@@ -602,6 +615,87 @@ describe("EvalExperimentDetailPage — Connect Tools panel", () => {
     });
 });
 
+describe("EvalExperimentDetailPage — Run As Service Account", () => {
+    const EVAL: RunAsAccount = { name: "eval", sub: "system:eval", displayName: "Eval", isDefault: true };
+    const HELPDESK: RunAsAccount = { name: "helpdesk", sub: "system:helpdesk", displayName: "Helpdesk", isDefault: false };
+    const runAsSelect = () => screen.getByRole("combobox", { name: "Run As Service Account" });
+
+    afterEach(() => {
+        vi.clearAllMocks();
+        mockRunAsAccounts.mockReturnValue([]);
+    });
+
+    test("an experiment with no runAs shows system:eval (not set), and a save that leaves it alone sends no runAs", async () => {
+        const user = userEvent.setup();
+        mockRunAsAccounts.mockReturnValue([EVAL, HELPDESK]);
+        mockGetExperiment.mockResolvedValue(baseExperiment);
+        mockUpdateExperiment.mockResolvedValue(baseExperiment);
+        renderPage({ runAs: true });
+
+        expect(await screen.findByTestId("experimentRunAsDisplay")).toHaveTextContent("system:eval (not set)");
+        await user.click(screen.getByRole("button", { name: "Edit" }));
+        expect(runAsSelect()).toHaveTextContent("system:eval (not set)");
+        await user.click(screen.getByRole("button", { name: "Save" }));
+
+        await waitFor(() => expect(mockUpdateExperiment).toHaveBeenCalledTimes(1));
+        expect(mockUpdateExperiment.mock.calls[0][0].data).not.toHaveProperty("runAs");
+    });
+
+    test("switching the account lists each account with its display name, warns that tools may need connecting again, and sends the new account", async () => {
+        const user = userEvent.setup();
+        mockRunAsAccounts.mockReturnValue([EVAL, HELPDESK]);
+        mockGetExperiment.mockResolvedValue({ ...baseExperiment, runAs: "system:eval" });
+        mockUpdateExperiment.mockResolvedValue({ ...baseExperiment, runAs: "system:helpdesk" });
+        renderPage({ runAs: true });
+
+        await user.click(await screen.findByRole("button", { name: "Edit" }));
+        expect(screen.queryByTestId("runAsChangedNotice")).not.toBeInTheDocument();
+        await user.click(runAsSelect());
+        const helpdesk = await screen.findByRole("option", { name: "system:helpdesk" });
+        expect(within(helpdesk).getByText("Helpdesk")).toBeInTheDocument();
+        await user.click(helpdesk);
+        expect(runAsSelect()).toHaveTextContent("system:helpdesk");
+        expect(runAsSelect()).not.toHaveTextContent("Helpdesk");
+        expect(screen.getByTestId("runAsChangedNotice")).toBeInTheDocument();
+        expect(screen.queryByText(/service account this experiment runs as/)).not.toBeInTheDocument();
+        await user.click(screen.getByRole("button", { name: "Save" }));
+
+        await waitFor(() => expect(mockUpdateExperiment).toHaveBeenCalledTimes(1));
+        expect(mockUpdateExperiment.mock.calls[0][0].data).toMatchObject({ runAs: "system:helpdesk" });
+    });
+
+    test("a refused account change shows the server's message and stays in edit mode", async () => {
+        const user = userEvent.setup();
+        const refusal = "Service account system:helpdesk cannot invoke workflow order_flow";
+        mockRunAsAccounts.mockReturnValue([EVAL, HELPDESK]);
+        mockGetExperiment.mockResolvedValue({ ...baseExperiment, runAs: "system:eval" });
+        mockUpdateExperiment.mockRejectedValue(new ApiV2Error(403, refusal));
+        renderPage({ runAs: true });
+
+        await user.click(await screen.findByRole("button", { name: "Edit" }));
+        await user.click(runAsSelect());
+        await user.click(await screen.findByRole("option", { name: "system:helpdesk" }));
+        await user.click(screen.getByRole("button", { name: "Save" }));
+
+        expect(await screen.findByText(refusal)).toBeInTheDocument();
+        expect(runAsSelect()).toHaveTextContent("system:helpdesk");
+    });
+
+    test("a stored account the editor cannot assign shows as stored in view mode, and in edit mode as the current value with a dash for its missing display name", async () => {
+        const user = userEvent.setup();
+        mockRunAsAccounts.mockReturnValue([HELPDESK]);
+        mockGetExperiment.mockResolvedValue({ ...baseExperiment, runAs: "system:nightly-evals" });
+        renderPage({ runAs: true });
+
+        expect(await screen.findByTestId("experimentRunAsDisplay")).toHaveTextContent("system:nightly-evals");
+        await user.click(screen.getByRole("button", { name: "Edit" }));
+
+        expect(runAsSelect()).toHaveTextContent("system:nightly-evals");
+        await user.click(runAsSelect());
+        expect(within(await screen.findByRole("option", { name: "system:nightly-evals" })).getByText("—")).toBeInTheDocument();
+    });
+});
+
 function LabRouteProbe() {
     const loc = useLocation();
     return <div data-testid="lab-route">{`${loc.pathname}${loc.search}`}</div>;
@@ -636,5 +730,53 @@ describe("EvalExperimentDetailPage — Report History delete", () => {
     test("Delete Report shows once every run of the group has finished", async () => {
         await openRowActions("completed");
         expect(screen.getByRole("menuitem", { name: "Delete Report" })).toBeInTheDocument();
+    });
+});
+
+describe("EvalExperimentDetailPage — Report History cost", () => {
+    afterEach(() => {
+        vi.clearAllMocks();
+        mockRuns.mockReturnValue([]);
+    });
+
+    test("shows each report's cost summed across its runs", async () => {
+        mockGetExperiment.mockResolvedValue(baseExperiment);
+        const run = { experimentId: "exp-under-test", runGroupId: "group-1", status: "completed", startedAt: "2026-01-01T00:00:00Z", completedAt: "2026-01-01T00:05:00Z" };
+        mockRuns.mockReturnValue([
+            { ...run, id: "run-1", model: "general", cost: { total: "0.0991650000", trials: 4, pricedTrials: 4 } } as EvalRun,
+            { ...run, id: "run-2", model: "planning", cost: { total: "0.0364000000", trials: 4, pricedTrials: 4 } } as EvalRun,
+        ]);
+        renderPage();
+        expect(await screen.findByRole("columnheader", { name: "Cost" })).toBeInTheDocument();
+        expect(screen.getByTestId("reportCost")).toHaveTextContent("$0.136");
+    });
+
+    test("waits for a running report's spend instead of calling it unpriced", async () => {
+        mockGetExperiment.mockResolvedValue(baseExperiment);
+        const run = { experimentId: "exp-under-test", runGroupId: "group-1", status: "running", startedAt: "2026-01-01T00:00:00Z" };
+        mockRuns.mockReturnValue([
+            { ...run, id: "run-1", model: "general", cost: { total: null, trials: 1, pricedTrials: 0 } } as EvalRun,
+            { ...run, id: "run-2", model: "planning", status: "completed", completedAt: "2026-01-01T00:05:00Z", cost: { total: null, trials: 2, pricedTrials: 0 } } as EvalRun,
+        ]);
+        renderPage();
+        expect(await screen.findByTestId("reportCost")).toHaveTextContent("No cost yet");
+    });
+
+    test("leaves the Cost column out for a user who can't see usage", async () => {
+        mockGetExperiment.mockResolvedValue(baseExperiment);
+        const run = { experimentId: "exp-under-test", runGroupId: "group-1", status: "completed", startedAt: "2026-01-01T00:00:00Z", completedAt: "2026-01-01T00:05:00Z" };
+        mockRuns.mockReturnValue([{ ...run, id: "run-1", model: "general", cost: { total: "0.0991650000", trials: 4, pricedTrials: 4 } } as EvalRun]);
+        renderPage({ scopes: ["evaluation:_:read"] });
+        expect(await screen.findByRole("columnheader", { name: "Status" })).toBeInTheDocument();
+        expect(screen.queryByRole("columnheader", { name: "Cost" })).toBeNull();
+        expect(screen.queryByTestId("reportCost")).toBeNull();
+    });
+
+    test("says a report's cost is not available when a run's cost is unknown", async () => {
+        mockGetExperiment.mockResolvedValue(baseExperiment);
+        const run = { experimentId: "exp-under-test", runGroupId: "group-1", status: "completed", startedAt: "2026-01-01T00:00:00Z", completedAt: "2026-01-01T00:05:00Z" };
+        mockRuns.mockReturnValue([{ ...run, id: "run-1", model: "general" } as EvalRun]);
+        renderPage();
+        expect(await screen.findByTestId("reportCost")).toHaveTextContent("Not available");
     });
 });

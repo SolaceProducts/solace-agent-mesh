@@ -1,13 +1,12 @@
 # Solace Agent Mesh Link SDK
 
-Status: **Early Access**, version 0.1.0. The API can change in any release, and [CHANGELOG.md](https://github.com/SolaceProducts/solace-agent-mesh/blob/main/python/sam-link-sdk/CHANGELOG.md) lists each
-change. Apache 2.0, part of the [Solace Agent Mesh](https://solace.com/products/agent-mesh/) (SAM) project.
+**Early Access.** The API can change between releases. See the [latest published version](https://pypi.org/project/sam-link-sdk/) and the [changelog](https://github.com/SolaceProducts/solace-agent-mesh/blob/main/python/sam-link-sdk/CHANGELOG.md). Apache 2.0, part of the [Solace Agent Mesh](https://solace.com/products/agent-mesh/) project.
 
 `sam-link-sdk` lets an agent you wrote in Python join a running Solace Agent Mesh as a first-class agent. Write a handler,
 or use LangChain, LangGraph, the OpenAI Agents SDK, Google ADK, CrewAI, Strands Agents, Microsoft Agent Framework, Hermes
-Agent, or any framework that emits OpenTelemetry GenAI spans. The agent connects to SAM over one WebSocket, the link. It
-then appears in SAM's agent list, can be chatted with from the web UI, shows its model and tool steps in the Activity
-Monitor, reports token usage to SAM's analytics, and is governed by SAM: required scopes, tool approvals and the audit
+Agent, or any framework that emits OpenTelemetry GenAI spans. The agent connects to Agent Mesh over one WebSocket, the link. It
+then appears in Agent Mesh's agent list, can be chatted with from the web UI, shows its model and tool steps in the Activity
+Monitor, reports token usage to Agent Mesh's analytics, and is governed by Agent Mesh: required scopes, tool approvals and the audit
 trail. The SDK does not run a mesh of its own.
 
 ## Install
@@ -22,8 +21,8 @@ pip install "sam-link-sdk[langchain]"
 
 ## Quick start
 
-You need a SAM with the `agent_link` app enabled and its URL ([what that is](https://github.com/SolaceProducts/solace-agent-mesh/blob/main/python/sam-link-sdk/docs/agent-link.md#what-you-need); on a
-shared SAM it is the administrator's step), and SAM's `sam` command line client to try the agent.
+You need an Agent Mesh with the `agent_link` app enabled and its URL ([what that is](https://github.com/SolaceProducts/solace-agent-mesh/blob/main/python/sam-link-sdk/docs/agent-link.md#what-you-need); on a
+shared Agent Mesh it is the administrator's step), and Agent Mesh's `sam` command line client to try the agent.
 [Agent Mesh Desktop](https://github.com/SolaceProducts/solace-agent-mesh#installing-agent-mesh-desktop) gives you both on
 your own computer.
 
@@ -33,17 +32,17 @@ your own computer.
    sam-link-sdk link-token --out claims-triage.link-token
    ```
 
-2. Register the agent in SAM: add `claims-triage` and the digest to the `agent_link` app's configuration and restart SAM
-   ([the configuration](https://github.com/SolaceProducts/solace-agent-mesh/blob/main/python/sam-link-sdk/docs/agent-link.md#configure-sam)).
+2. Register the agent in Agent Mesh: add `claims-triage` and the digest to the `agent_link` app's configuration and restart Agent Mesh
+   ([the configuration](https://github.com/SolaceProducts/solace-agent-mesh/blob/main/python/sam-link-sdk/docs/agent-link.md#configure-agent-mesh)).
 
-3. Point the agent at SAM:
+3. Point the agent at Agent Mesh:
 
    ```bash
    export SAM_LINK_URL=wss://<sam-host>/gw/<gateway_id>/v1/connect
    export SAM_LINK_TOKEN_FILE=$PWD/claims-triage.link-token
    ```
 
-   Use `ws://localhost:8800/gw/agent-link/v1/connect` for a SAM on your own machine over plain HTTP (8800 is the port of SAM's web UI).
+   Use `ws://localhost:8800/gw/agent-link/v1/connect` for an Agent Mesh on your own machine over plain HTTP (8800 is the port of Agent Mesh's web UI).
 
 4. Save this as `agent.py` and run `python agent.py`. It needs no model:
 
@@ -69,7 +68,7 @@ if __name__ == "__main__":
     asyncio.run(main())
 ```
 
-The log shows `agent link open agent=claims-triage ... protocol=2` and `agent started`. Check that SAM lists the agent,
+The log shows `agent link open agent=claims-triage ... protocol=2` and `agent started`. Check that Agent Mesh lists the agent,
 then send it a task:
 
 ```bash
@@ -93,22 +92,17 @@ async def handle(ctx: TaskContext) -> str:
 ```
 
 with `model = ChatOpenAI(model="gpt-4o-mini", stream_usage=True)`. On an OpenAI-compatible endpoint (a LiteLLM proxy, a
-local server), `stream_usage=True` is what makes SAM's token analytics show real counts instead of zero. The full
+local server), `stream_usage=True` is what makes Agent Mesh's token analytics show real counts instead of zero. The full
 runnable file is [docs/frameworks/langchain.md](https://github.com/SolaceProducts/solace-agent-mesh/blob/main/python/sam-link-sdk/docs/frameworks/langchain.md#minimal-agent).
 
-| Framework | Extra | Minimum version |
-|---|---|---|
-| [LangChain](https://github.com/SolaceProducts/solace-agent-mesh/blob/main/python/sam-link-sdk/docs/frameworks/langchain.md) | `langchain` (`openai` adds `langchain-openai`) | langchain-core 1.6.9 |
-| [LangGraph](https://github.com/SolaceProducts/solace-agent-mesh/blob/main/python/sam-link-sdk/docs/frameworks/langchain.md) | `langgraph` | langgraph 1.2.14 |
-| [OpenAI Agents SDK](https://github.com/SolaceProducts/solace-agent-mesh/blob/main/python/sam-link-sdk/docs/frameworks/openai-agents.md) | `openai-agents` | openai-agents 0.20.0 |
-| [Google ADK](https://github.com/SolaceProducts/solace-agent-mesh/blob/main/python/sam-link-sdk/docs/frameworks/adk.md) | `adk` | google-adk 2.14.1 |
-| [CrewAI](https://github.com/SolaceProducts/solace-agent-mesh/blob/main/python/sam-link-sdk/docs/frameworks/crewai.md) | `crewai` | crewai 1.15.27 |
-| [Strands Agents](https://github.com/SolaceProducts/solace-agent-mesh/blob/main/python/sam-link-sdk/docs/frameworks/strands.md) | `strands` | strands-agents 1.61.1 |
-| [Microsoft Agent Framework](https://github.com/SolaceProducts/solace-agent-mesh/blob/main/python/sam-link-sdk/docs/frameworks/agent-framework.md) | `agent-framework` | agent-framework-core 1.22.0 |
-| [OpenTelemetry GenAI spans](https://github.com/SolaceProducts/solace-agent-mesh/blob/main/python/sam-link-sdk/docs/opentelemetry.md), for any other framework | `otel` | opentelemetry-sdk 1.45.2 |
-| [Hermes Agent](https://github.com/SolaceProducts/solace-agent-mesh/blob/main/python/sam-link-sdk/docs/frameworks/hermes.md) (experimental, no extra) | | a checkout, Python 3.14 |
+## Framework compatibility by SDK version
 
-The extras `foundry` and `agentcore` are for request-driven runtimes ([docs/serverless.md](https://github.com/SolaceProducts/solace-agent-mesh/blob/main/python/sam-link-sdk/docs/serverless.md)).
+For framework setup and minimum supported versions, see
+[Framework adapters](https://github.com/SolaceProducts/solace-agent-mesh/blob/main/python/sam-link-sdk/docs/frameworks/README.md).
+Choose your SDK version in the [PyPI release history](https://pypi.org/project/sam-link-sdk/#history) to see the versions
+verified with that release, where available.
+
+<!-- release-tested-frameworks -->
 
 ## Documentation
 

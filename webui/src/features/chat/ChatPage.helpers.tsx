@@ -3,21 +3,22 @@
 // Use of this software is governed by the Business Source License (BUSL-1.1)
 // included in the LICENSE file.
 
-import { GitFork, Loader2, PanelRightIcon, RefreshCcw } from "lucide-react";
+import { Loader2, MessageCircle, PanelRightIcon, RefreshCcw } from "lucide-react";
 
 import type { MessageFE } from "@/types/chat";
 import type { CollaborativeUser } from "@/types/collaboration";
-import type { SharedLinkUserInfo } from "@/types/share";
+import type { SharedLinkUserInfo, ShareScope } from "@/types/share";
 
 import { ShareButton } from "@/features/share/ShareButton";
 
 import { type ButtonWithCallback, EmptyState } from "@/common";
 import type { AgentCardInfo } from "@/types";
 import { Button } from "@/ui";
+import { cn } from "@/utils";
 
 import { ChatSessionDialog } from "./ChatSessionDialog";
 import { ChatWelcomeScreen } from "./ChatWelcomeScreen";
-import { RecentChatsToggleButton } from "./recentChats";
+import { RecentChatsSidePanel, RecentChatsToggleButton } from "./recentChats";
 import { UserPresenceAvatars } from "./UserPresenceAvatars";
 
 interface SharingButtonsParams {
@@ -31,6 +32,7 @@ interface SharingButtonsParams {
     isMobile: boolean;
     handleForkCollaborativeChat: () => Promise<void>;
     onShare: () => void;
+    shareScope: ShareScope | null;
 }
 
 export const presenceAvatarsForSession = ({
@@ -48,16 +50,16 @@ export const presenceAvatarsForSession = ({
     return null;
 };
 
-export const forkOrShareButton = ({ sessionId, sessionName, isCollaborativeSession, isForkingChat, isMobile, handleForkCollaborativeChat, onShare }: SharingButtonsParams): React.ReactNode => {
+export const forkOrShareButton = ({ sessionId, sessionName, isCollaborativeSession, isForkingChat, isMobile, handleForkCollaborativeChat, onShare, shareScope }: SharingButtonsParams): React.ReactNode => {
     if (isCollaborativeSession) {
         return (
             <Button key="fork-button" variant="outline" size="sm" onClick={handleForkCollaborativeChat} disabled={isForkingChat} title="Save a personal copy of this conversation">
-                {isForkingChat ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <GitFork className="mr-2 h-4 w-4" />}
+                {isForkingChat ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <MessageCircle className="mr-2 h-4 w-4" />}
                 {!isMobile && "Continue in New Chat"}
             </Button>
         );
     }
-    return <ShareButton key="share-button" sessionId={sessionId ?? ""} sessionTitle={sessionName ?? "New Chat"} onClick={onShare} />;
+    return <ShareButton key="share-button" sessionId={sessionId ?? ""} sessionTitle={sessionName ?? "New Chat"} shareScope={shareScope} onClick={onShare} />;
 };
 
 export const mobileSidePanelButton = (setIsMobileSidePanelOpen: (open: boolean) => void): React.ReactNode => (
@@ -95,6 +97,19 @@ export function headerLeadingAction({ showRecentChatsPanel, onToggleRecentChats 
         );
     }
     return <ChatSessionDialog />;
+}
+
+export function recentChatsOffsetClass(drawerOpen: boolean): string {
+    return drawerOpen ? "ml-100" : "ml-0";
+}
+
+export function RecentChatsDrawer({ show, open }: Readonly<{ show: boolean; open: boolean }>) {
+    if (!show) return null;
+    return (
+        <div inert={!open} className={cn("absolute top-0 left-0 z-20 h-full transition-[transform,visibility] duration-300", open ? "visible translate-x-0" : "invisible -translate-x-full delay-300")}>
+            <RecentChatsSidePanel />
+        </div>
+    );
 }
 
 export interface AgentsRefetch {

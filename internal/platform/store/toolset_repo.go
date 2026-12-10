@@ -7,9 +7,7 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -66,6 +64,7 @@ func (r *ToolPackageRepo) GetByID(ctx context.Context, id string) (*ToolPackage,
 	return dbutil.QueryRow[ToolPackage](ctx, r.db,
 		`SELECT id, name, description, runtime, discovery_status,
 			discovery_errors, zip_resource_key, zip_filename, zip_file_size, content_hash, capabilities,
+			upload_number, load_failed_upload, load_failed_hash, tool_list_hash,
 			created_by, updated_by, created_time, updated_time
 		 FROM tool_packages WHERE id = ?`, id,
 	)
@@ -75,6 +74,7 @@ func (r *ToolPackageRepo) GetByName(ctx context.Context, name string) (*ToolPack
 	return dbutil.QueryRow[ToolPackage](ctx, r.db,
 		`SELECT id, name, description, runtime, discovery_status,
 			discovery_errors, zip_resource_key, zip_filename, zip_file_size, content_hash, capabilities,
+			upload_number, load_failed_upload, load_failed_hash, tool_list_hash,
 			created_by, updated_by, created_time, updated_time
 		 FROM tool_packages WHERE name = ?`, name,
 	)
@@ -131,6 +131,7 @@ func (r *ToolPackageRepo) ListWithOffset(ctx context.Context, offset, limit int,
 	packages, err := dbutil.QueryRows[ToolPackage](ctx, r.db,
 		`SELECT id, name, description, runtime, discovery_status,
 			discovery_errors, zip_resource_key, zip_filename, zip_file_size, content_hash, capabilities,
+			upload_number, load_failed_upload, load_failed_hash, tool_list_hash,
 			created_by, updated_by, created_time, updated_time
 		 FROM tool_packages`+where+` ORDER BY created_time DESC, id DESC LIMIT ? OFFSET ?`, queryArgs...,
 	)
@@ -195,16 +196,11 @@ func (r *ToolPackageRepo) UpdateZipInfoInTx(ctx context.Context, tx *dbutil.Tx, 
 func (r *ToolPackageRepo) updateZipInfoOn(ctx context.Context, q dbutil.Querier, id, runtime, zipS3Key, zipFilename string, zipFileSize int64, updatedBy string) error {
 	now := time.Now().UnixMilli()
 
-	if _, err := q.ExecContext(ctx,
-		`DELETE FROM tool_package_files WHERE package_id = ?`, id,
-	); err != nil {
-		return fmt.Errorf("clear tool_package_files: %w", err)
-	}
-
 	result, err := q.ExecContext(ctx,
 		`UPDATE tool_packages
 		 SET runtime = ?, zip_resource_key = ?, zip_filename = ?, zip_file_size = ?,
 		     discovery_status = 'pending', discovery_errors = NULL,
+		     upload_number = upload_number + 1, tool_list_hash = NULL, known_tool_names = NULL,
 		     updated_by = ?, updated_time = ?
 		 WHERE id = ?`,
 		runtime, zipS3Key, zipFilename, zipFileSize, updatedBy, now, id,
@@ -215,6 +211,12 @@ func (r *ToolPackageRepo) updateZipInfoOn(ctx context.Context, q dbutil.Querier,
 	n, _ := result.RowsAffected()
 	if n == 0 {
 		return fmt.Errorf("tool package not found")
+	}
+
+	if _, err := q.ExecContext(ctx,
+		`DELETE FROM tool_package_files WHERE package_id = ?`, id,
+	); err != nil {
+		return fmt.Errorf("clear tool_package_files: %w", err)
 	}
 	return nil
 }
@@ -237,8 +239,11 @@ func (r *ToolPackageRepo) SetContentHashInTx(ctx context.Context, tx *dbutil.Tx,
 func (r *ToolPackageRepo) UpdateDiscoveryStatus(ctx context.Context, id, status string, errors *string) error {
 	now := time.Now().UnixMilli()
 	_, err := r.db.ExecContext(ctx,
-		`UPDATE tool_packages SET discovery_status = ?, discovery_errors = ?, updated_time = ? WHERE id = ?`,
-		status, errors, now, id,
+		`UPDATE tool_packages SET
+		 load_failed_upload = CASE WHEN ? = 'failed' AND discovery_status <> 'failed' THEN 0 ELSE load_failed_upload END,
+		 load_failed_hash = CASE WHEN ? = 'failed' AND discovery_status <> 'failed' THEN NULL ELSE load_failed_hash END,
+		 discovery_status = ?, discovery_errors = ?, updated_time = ? WHERE id = ?`,
+		status, status, status, errors, now, id,
 	)
 	if err != nil {
 		return fmt.Errorf("update discovery status: %w", err)
@@ -246,50 +251,113 @@ func (r *ToolPackageRepo) UpdateDiscoveryStatus(ctx context.Context, id, status 
 	return nil
 }
 
-func (r *ToolPackageRepo) MarkReadyIfToolsRegistered(ctx context.Context, packageID string, toolNames []string) error {
-	wanted := uniqueToolNames(toolNames)
-	if len(wanted) == 0 {
-		return nil
-	}
-	placeholders, nameArgs, inErr := dbutil.InClause(wanted)
-	if inErr != nil {
-		return fmt.Errorf("MarkReadyIfToolsRegistered: %w", inErr)
+type ToolAnnouncement struct {
+	PackageName    string
+	ContentHash    string
+	File           *ToolPackageFile
+	Capabilities   *string
+	PackageTools   []string
+	Complete       bool
+	MayBecomeReady bool
+}
+
+type AnnouncementOutcome struct {
+	Applied         bool
+	BecameReady     bool
+	ListBecameKnown bool
+}
+
+func (r *ToolPackageRepo) ApplyCurrentAnnouncement(ctx context.Context, a ToolAnnouncement) (AnnouncementOutcome, error) {
+	var out AnnouncementOutcome
+	if a.ContentHash == "" {
+		return out, nil
 	}
 	txErr := r.db.WithTx(ctx, func(tx *dbutil.Tx) error {
-		lock := `SELECT id FROM tool_packages WHERE id = ?`
+		lock := `SELECT id, COALESCE(content_hash, '') AS content_hash, COALESCE(tool_list_hash, '') AS tool_list_hash, discovery_status,
+			CASE WHEN ` + failedForEveryoneSQL + ` THEN 1 ELSE 0 END AS failed_for_everyone
+			FROM tool_packages WHERE name = ?`
 		if tx.Dialect() == "postgres" {
 			lock += ` FOR NO KEY UPDATE`
 		}
-		var locked string
-		if err := tx.QueryRowContext(ctx, lock, packageID).Scan(&locked); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil
-			}
-			return fmt.Errorf("lock tool package: %w", err)
+		type lockedRow struct {
+			ID                string `db:"id"`
+			ContentHash       string `db:"content_hash"`
+			ToolListHash      string `db:"tool_list_hash"`
+			DiscoveryStatus   string `db:"discovery_status"`
+			FailedForEveryone int    `db:"failed_for_everyone"`
 		}
-		var registered int
-		if err := tx.QueryRowContext(ctx,
-			`SELECT COUNT(DISTINCT tool_name) FROM tool_package_files
-			 WHERE package_id = ? AND tool_name IN (`+placeholders+`)`,
-			append([]any{packageID}, nameArgs...)...,
-		).Scan(&registered); err != nil {
-			return fmt.Errorf("count registered tools: %w", err)
+		row, lockErr := dbutil.QueryRow[lockedRow](ctx, tx, lock, a.PackageName)
+		if lockErr != nil {
+			return fmt.Errorf("lock tool package: %w", lockErr)
 		}
-		if registered < len(wanted) {
+		if row == nil || row.ContentHash != a.ContentHash {
 			return nil
 		}
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE tool_packages SET discovery_status = 'ready', discovery_errors = NULL, updated_time = ? WHERE id = ?`,
-			time.Now().UnixMilli(), packageID,
-		); err != nil {
+		out.Applied = true
+		if a.File != nil {
+			a.File.PackageID = row.ID
+			if fileErr := upsertToolFileOn(ctx, tx, tx.Dialect(), a.File); fileErr != nil {
+				return fileErr
+			}
+		}
+		if a.Capabilities != nil {
+			if capsErr := updateCapabilitiesOn(ctx, tx, row.ID, *a.Capabilities); capsErr != nil {
+				return capsErr
+			}
+		}
+		expected := uniqueToolNames(a.PackageTools)
+		registered, regErr := allToolsRegisteredOn(ctx, tx, row.ID, expected)
+		if regErr != nil || !registered || row.FailedForEveryone == 1 {
+			return regErr
+		}
+		if a.Complete && row.ToolListHash != row.ContentHash {
+			knownNames, marshalErr := knownToolNamesJSON(a.PackageName, expected)
+			if marshalErr != nil {
+				return marshalErr
+			}
+			if _, knownErr := tx.ExecContext(ctx,
+				`UPDATE tool_packages SET tool_list_hash = content_hash, known_tool_names = ? WHERE id = ? AND content_hash = ?`, knownNames, row.ID, row.ContentHash,
+			); knownErr != nil {
+				return fmt.Errorf("record the known tool list: %w", knownErr)
+			}
+			out.ListBecameKnown = true
+		}
+		if row.DiscoveryStatus == "ready" || !a.MayBecomeReady {
+			return nil
+		}
+		result, err := tx.ExecContext(ctx,
+			`UPDATE tool_packages SET discovery_status = 'ready', discovery_errors = NULL, updated_time = ?
+			 WHERE id = ? AND NOT (`+failedForEveryoneSQL+`)`,
+			time.Now().UnixMilli(), row.ID,
+		)
+		if err != nil {
 			return fmt.Errorf("mark ready: %w", err)
 		}
+		n, _ := result.RowsAffected()
+		out.BecameReady = n > 0
 		return nil
 	})
 	if txErr != nil {
-		return fmt.Errorf("MarkReadyIfToolsRegistered(%s): %w", packageID, txErr)
+		return AnnouncementOutcome{}, fmt.Errorf("ApplyCurrentAnnouncement(%s): %w", a.PackageName, txErr)
 	}
-	return nil
+	return out, nil
+}
+
+func allToolsRegisteredOn(ctx context.Context, q dbutil.Querier, packageID string, expected []string) (bool, error) {
+	if len(expected) == 0 {
+		return false, nil
+	}
+	placeholders, nameArgs, err := dbutil.InClause(expected)
+	if err != nil {
+		return false, err
+	}
+	registered, err := dbutil.QueryVal[int](ctx, q,
+		`SELECT COUNT(DISTINCT tool_name) FROM tool_package_files WHERE package_id = ? AND tool_name IN (`+placeholders+`)`,
+		append([]any{packageID}, nameArgs...)...)
+	if err != nil {
+		return false, fmt.Errorf("count registered tools: %w", err)
+	}
+	return registered >= len(expected), nil
 }
 
 func uniqueToolNames(names []string) []string {
@@ -307,7 +375,7 @@ func uniqueToolNames(names []string) []string {
 
 func (r *ToolPackageRepo) FailStalePending(ctx context.Context, id string, cutoffMs int64, errors *string) (bool, error) {
 	res, err := r.db.ExecContext(ctx,
-		`UPDATE tool_packages SET discovery_status = 'failed', discovery_errors = ?, updated_time = ?
+		`UPDATE tool_packages SET discovery_status = 'failed', discovery_errors = ?, `+clearVerdictWhenNewlyFailed+`, updated_time = ?
 		 WHERE id = ? AND discovery_status = 'pending' AND updated_time < ?`,
 		errors, time.Now().UnixMilli(), id, cutoffMs,
 	)
@@ -319,11 +387,15 @@ func (r *ToolPackageRepo) FailStalePending(ctx context.Context, id string, cutof
 }
 
 func (r *ToolPackageRepo) UpdateCapabilities(ctx context.Context, id, capabilitiesJSON string) error {
+	return updateCapabilitiesOn(ctx, r.db, id, capabilitiesJSON)
+}
+
+func updateCapabilitiesOn(ctx context.Context, q dbutil.Querier, id, capabilitiesJSON string) error {
 	if capabilitiesJSON == "" {
 		capabilitiesJSON = "{}"
 	}
 	now := time.Now().UnixMilli()
-	_, err := r.db.ExecContext(ctx,
+	_, err := q.ExecContext(ctx,
 		`UPDATE tool_packages SET capabilities = ?, updated_time = ? WHERE id = ?`,
 		capabilitiesJSON, now, id,
 	)
@@ -422,6 +494,10 @@ func (r *ToolPackageRepo) GetFilesForPackages(ctx context.Context, packageIDs []
 }
 
 func (r *ToolPackageRepo) UpsertToolFile(ctx context.Context, f *ToolPackageFile) error {
+	return upsertToolFileOn(ctx, r.db, r.db.Dialect(), f)
+}
+
+func upsertToolFileOn(ctx context.Context, q dbutil.Querier, dialect string, f *ToolPackageFile) error {
 	if f.ID == "" {
 		f.ID = idgen.New()
 	}
@@ -432,10 +508,10 @@ func (r *ToolPackageRepo) UpsertToolFile(ctx context.Context, f *ToolPackageFile
 	insertSQL := `INSERT INTO tool_package_files (id, package_id, tool_name, tool_description,
 		timeout_seconds, sandbox_profile, parameters, config_schema, auth, created_time)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-	upsertSQL := dbutil.UpsertSQL(r.db.Dialect(), insertSQL, "package_id, tool_name",
+	upsertSQL := dbutil.UpsertSQL(dialect, insertSQL, "package_id, tool_name",
 		[]string{"tool_description", "timeout_seconds", "sandbox_profile", "parameters", "config_schema", "auth"})
 
-	if _, err := r.db.ExecContext(ctx, upsertSQL,
+	if _, err := q.ExecContext(ctx, upsertSQL,
 		f.ID, f.PackageID, f.ToolName, f.ToolDescription,
 		f.TimeoutSeconds, f.SandboxProfile, f.Parameters, f.ConfigSchema, f.Auth, f.CreatedTime,
 	); err != nil {
@@ -482,7 +558,7 @@ func (r *ToolPackageRepo) SetFailedDiscovery(ctx context.Context, packageID, dep
 	errJSON := string(b)
 	now := time.Now().UnixMilli()
 	result, err := r.db.ExecContext(ctx,
-		`UPDATE tool_packages SET discovery_status = 'failed', discovery_errors = ?, updated_time = ? WHERE id = ? AND discovery_status IN ('pending','failed')`,
+		`UPDATE tool_packages SET discovery_status = 'failed', discovery_errors = CASE WHEN `+failedForEveryoneSQL+` THEN discovery_errors ELSE ? END, `+clearVerdictWhenNewlyFailed+`, updated_time = ? WHERE id = ? AND discovery_status IN ('pending','failed')`,
 		errJSON, now, packageID,
 	)
 	if err != nil {
@@ -499,6 +575,7 @@ func (r *ToolPackageRepo) ListPendingOlderThan(ctx context.Context, cutoffMs int
 	return dbutil.QueryRows[ToolPackage](ctx, r.db,
 		`SELECT id, name, description, runtime, discovery_status,
 			discovery_errors, zip_resource_key, zip_filename, zip_file_size, content_hash, capabilities,
+			upload_number, load_failed_upload, load_failed_hash, tool_list_hash,
 			created_by, updated_by, created_time, updated_time
 		 FROM tool_packages
 		 WHERE discovery_status = 'pending' AND updated_time < ?`, cutoffMs,
@@ -516,6 +593,7 @@ func (r *ToolPackageRepo) GetReadyPackagesByNames(ctx context.Context, names []s
 	return dbutil.QueryRows[ToolPackage](ctx, r.db,
 		`SELECT id, name, description, runtime, discovery_status,
 			discovery_errors, zip_resource_key, zip_filename, zip_file_size, content_hash, capabilities,
+			upload_number, load_failed_upload, load_failed_hash, tool_list_hash,
 			created_by, updated_by, created_time, updated_time
 		 FROM tool_packages
 		 WHERE name IN (`+placeholders+`) AND discovery_status = 'ready'`, args...,
@@ -760,4 +838,12 @@ type agentToolsetRefWithPackage struct {
 	Name        string `db:"name"`
 	Description string `db:"description"`
 	PackageName string `db:"package_name"`
+}
+
+func (r *ToolPackageRepo) UploadNumberInTx(ctx context.Context, tx *dbutil.Tx, id string) (int, error) {
+	n, err := dbutil.QueryVal[int](ctx, tx, `SELECT upload_number FROM tool_packages WHERE id = ?`, id)
+	if err != nil {
+		return 0, fmt.Errorf("ToolPackageRepo.UploadNumber(%s): %w", id, err)
+	}
+	return n, nil
 }

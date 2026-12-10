@@ -16,7 +16,6 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/auth"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
-	"github.com/SolaceProducts/solace-agent-mesh/internal/tool"
 	wfstore "github.com/SolaceProducts/solace-agent-mesh/internal/workflow/store"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/features"
@@ -39,6 +38,7 @@ type persistedExecContext struct {
 	SpendOrigin        *agent.SpendOrigin `json:"spend_origin,omitempty"`
 	ModelOverrideAlias string             `json:"model_override_alias,omitempty"`
 	SealedAuthToken    string             `json:"sealed_auth_token,omitempty"`
+	TraceSegment       string             `json:"trace_segment,omitempty"`
 }
 
 type persistedRouting struct {
@@ -172,7 +172,9 @@ func (w *WorkflowInstance) pauseWorkflowNode(ctx context.Context, e *DAGExecutor
 		}
 		return fmt.Errorf("route input request: %w", perr)
 	}
-	e.recordParkedPause(evt.RequestID, parkedStepOf(evt.NodeID, evt.SubTaskID, evt.MapNodeID, evt.LoopNodeID))
+	step := parkedStepOf(evt.NodeID, evt.SubTaskID, evt.MapNodeID, evt.LoopNodeID)
+	step.expiresAt = expiresAtOf(parseExpiresMs(evt.ExpiresAt))
+	e.recordParkedPause(evt.RequestID, step)
 	return nil
 }
 
@@ -217,8 +219,8 @@ func (w *WorkflowInstance) resumePausedNode(ctx context.Context, requestID, clai
 		return
 	}
 
-	var routing persistedRouting
-	if err = json.Unmarshal([]byte(row.Routing), &routing); err != nil {
+	routing, err := routingOf(*row)
+	if err != nil {
 		w.logger.Error("workflow HIL: malformed routing; leaving row paused", "requestID", requestID, "executionID", row.ExecutionID, "error", err)
 		return
 	}
@@ -386,6 +388,7 @@ func (w *WorkflowInstance) recordPausesParkedBeforeRebuild(ctx context.Context, 
 		}
 		step := parkedStepOf(routing.NodeID, routing.SubTaskID, routing.MapNodeID, routing.LoopNodeID)
 		step.beforeRebuild = true
+		step.expiresAt = expiresAtOf(rows[i].ExpiresAt)
 		e.recordParkedPause(rows[i].RequestID, step)
 	}
 	return nil
@@ -446,17 +449,10 @@ func (w *WorkflowInstance) adoptClaimedResume(exec *WorkflowExecution, isNew boo
 }
 
 func (w *WorkflowInstance) failClaimedResumeOnStop(ctx context.Context, requestID, claimStatus string, exec *WorkflowExecution, routing persistedRouting) {
-	refusal := tool.RefusalRunEnded
-	if claimStatus == "timed_out" {
-		refusal = tool.RefusalTimedOut
-	}
 	exec.Executor.logger.Warn("workflow HIL: claimed answer not applied; the instance is stopping, failing the run",
 		"requestID", requestID, "executionID", exec.State.ExecutionID,
 		"node", routing.NodeID, "tool", routing.ToolName, "claimStatus", claimStatus)
-	if routing.Kind == PauseKindApproval {
-		exec.Executor.auditApprovalRefusal(context.WithoutCancel(ctx), routing.ToolName, refusal)
-	}
-	exec.Executor.settlePausedToolCall(routing.toolCall(), hilRefusalResult(refusal))
+	exec.Executor.refusePausedCall(context.WithoutCancel(ctx), routing, refusalOfClaim(claimStatus))
 	_ = exec.Executor.Advance(ctx, &EventInstanceStopping{})
 	w.cleanupIfFinalized(exec)
 }
@@ -484,8 +480,8 @@ func (w *WorkflowInstance) reconstructExecution(row *wfstore.PausedWorkflow) (*W
 }
 
 func (w *WorkflowInstance) rebuildExecution(stateSnapshot, execContext string, msg *broker.Message) (*WorkflowExecution, error) {
-	var state WorkflowExecutionState
-	if err := json.Unmarshal([]byte(stateSnapshot), &state); err != nil {
+	state, err := decodeStateSnapshot(stateSnapshot)
+	if err != nil {
 		return nil, fmt.Errorf("unmarshal state snapshot: %w", err)
 	}
 	restoreMetadataTypes(state.Metadata, w.dag)
@@ -498,6 +494,7 @@ func (w *WorkflowInstance) rebuildExecution(stateSnapshot, execContext string, m
 	execCtx.Identity = ec.Identity
 	execCtx.SpendOrigin = agent.RestoredSpendOrigin(ec.SpendOrigin)
 	execCtx.ModelOverrideAlias = ec.ModelOverrideAlias
+	execCtx.TraceSegment = ec.TraceSegment
 	resumeLogger := w.logger.With(
 		"traceID", ec.UserProps.TraceID,
 		"taskID", ec.TaskID,
@@ -507,12 +504,12 @@ func (w *WorkflowInstance) rebuildExecution(stateSnapshot, execContext string, m
 	executor := &DAGExecutor{
 		cfg:      w.cfg,
 		dag:      w.dag,
-		state:    &state,
+		state:    state,
 		execCtx:  execCtx,
 		instance: w,
 		logger:   resumeLogger,
 	}
-	return &WorkflowExecution{State: &state, Context: execCtx, Executor: executor}, nil
+	return &WorkflowExecution{State: state, Context: execCtx, Executor: executor}, nil
 }
 
 func (w *WorkflowInstance) hilTimeoutSweepLoop(ctx context.Context) {

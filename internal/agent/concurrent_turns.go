@@ -13,11 +13,11 @@ import (
 const siblingInProgressContent = "[This request is still being worked on in a separate task that has not finished yet. Do not answer or re-execute it.]"
 
 type historyTurns struct {
-	currentTaskID  string
-	liveSiblings   map[string]bool
-	ownRows        ownRowsPlacement
-	question       *llm.ChatMessage
-	stubBatchBytes int
+	currentTaskID string
+	liveSiblings  map[string]bool
+	ownRows       ownRowsPlacement
+	question      *llm.ChatMessage
+	stubs         stubPolicy
 }
 
 type ownRowsPlacement int

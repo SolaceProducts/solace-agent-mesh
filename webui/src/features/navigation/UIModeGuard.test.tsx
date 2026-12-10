@@ -54,4 +54,19 @@ describe("UIModeGuard", () => {
         const loc = render(agentUIMode(null), "/agent-mode/chat");
         await waitFor(() => expect(loc()).toBe("/agent-mode/chat"));
     });
+
+    it("leaves an agent-mode chat URL with the agent param alone", async () => {
+        const loc = render(agentUIMode("Foo"), "/agent-mode/chat/00000000-0000-4000-8000-000000000001?agent=Foo");
+        await waitFor(() => expect(loc()).toBe("/agent-mode/chat/00000000-0000-4000-8000-000000000001?agent=Foo"));
+    });
+
+    it("re-asserts a dropped agent param on an agent-mode chat URL without losing the chat", async () => {
+        const loc = render(agentUIMode("Foo Bar"), "/agent-mode/chat/00000000-0000-4000-8000-000000000001");
+        await waitFor(() => expect(loc()).toBe("/agent-mode/chat/00000000-0000-4000-8000-000000000001?agent=Foo%20Bar"));
+    });
+
+    it("re-asserts a dropped agent param on the recent chats page without leaving it", async () => {
+        const loc = render(agentUIMode("Foo"), "/agent-mode/recent-chats");
+        await waitFor(() => expect(loc()).toBe("/agent-mode/recent-chats?agent=Foo"));
+    });
 });

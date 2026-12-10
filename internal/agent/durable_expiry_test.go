@@ -34,7 +34,7 @@ func TestEveryPendingCallKindGetsADurableExpiry(t *testing.T) {
 
 			withoutOwn := c.durableExpiry(&PendingToolCall{Kind: kind})
 			alwaysCarriesItsOwn := kind == PendingCallHILApproval || kind == PendingCallHILAsk || kind == PendingCallAuth ||
-				kind == PendingCallRemoteTool || kind == PendingCallToolApproval
+				kind == PendingCallRemoteTool || kind.holdsToolCall()
 			if withoutOwn <= 0 && !alwaysCarriesItsOwn {
 				t.Errorf("a %s pause with no timeout of its own got expiry %v and is not on the always-carries-its-own list — add a backstop for it, or add it to the list here and make the pause path guarantee a Timeout", name, withoutOwn)
 			}

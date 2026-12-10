@@ -4,7 +4,7 @@
 // included in the LICENSE file.
 
 import React from "react";
-import { MessageSquare, MoreHorizontal, SlidersHorizontal, Trash2 } from "lucide-react";
+import { MessageCircle, MoreHorizontal, SlidersHorizontal, Trash2 } from "lucide-react";
 
 import type { TaskExecution } from "@/types/scheduled-tasks";
 
@@ -24,13 +24,13 @@ const ViewChatOutputButton: React.FC<ViewChatOutputButtonProps> = ({ execution, 
     if (isMobile) {
         return (
             <Button size="icon" className="h-8 w-8" onClick={() => onGoToChat(execution.id)} disabled={disabled} tooltip="View Chat Output">
-                <MessageSquare className="h-4 w-4" />
+                <MessageCircle className="h-4 w-4" />
             </Button>
         );
     }
     return (
         <Button onClick={() => onGoToChat(execution.id)} disabled={disabled}>
-            <MessageSquare className="mr-2 h-4 w-4" />
+            <MessageCircle className="mr-2 h-4 w-4" />
             View Chat Output
         </Button>
     );

@@ -13,8 +13,8 @@ import { resolveLogo } from "@/utils/resolveLogo";
 
 import type { HeaderConfig, NavItemConfig, NewChatConfig } from "@/types/nav";
 
-import { RecentChatsHeader, RecentChatsList } from "@/features/chat/recentChats";
-import { MAX_RECENT_CHATS } from "@/features/navigation/constants";
+import { RecentChatsHeader, RecentChatsList, useIsOpenBuilderRowShown, useRecentChatsViewAllPath } from "@/features/chat/recentChats";
+import { BUILDER_NAV_ITEM_ID, MAX_RECENT_CHATS } from "@/features/navigation/constants";
 
 import { LogoImage, SolaceIcon } from "@/common";
 import { useSessionStorage } from "@/hooks";
@@ -96,12 +96,14 @@ export const CollapsibleNavigationSidebar = ({
         if (controlledActiveItemId == null) return null;
         return new Set(Array.isArray(controlledActiveItemId) ? controlledActiveItemId : [controlledActiveItemId]);
     }, [controlledActiveItemId]);
+    const openBuilderRowShown = useIsOpenBuilderRowShown({ maxItems: MAX_RECENT_CHATS, enabled: showRecentChats && !isCollapsed });
     const isItemActive = useCallback(
         (id: string) => {
+            if (id === BUILDER_NAV_ITEM_ID && openBuilderRowShown) return false;
             if (controlledActiveIds) return controlledActiveIds.has(id);
             return internalActiveItem === id;
         },
-        [controlledActiveIds, internalActiveItem]
+        [controlledActiveIds, internalActiveItem, openBuilderRowShown]
     );
     const setActiveItem = (value: string) => {
         if (controlledActiveItemId === undefined) {
@@ -139,6 +141,7 @@ export const CollapsibleNavigationSidebar = ({
         }
     }, [expandedMenus]);
 
+    const recentChatsViewAllPath = useRecentChatsViewAllPath({ enabled: showRecentChats });
     const isItemActiveByRoute = useCallback((item: NavItemConfig): boolean => routeMatchesPrefix(location.pathname, item.routeMatch), [location.pathname]);
 
     const findActiveItemId = useCallback(
@@ -353,7 +356,7 @@ export const CollapsibleNavigationSidebar = ({
                 {showRecentChats && !isCollapsed && (
                     <div className="mt-6 flex flex-col">
                         <div className="border-t border-(--secondary-w70)" />
-                        <RecentChatsHeader to="/recent-chats" className="pt-6 pr-6 pl-6" />
+                        <RecentChatsHeader to={recentChatsViewAllPath} className="pt-6 pr-6 pl-6" />
                         <RecentChatsList maxItems={MAX_RECENT_CHATS} />
                     </div>
                 )}

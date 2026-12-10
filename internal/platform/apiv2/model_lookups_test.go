@@ -217,6 +217,7 @@ func TestModels_TestConnectionClassifiesWhatTheProviderAnswers(t *testing.T) {
 }
 
 func TestModels_TestConnectionClassifiesADecisionModelByTheStatusTheProviderAnswers(t *testing.T) {
+	shared, _ := newModelAPI(t)
 	const outOfQuotaBody = `{"error":{"message":"no credits","type":"insufficient_quota","code":"credit_balance_exhausted"}}`
 	for _, tc := range []struct {
 		name     string
@@ -240,7 +241,7 @@ func TestModels_TestConnectionClassifiesADecisionModelByTheStatusTheProviderAnsw
 		{"openai plain 429 is rate limited", "openai", "gpt-6-luna", refuseWith(http.StatusTooManyRequests, `{}`), classRateLimited},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			api, _ := newModelAPI(t)
+			api := shared.forRow(t)
 			result := probeResult(t, api.call(http.MethodPut, "/models/testConnection", map[string]any{
 				"provider": tc.provider, "modelName": tc.model, "modelType": "decision", "apiBase": fakeProvider(t, tc.handler),
 				"authType": "apikey", "authConfig": keyAuth("k"),
@@ -256,6 +257,7 @@ func TestModels_TestConnectionClassifiesADecisionModelByTheStatusTheProviderAnsw
 }
 
 func TestModels_TestConnectionClassifiesAGeminiDecisionModelByTheStatusTheProviderAnswers(t *testing.T) {
+	shared, _ := newModelAPI(t)
 	for name, tc := range map[string]struct {
 		status int
 		body   string
@@ -270,7 +272,7 @@ func TestModels_TestConnectionClassifiesAGeminiDecisionModelByTheStatusTheProvid
 		"400 safety block":           {http.StatusBadRequest, `{"error":{"code":"safety"}}`, classInvalidResponse},
 	} {
 		t.Run(name, func(t *testing.T) {
-			api, _ := newModelAPI(t)
+			api := shared.forRow(t)
 			result := probeResult(t, api.call(http.MethodPut, "/models/testConnection", map[string]any{
 				"provider": "google_ai_studio", "modelName": "gemini-decision-1", "modelType": "decision",
 				"apiBase": fakeProvider(t, refuseWith(tc.status, tc.body)), "authType": "apikey", "authConfig": keyAuth("k"),

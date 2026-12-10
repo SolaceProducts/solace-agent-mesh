@@ -332,6 +332,7 @@ but the sub-map is read for every entry type:
 # In a `kind: connector`, `type: mcp` resource:
 spec:
   type: mcp
+  subtype: remote
   values:
     server_url: "https://mcp.atlassian.com/v1/mcp"
     hil:

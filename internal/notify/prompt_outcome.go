@@ -9,6 +9,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
 
@@ -79,18 +80,24 @@ func outcomeOf(status, decision string) string {
 	}
 }
 
-func outcomeText(outcome, name string) string {
+func outcomeText(outcome, name, reason string) string {
 	by := func(verb string) string {
 		if name == "" {
 			return verb
 		}
 		return verb + " by " + name
 	}
+	because := func(line string) string {
+		if reason == "" {
+			return line
+		}
+		return line + ": " + strconv.Quote(reason)
+	}
 	switch outcome {
 	case a2a.NotifyOutcomeApproved:
-		return by("Approved")
+		return because(by("Approved"))
 	case a2a.NotifyOutcomeDeclined:
-		return by("Declined")
+		return because(by("Declined"))
 	case a2a.NotifyOutcomeCancelled:
 		return by("Cancelled")
 	case a2a.NotifyOutcomeExpired:
@@ -102,6 +109,23 @@ func outcomeText(outcome, name string) string {
 	default:
 		return by("Answered")
 	}
+}
+
+func (n *NotifyCore) closeAnsweredElsewhere(ctx context.Context, msg *broker.Message, resp a2a.UserInputResponseData, pr *store.PendingRequest) {
+	requester := msg.UserProperties[a2a.PropReplyTo]
+	if pr == nil || pr.Approvers != nil || pr.Status != "pending" || requester != pr.RequesterAddr {
+		n.logger.Debug("notify: close of a HIL request answered elsewhere ignored", "requestID", resp.RequestID, "known", pr != nil)
+		msg.Ack()
+		return
+	}
+	_, _, err := n.claimResolutionWithRetry(ctx, resp.RequestID, store.RequesterAt(requester),
+		store.Resolution{Status: resp.Status, Decision: answerOutcome(resp)})
+	if err != nil {
+		n.logger.Error("notify: claim on a HIL request answered elsewhere failed after retries; nacking for redelivery", "requestID", resp.RequestID, "error", err)
+		msg.Nack()
+		return
+	}
+	msg.Ack()
 }
 
 func approverName(u approverUser, a answerer) string {
@@ -118,7 +142,7 @@ func emailOnly(id string) string {
 func resolvedOutcome(pr *store.PendingRequest) a2a.NotifyPromptOutcome {
 	outcome := outcomeOf(pr.Status, deref(pr.Decision))
 	name := cmp.Or(deref(pr.AnsweredByName), emailOnly(deref(pr.AnsweredBy)))
-	return a2a.NotifyPromptOutcome{Outcome: outcome, Text: outcomeText(outcome, name)}
+	return a2a.NotifyPromptOutcome{Outcome: outcome, Text: outcomeText(outcome, name, deref(pr.AnswerReason))}
 }
 
 func deref(s *string) string {
@@ -250,7 +274,7 @@ func (n *NotifyCore) withdraw(ctx context.Context, msg *broker.Message, requestI
 		var rec approverRecord
 		if json.Unmarshal([]byte(*pr.Approvers), &rec) == nil {
 			n.auditApproval(ctx, auth.HILApprovalEvent{RequestID: requestID, Outcome: auth.HILApprovalWithdrawn}, rec)
-			n.announceResolution(ctx, requestID, rec, nil, a2a.NotifyOutcomeWithdrawn, "")
+			n.announceResolution(ctx, requestID, rec, nil, a2a.NotifyOutcomeWithdrawn, "", "")
 		}
 	}
 	msg.Ack()

@@ -20,6 +20,7 @@ const deleteExampleArtifact = vi.fn();
 const fetchExamples = vi.fn().mockResolvedValue(undefined);
 const getExampleArtifactBlob = vi.fn();
 const downloadBlob = vi.fn();
+const exportExamples = vi.fn();
 
 let examples: EvalExample[] = [];
 
@@ -45,6 +46,7 @@ vi.mock("@/api/evaluations/versioned", async () => {
             deleteExampleArtifact: (...args: unknown[]) => deleteExampleArtifact(...args),
             updateExample: (...args: unknown[]) => updateExample(...args),
             getExampleArtifactBlob: (...args: unknown[]) => getExampleArtifactBlob(...args),
+            exportExamples: (...args: unknown[]) => exportExamples(...args),
         },
     };
 });
@@ -338,5 +340,52 @@ describe("DatasetFormBody input file column", () => {
         await userEvent.click(screen.getByLabelText("Delete example #1"));
 
         expect(await screen.findByText(/cannot be undone/i)).toBeTruthy();
+    });
+});
+
+describe("DatasetFormBody export", () => {
+    const addNotification = vi.fn();
+    const displayError = vi.fn();
+
+    beforeEach(() => {
+        exportExamples.mockReset();
+        addNotification.mockReset();
+        displayError.mockReset();
+    });
+
+    async function exportAs(label: "Export as CSV" | "Export as JSON") {
+        render(
+            <StoryProvider chatContextValues={{ addNotification, displayError }}>
+                <DatasetFormBody datasetId="ds-1" dataset={dataset} onDatasetChange={vi.fn()} name="Fixture" onNameChange={vi.fn()} description="d" onDescriptionChange={vi.fn()} />
+            </StoryProvider>
+        );
+        await userEvent.click(screen.getByRole("button", { name: "More" }));
+        await userEvent.click(await screen.findByRole("menuitem", { name: label }));
+    }
+
+    test.each([
+        { label: "Export as CSV", format: "csv" },
+        { label: "Export as JSON", format: "json" },
+    ] as const)("$label downloads the examples and confirms the export", async ({ label, format }) => {
+        const blob = new Blob(["prompt"]);
+        exportExamples.mockResolvedValue(blob);
+
+        await exportAs(label);
+
+        await waitFor(() => expect(addNotification).toHaveBeenCalledWith("Examples exported", "success"));
+        expect(exportExamples).toHaveBeenCalledWith("ds-1", format);
+        expect(downloadBlob).toHaveBeenCalledWith(blob, `dataset-ds-1-examples.${format}`);
+        expect(displayError).not.toHaveBeenCalled();
+    });
+
+    test("reports a failed export instead of rejecting", async () => {
+        exportExamples.mockRejectedValue(new Error("export failed"));
+
+        await exportAs("Export as JSON");
+
+        await waitFor(() => expect(displayError).toHaveBeenCalledWith({ title: "Failed to Export Examples", error: "export failed", errorSource: "api" }));
+        expect(exportExamples).toHaveBeenCalledWith("ds-1", "json");
+        expect(addNotification).not.toHaveBeenCalled();
+        expect(downloadBlob).not.toHaveBeenCalled();
     });
 });

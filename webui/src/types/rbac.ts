@@ -5,15 +5,26 @@
 
 import type { AppliedBudget, AppliedTopUp } from "@/api/budgets/types";
 
-export type RoleOrigin = "custom" | "yaml" | "builtin";
+export type RoleOrigin = "custom" | "yaml" | "builtin" | "live_agent";
 
-export type ClaimMappingOrigin = Exclude<RoleOrigin, "builtin">;
+export type ClaimMappingOrigin = Exclude<RoleOrigin, "builtin" | "live_agent">;
+
+export type SystemUserOrigin = Exclude<RoleOrigin, "yaml">;
 
 export type UserRoleSource = "direct" | "claim" | "yaml" | "default";
 
 export interface UserRoleAssignment {
     roleId: string;
     source: UserRoleSource;
+}
+
+export interface ScopeCatalogEntry {
+    scope: string;
+    name: string;
+    description: string;
+    sensitive: boolean;
+    elevated: boolean;
+    featureEnabled: boolean;
 }
 
 export interface RBACRole {
@@ -34,7 +45,9 @@ export interface DefaultRolesResponse {
     origin: DefaultRolesOrigin;
 }
 
-export type DefaultRolesOrigin = Exclude<RoleOrigin, "builtin">;
+export type DefaultRolesOrigin = Exclude<RoleOrigin, "builtin" | "live_agent">;
+
+export type UserProvisionedVia = "jit" | "scim" | "system";
 
 export interface User {
     id: string;
@@ -44,7 +57,8 @@ export interface User {
     issuer?: string;
     sub?: string;
     oidcProvider?: string;
-    provisionedVia?: string;
+    provisionedVia?: UserProvisionedVia;
+    origin?: SystemUserOrigin;
     active?: boolean;
     groups?: string[];
     roles: UserRoleAssignment[];
@@ -71,12 +85,37 @@ export interface UpdateRoleRequest {
     inherits?: string[];
 }
 
+export interface RunAsAccount {
+    name: string;
+    sub: string;
+    displayName: string;
+    isDefault: boolean;
+}
+
 export interface SystemUser {
     id: string;
     sub: string;
     name: string;
     displayName?: string;
     roleIds: string[];
+}
+
+export interface ServiceAccountEntrypointDependent {
+    id: string;
+    name: string;
+    entrypointType: string;
+    saved: boolean;
+    deployed: boolean;
+}
+
+export interface ServiceAccountExperimentDependent {
+    id: string;
+    name: string;
+}
+
+export interface ServiceAccountDependents {
+    entrypoints: ServiceAccountEntrypointDependent[];
+    evaluationExperiments: ServiceAccountExperimentDependent[];
 }
 
 export interface ClaimMapping {
@@ -91,6 +130,17 @@ export interface ClaimMapping {
     updatedBy: string;
     createdAt: string;
     updatedAt: string;
+}
+
+export interface CreateSystemUserRequest {
+    name: string;
+    displayName?: string;
+    roleIds: string[];
+}
+
+export interface UpdateSystemUserRequest {
+    displayName: string;
+    roleIds: string[];
 }
 
 export interface CreateClaimMappingRequest {

@@ -6,7 +6,6 @@
 export * from "./ConfirmationDialog";
 export * from "./ErrorDialog";
 export * from "./ModelSetupDialog";
-export * from "./ShareResourceDialog";
 export * from "./useErrorDialog";
 export * from "./useNavigationBlocker";
 export * from "./VariableDialog";

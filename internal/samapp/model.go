@@ -18,11 +18,18 @@ import (
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/auth/oauth2cc"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/llm"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/tlsutil"
 )
 
 var apiKeyCounter atomic.Int64
 
 const readFileErrFmt = "read %s (%s): %w"
+
+const FileKeySuffix = "_file"
+
+func IsFileKey(key string) bool {
+	return strings.HasSuffix(key, FileKeySuffix)
+}
 
 var knownProviders = map[string]string{
 	"openai":      "openai",
@@ -60,6 +67,7 @@ var knownModelConfigKeys = map[string]bool{
 	"max_tokens":                         true,
 	"temperature":                        true,
 	"extra_headers":                      true,
+	llm.PropagateTraceContextKey:         true,
 	"oauth_token_url":                    true,
 	"oauth_client_id":                    true,
 	"oauth_client_secret":                true,
@@ -151,7 +159,7 @@ func parseMapModelConfig(v map[string]any, logger *slog.Logger) (*llm.BifrostCon
 		return nil, err
 	}
 
-	cfg := &llm.BifrostConfig{}
+	cfg := &llm.BifrostConfig{PlatformManaged: ModelConfigID(v) != ""}
 	if model, ok := v["model"].(string); ok {
 		cfg.Provider, cfg.Model = ParseModelProvider(model)
 	}
@@ -188,6 +196,10 @@ func parseMapModelConfig(v map[string]any, logger *slog.Logger) (*llm.BifrostCon
 		return nil, err
 	}
 	cfg.OAuth2 = oauthCfg
+
+	if cfg.PropagateTraceContext, err = parsePropagateTraceContext(v); err != nil {
+		return nil, err
+	}
 
 	if cfg.AzureWorkloadIdentity, err = parseAzureWorkloadIdentity(v, cfg.Provider); err != nil {
 		return nil, err
@@ -254,9 +266,28 @@ func parseMapModelConfig(v map[string]any, logger *slog.Logger) (*llm.BifrostCon
 	return cfg, nil
 }
 
+func parsePropagateTraceContext(v map[string]any) (*bool, error) {
+	raw, ok := v[llm.PropagateTraceContextKey]
+	if !ok || raw == nil {
+		return nil, nil
+	}
+	switch value := raw.(type) {
+	case bool:
+		return &value, nil
+	case string:
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "true":
+			return new(true), nil
+		case "false":
+			return new(false), nil
+		}
+	}
+	return nil, fmt.Errorf("%s must be true or false, got %T", llm.PropagateTraceContextKey, raw)
+}
+
 func resolveKnownFileKeys(v map[string]any) error {
 	for _, baseKey := range []string{"api_key", "oauth_token_url", "oauth_client_id", "oauth_client_secret"} {
-		fileKey := baseKey + "_file"
+		fileKey := baseKey + FileKeySuffix
 		path, ok := v[fileKey].(string)
 		if !ok || path == "" {
 			continue
@@ -427,7 +458,7 @@ func parseOAuth2Config(v map[string]any, logger *slog.Logger) (*oauth2cc.Config,
 }
 
 func azureServicePrincipalFromOAuth(oauthCfg *oauth2cc.Config, logger *slog.Logger) (map[string]any, bool) {
-	tenant, ok := extractEntraTenantID(oauthCfg.TokenURL)
+	tenant, ok := EntraTenantID(oauthCfg.TokenURL)
 	if !ok {
 		tokenURLHost := oauthCfg.TokenURL
 		if parsed, parseErr := url.Parse(oauthCfg.TokenURL); parseErr == nil {
@@ -447,7 +478,7 @@ func azureServicePrincipalFromOAuth(oauthCfg *oauth2cc.Config, logger *slog.Logg
 	return out, true
 }
 
-func extractEntraTenantID(tokenURL string) (string, bool) {
+func EntraTenantID(tokenURL string) (string, bool) {
 	u, err := url.Parse(tokenURL)
 	if err != nil {
 		return "", false
@@ -481,7 +512,7 @@ func parseOAuth2TLSConfig(oauthCfg *oauth2cc.Config, v map[string]any, logger *s
 }
 
 func readAndValidatePEM(configKey, path string) (string, error) {
-	data, err := os.ReadFile(path)
+	data, err := tlsutil.ReadCAFile(path)
 	if err != nil {
 		return "", fmt.Errorf(readFileErrFmt, configKey, path, err)
 	}
@@ -500,7 +531,7 @@ func collectProviderConfig(v map[string]any) (map[string]any, error) {
 		extra[k] = val
 	}
 	for k, val := range extra {
-		if !strings.HasSuffix(k, "_file") {
+		if !IsFileKey(k) {
 			continue
 		}
 		path, ok := val.(string)
@@ -511,7 +542,7 @@ func collectProviderConfig(v map[string]any) (map[string]any, error) {
 		if err != nil {
 			return nil, fmt.Errorf(readFileErrFmt, k, path, err)
 		}
-		baseKey := strings.TrimSuffix(k, "_file")
+		baseKey := strings.TrimSuffix(k, FileKeySuffix)
 		extra[baseKey] = strings.TrimSpace(string(data))
 		delete(extra, k)
 	}

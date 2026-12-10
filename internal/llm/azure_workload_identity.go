@@ -137,15 +137,21 @@ func azureTokenScope(endpoint string) string {
 	return azure.DefaultAzureScope
 }
 
-func (c *BifrostClient) bifrostContext(ctx context.Context) (*schemas.BifrostContext, *schemas.BifrostError) {
+func (c *BifrostClient) azureAccessToken(ctx context.Context) (string, *schemas.BifrostError) {
 	if c.azureCredential == nil {
-		return toBifrostContext(ctx), nil
+		return "", nil
 	}
 	token, err := c.azureCredential.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{azureTokenScope(AzureEndpoint(c.cfg))}})
 	if err != nil {
-		return nil, azureSignInError(err)
+		return "", azureSignInError(err)
 	}
+	return token.Token, nil
+}
+
+func (c *BifrostClient) bifrostContext(ctx context.Context, auth attemptAuth) *schemas.BifrostContext {
 	bfCtx := toBifrostContext(ctx)
-	bfCtx.SetValue(azure.AzureAuthorizationTokenKey, token.Token)
-	return bfCtx, nil
+	if auth.azureToken != "" {
+		bfCtx.SetValue(azure.AzureAuthorizationTokenKey, auth.azureToken)
+	}
+	return withTraceHeaders(bfCtx, auth.traceHeaders)
 }

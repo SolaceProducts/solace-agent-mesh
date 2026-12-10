@@ -17,8 +17,7 @@ import (
 )
 
 const (
-	presenceMaxRedelivery = 1
-	presenceSpoolQuotaMB  = 256
+	presenceSpoolQuotaMB = 256
 )
 
 func (n *NotifyCore) startPresenceSubscriber(loopCtx context.Context) error {
@@ -27,7 +26,7 @@ func (n *NotifyCore) startPresenceSubscriber(loopCtx context.Context) error {
 	q, err := brk.CreateQueue(queueName, broker.QueueOptions{
 		Named:         true,
 		Exclusive:     false,
-		MaxRedelivery: presenceMaxRedelivery,
+		MaxRedelivery: broker.DefaultMaxRedelivery,
 		QuotaMB:       presenceSpoolQuotaMB,
 	})
 	if err != nil {

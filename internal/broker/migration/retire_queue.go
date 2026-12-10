@@ -38,10 +38,11 @@ func RetireQueue(b broker.Broker, r RetiredQueue, logger *slog.Logger) error {
 }
 
 const (
-	msgBindUnsupported = "queue cleanup skipped: broker cannot bind an existing queue"
-	msgBindRefused     = "queue cleanup refused: cannot bind the queue, so it keeps collecting messages; delete it on the broker"
-	msgDeleteRefused   = "queue cleanup refused: cannot delete the queue; it no longer receives messages; delete it on the broker"
-	msgCleanupRefused  = "queue cleanup refused: cannot delete the queue or remove its subscriptions, so it keeps collecting messages; delete it on the broker"
+	msgBindUnsupported    = "queue cleanup skipped: broker cannot bind an existing queue"
+	msgBindRefused        = "queue cleanup refused: cannot bind the queue, so it keeps collecting messages; delete it on the broker"
+	msgDeleteRefused      = "queue cleanup refused: cannot delete the queue; it no longer receives messages; delete it on the broker"
+	msgCleanupRefused     = "queue cleanup refused: cannot delete the queue or remove its subscriptions, so it keeps collecting messages; delete it on the broker"
+	msgUnsubscribeRefused = "queue cleanup refused: cannot remove the queue's subscriptions, so it keeps collecting messages; delete it on the broker"
 )
 
 func bindExisting(b broker.Broker, name, action string, logger *slog.Logger) (q broker.BoundQueue, done bool, err error) {

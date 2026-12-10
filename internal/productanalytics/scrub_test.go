@@ -711,21 +711,71 @@ func TestAnOverlongPathIsDropped(t *testing.T) {
 	}
 }
 
-var reRouterPath = regexp.MustCompile(`(?m)^\s*path:\s*"([^"]*)"`)
+var (
+	reRouterPath       = regexp.MustCompile(`(?m)^\s*path:\s*"([^"]*)"`)
+	reRouterHelperPath = regexp.MustCompile(`(?m)^\s*path:\s*(childRoutePath|optionalSessionChildRoutePath)\((\w+)\)`)
+	reChatRouteConst   = regexp.MustCompile(`(?m)^export const (\w+) = (?:"([^"]*)"|\x60\$\{(\w+)\}([^\x60]*)\x60);`)
+)
 
-func routerVocabulary(t *testing.T) (words, params []string) {
+func chatRouteConstants(t *testing.T) map[string]string {
+	t.Helper()
+	chatRoutesPath := filepath.Join(repoRoot(t), "webui", "src", "utils", "chatRoutes.ts")
+	data, err := os.ReadFile(chatRoutesPath)
+	if err != nil {
+		t.Fatalf("read the web UI chat routes: %v", err)
+	}
+	constants := map[string]string{}
+	for _, m := range reChatRouteConst.FindAllStringSubmatch(string(data), -1) {
+		if m[3] == "" {
+			constants[m[1]] = m[2]
+			continue
+		}
+		base, ok := constants[m[3]]
+		if !ok {
+			t.Fatalf("%s builds on %s, which %s does not declare before it", m[1], m[3], chatRoutesPath)
+		}
+		constants[m[1]] = base + m[4]
+	}
+	return constants
+}
+
+func routerPaths(t *testing.T) []string {
 	t.Helper()
 	routerPath := filepath.Join(repoRoot(t), "webui", "src", "app", "router.tsx")
 	data, err := os.ReadFile(routerPath)
 	if err != nil {
 		t.Fatalf("read the web UI route table: %v", err)
 	}
-	matches := reRouterPath.FindAllStringSubmatch(string(data), -1)
-	if len(matches) == 0 {
+	var paths []string
+	for _, m := range reRouterPath.FindAllStringSubmatch(string(data), -1) {
+		paths = append(paths, m[1])
+	}
+	helperPaths := reRouterHelperPath.FindAllStringSubmatch(string(data), -1)
+	if len(helperPaths) > 0 {
+		constants := chatRouteConstants(t)
+		for _, m := range helperPaths {
+			pattern, ok := constants[m[2]]
+			if !ok {
+				t.Fatalf("route path %s(%s) uses a constant chatRoutes.ts does not declare", m[1], m[2])
+			}
+			path := strings.TrimPrefix(pattern, "/")
+			if m[1] == "optionalSessionChildRoutePath" {
+				path += "/:sessionId?"
+			}
+			paths = append(paths, path)
+		}
+	}
+	if len(paths) == 0 {
 		t.Fatalf("no route paths parsed from %s", routerPath)
 	}
-	for _, m := range matches {
-		for _, segment := range strings.Split(m[1], "/") {
+	return paths
+}
+
+func routerVocabulary(t *testing.T) (words, params []string) {
+	t.Helper()
+	for _, path := range routerPaths(t) {
+		for _, optional := range strings.Split(path, "/") {
+			segment := strings.TrimSuffix(optional, "?")
 			switch {
 			case segment == "":
 			case segment == "*":

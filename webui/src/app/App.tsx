@@ -14,7 +14,7 @@ import { ActivationGate } from "@/features/activation";
 
 import { EmptyState } from "@/common";
 import { useRestoreWheelDispatch } from "@/hooks";
-import { AudioSettingsProvider, AuthProvider, ConfigProvider, CsrfProvider, FeatureFlagProvider, ProjectProvider, QueryProvider, SSEProvider, TaskProvider, ThemeProvider, UIModeProvider, UserProvider, ZoomProvider } from "@/providers";
+import { AudioSettingsProvider, AuthProvider, ConfigProvider, FeatureFlagProvider, ProjectProvider, QueryProvider, SSEProvider, TaskProvider, ThemeProvider, UIModeProvider, UserProvider, ZoomProvider } from "@/providers";
 
 import ErrorBoundary from "./ErrorBoundary";
 import { useCreateRouter } from "./router";
@@ -42,30 +42,28 @@ function App() {
             <QueryProvider>
                 <ThemeProvider>
                     <ZoomProvider>
-                        <CsrfProvider>
-                            <ConfigProvider>
-                                <UIModeProvider>
-                                    <AuthProvider>
-                                        {__SAM_PRODUCT_ANALYTICS__ && <ProductAnalyticsGate />}
-                                        <ActivationGate>
-                                            <FeatureFlagProvider>
-                                                <SSEProvider>
-                                                    <UserProvider>
-                                                        <ProjectProvider>
-                                                            <AudioSettingsProvider>
-                                                                <TaskProvider>
-                                                                    <AppRouter />
-                                                                </TaskProvider>
-                                                            </AudioSettingsProvider>
-                                                        </ProjectProvider>
-                                                    </UserProvider>
-                                                </SSEProvider>
-                                            </FeatureFlagProvider>
-                                        </ActivationGate>
-                                    </AuthProvider>
-                                </UIModeProvider>
-                            </ConfigProvider>
-                        </CsrfProvider>
+                        <ConfigProvider>
+                            <UIModeProvider>
+                                <AuthProvider>
+                                    {__SAM_PRODUCT_ANALYTICS__ && <ProductAnalyticsGate />}
+                                    <ActivationGate>
+                                        <FeatureFlagProvider>
+                                            <SSEProvider>
+                                                <UserProvider>
+                                                    <ProjectProvider>
+                                                        <AudioSettingsProvider>
+                                                            <TaskProvider>
+                                                                <AppRouter />
+                                                            </TaskProvider>
+                                                        </AudioSettingsProvider>
+                                                    </ProjectProvider>
+                                                </UserProvider>
+                                            </SSEProvider>
+                                        </FeatureFlagProvider>
+                                    </ActivationGate>
+                                </AuthProvider>
+                            </UIModeProvider>
+                        </ConfigProvider>
                     </ZoomProvider>
                 </ThemeProvider>
             </QueryProvider>

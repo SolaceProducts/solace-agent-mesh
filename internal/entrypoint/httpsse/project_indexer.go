@@ -18,12 +18,15 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/apikey"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/eventlog"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/httpsse/chatv2"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/idgen"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/indexing"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/indexing/convert"
 )
 
 const indexEventType = "index_message"
+
+const indexTaskAccepted = "task_accepted"
 
 type projectIndexer struct {
 	artSvc     *artifact.ScopedService
@@ -85,6 +88,49 @@ func (ix *projectIndexer) startIndexRebuild(w http.ResponseWriter, r *http.Reque
 	}
 	ix.triggerIndexRebuild(projectID, userID, bearerToken(r), taskID)
 	return taskID
+}
+
+func (ix *projectIndexer) canAcceptOperations() bool {
+	return ix != nil && ix.sseManager != nil && ix.eventLog != nil
+}
+
+func (ix *projectIndexer) acceptOperation(projectID, userID, authToken string, rebuild bool) string {
+	taskID := ix.recordOperation(projectID, userID)
+	if taskID != "" {
+		ix.startOperation(taskID, projectID, userID, authToken, rebuild)
+	}
+	return taskID
+}
+
+func (ix *projectIndexer) recordOperation(projectID, userID string) string {
+	if !ix.canAcceptOperations() {
+		return ""
+	}
+	taskID := idgen.New()
+	payload, err := json.Marshal(map[string]any{
+		"type": indexTaskAccepted, "createdBy": userID, "resourceId": projectID, "operationType": chatv2.OperationIndexProject,
+	})
+	if err == nil {
+		_, err = ix.eventLog.Append(context.Background(), taskID, projectID, userID, indexEventType, payload)
+	}
+	if err != nil {
+		ix.logger.Error("record accepted operation", "operationId", taskID, "projectID", projectID, "error", err)
+		return ""
+	}
+	ix.sseManager.RegisterTask(taskID, projectSessionPrefix+projectID, userID)
+	return taskID
+}
+
+func (ix *projectIndexer) startOperation(taskID, projectID, userID, authToken string, rebuild bool) {
+	if rebuild {
+		ix.triggerIndexRebuild(projectID, userID, authToken, taskID)
+	} else {
+		ix.publishIndexEvent(taskID, map[string]any{"type": "task_completed"}, true)
+	}
+}
+
+func (ix *projectIndexer) abandonOperation(taskID, reason string) {
+	ix.publishIndexEvent(taskID, map[string]any{"type": "task_error", "error": reason}, true)
 }
 
 func bearerToken(r *http.Request) string {
@@ -154,7 +200,7 @@ func (ix *projectIndexer) rebuildIndex(ctx context.Context, projectID, userID, a
 	defer ix.publishIndexEvent(taskID, map[string]any{"type": "task_completed"}, true)
 	defer func() {
 		if rec := recover(); rec != nil {
-			ix.logger.Error("index rebuild panicked", "projectID", projectID, "panic", rec)
+			ix.logger.Error("index rebuild panicked", "projectID", projectID, "operationId", taskID, "panic", rec)
 			ix.publishIndexEvent(taskID, map[string]any{"type": "task_error", "error": fmt.Sprintf("%v", rec)}, true)
 		}
 	}()
@@ -180,10 +226,10 @@ func (ix *projectIndexer) rebuildIndex(ctx context.Context, projectID, userID, a
 		}
 		switch {
 		case errors.Is(err, artifact.ErrVersionConflict):
-			ix.logger.Error("index rebuild gave up after repeated version conflicts", "projectID", projectID, "attempts", attempt)
+			ix.logger.Error("index rebuild gave up after repeated version conflicts", "projectID", projectID, "operationId", taskID, "attempts", attempt)
 			ix.publishIndexEvent(taskID, map[string]any{"type": "indexing_failed", "error": err.Error()}, false)
 		case err != nil:
-			ix.logger.Warn("index rebuild failed", "projectID", projectID, "error", err)
+			ix.logger.Warn("index rebuild failed", "projectID", projectID, "operationId", taskID, "error", err)
 			ix.publishIndexEvent(taskID, map[string]any{"type": "indexing_failed", "error": err.Error()}, false)
 		case indexed == 0:
 			ix.logger.Info("project index cleared (no indexable files)", "projectID", projectID)

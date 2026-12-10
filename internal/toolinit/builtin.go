@@ -40,6 +40,8 @@ var builtinToolFactories = map[string]func(toolMap map[string]any) tool.BuiltinT
 	"update_scheduled_task":      func(map[string]any) tool.BuiltinTool { return &tools.UpdateScheduledTaskTool{} },
 	"delete_scheduled_task":      func(map[string]any) tool.BuiltinTool { return &tools.DeleteScheduledTaskTool{} },
 	"set_scheduled_task_enabled": func(map[string]any) tool.BuiltinTool { return &tools.SetScheduledTaskEnabledTool{} },
+	"memory_search":              func(map[string]any) tool.BuiltinTool { return &tools.MemorySearchTool{} },
+	"memory_save":                func(map[string]any) tool.BuiltinTool { return &tools.MemorySaveTool{} },
 	"validate_component_config": func(map[string]any) tool.BuiltinTool {
 		return &tools.ValidateComponentConfigTool{ToolHasToolset: BuiltinToolHasToolset}
 	},
@@ -81,6 +83,7 @@ var builtinToolFactories = map[string]func(toolMap map[string]any) tool.BuiltinT
 	"list_feedback":                 func(map[string]any) tool.BuiltinTool { return tools.NewListFeedbackTool() },
 	"explain_task":                  func(map[string]any) tool.BuiltinTool { return tools.NewExplainTaskTool() },
 	"explain_feedback":              func(map[string]any) tool.BuiltinTool { return tools.NewExplainFeedbackTool() },
+	"report_usage":                  func(map[string]any) tool.BuiltinTool { return tools.NewReportUsageTool() },
 	"datadog_query_logs":            func(m map[string]any) tool.BuiltinTool { return tools.NewDatadogQueryLogsTool(extractToolConfig(m)) },
 	"datadog_get_errors":            func(m map[string]any) tool.BuiltinTool { return tools.NewDatadogGetErrorsTool(extractToolConfig(m)) },
 	"correlate_task_with_logs": func(m map[string]any) tool.BuiltinTool {
@@ -161,6 +164,8 @@ func LookupBuiltinGroup(group string, opts Options) []string {
 			"delete_scheduled_task",
 			"set_scheduled_task_enabled",
 		}
+	case "memory_tools":
+		return []string{"memory_search", "memory_save"}
 	case "code_execution", "builtin_code_execution":
 		return []string{"execute_python_code"}
 	case "builder_tools":
@@ -195,6 +200,7 @@ func LookupBuiltinGroup(group string, opts Options) []string {
 			"summarize_feedback",
 			"list_feedback",
 			"explain_feedback",
+			"report_usage",
 			"transform_data_with_jmespath",
 		}
 	case "observability_datadog":

@@ -101,6 +101,7 @@ func TestInProcessTimerManager_ReconcileRemoves(t *testing.T) {
 }
 
 func TestInProcessTimerManager_OrderingAcrossExecutions(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var order []string
 	m := NewInProcessTimerManager(nil, func(execID string, _ Event) {

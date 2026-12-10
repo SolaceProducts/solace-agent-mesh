@@ -23,6 +23,13 @@ const (
 	ScopeAnalyticsRead        = "analytics:_:read"
 	ScopeAnalyticsReadContent = "analytics:_:read_content"
 
+	ScopeMemoryRead   = "memory:*:read"
+	ScopeMemoryUpdate = "memory:*:update"
+
+	ScopeVolumeRead   = "volume:*:read"
+	ScopeVolumeCreate = "volume:*:create"
+	ScopeVolumeDelete = "volume:*:delete"
+
 	ScopeEvidenceRead   = "evidence:*:read"
 	ScopeEvidenceUpdate = "evidence:*:update"
 
@@ -98,6 +105,11 @@ const (
 	ScopeWorkflowBuilderDelete = "workflow_builder:*:delete"
 	ScopeWorkflowBuilderDeploy = "workflow_builder:*:deploy"
 
+	ScopeLiveAgentCreate = "live_agent:*:create"
+	ScopeLiveAgentRead   = "live_agent:*:read"
+	ScopeLiveAgentUpdate = "live_agent:*:update"
+	ScopeLiveAgentDelete = "live_agent:*:delete"
+
 	ScopeToolEmailSend = "tool:email:send"
 
 	ScopeToolDatadogLogs = "tool:datadog_logs:invoke"
@@ -133,6 +145,20 @@ func AgentInvokeScope(agentName string) string {
 
 func WorkflowInvokeScope(name string) string {
 	return "workflow:" + name + invokeSuffix
+}
+
+const liveAgentScopeCategory = "live_agent:"
+
+func LiveAgentReadScope(liveAgentID string) string {
+	return liveAgentScopeCategory + liveAgentID + ":read"
+}
+
+func LiveAgentUpdateScope(liveAgentID string) string {
+	return liveAgentScopeCategory + liveAgentID + ":update"
+}
+
+func LiveAgentDeleteScope(liveAgentID string) string {
+	return liveAgentScopeCategory + liveAgentID + ":delete"
 }
 
 func InvokeScopeForInstance(cardName string) string {

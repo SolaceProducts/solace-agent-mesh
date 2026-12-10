@@ -214,7 +214,7 @@ func TestConcurrentSiblingWithLapsedClaimIsRepairedAsCrashed(t *testing.T) {
 	agent, mock := newConcurrentSessionAgent(t, "unused", alwaysOKTool(), &llm.ChatResponse{Content: "pong"})
 	store := agent.svc.Sessions()
 	ctx := context.Background()
-	if _, err := agent.getOrCreateSession(ctx, concurrentUser.UserID, concurrentCtxID, ""); err != nil {
+	if _, err := agent.getOrCreateSession(ctx, concurrentUser.UserID, concurrentCtxID, "", false); err != nil {
 		t.Fatalf("create session: %v", err)
 	}
 	if err := store.AppendMessages(ctx, agent.cfg.Name, concurrentUser.UserID, concurrentCtxID, []session.Message{

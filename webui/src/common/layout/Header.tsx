@@ -8,6 +8,7 @@ import { ChevronRight, Menu } from "lucide-react";
 
 import { useIsMobile } from "@/hooks";
 import { Button, NavItem, type NavItemProps } from "@/ui";
+import { cn } from "@/utils";
 
 export interface BreadcrumbItem {
     label: string;
@@ -20,6 +21,8 @@ export interface HeaderProps {
     tabs?: NavItemProps[];
     buttons?: React.ReactNode[];
     leadingAction?: React.ReactNode;
+    showMobileNav?: boolean;
+    fillTitle?: boolean;
 }
 
 interface BreadcrumbsProps {
@@ -91,7 +94,7 @@ const TabsRow: React.FC<{ tabs: NavItemProps[]; className: string }> = ({ tabs, 
     </div>
 );
 
-export const Header: React.FC<HeaderProps> = ({ title, breadcrumbs, tabs, buttons, leadingAction }) => {
+export const Header: React.FC<HeaderProps> = ({ title, breadcrumbs, tabs, buttons, leadingAction, showMobileNav = true, fillTitle = false }) => {
     const hasTabs = tabs && tabs.length > 0;
     const hasBreadcrumbs = breadcrumbs && breadcrumbs.length > 0;
     const isMobile = useIsMobile();
@@ -104,7 +107,7 @@ export const Header: React.FC<HeaderProps> = ({ title, breadcrumbs, tabs, button
                     </div>
                 )}
 
-                {isMobile && (
+                {isMobile && showMobileNav && (
                     <div className="mr-2 flex items-center pt-[35px]">
                         <Button variant="ghost" onClick={() => globalThis.dispatchEvent(new CustomEvent("open-mobile-nav"))} className="h-10 w-10 p-0" tooltip="Menu">
                             <Menu className="size-5" />
@@ -114,11 +117,11 @@ export const Header: React.FC<HeaderProps> = ({ title, breadcrumbs, tabs, button
 
                 {leadingAction && <div className="mr-4 flex items-center pt-[35px]">{leadingAction}</div>}
 
-                <div className="min-w-0 flex-1 truncate pt-[35px] text-xl md:max-w-lg md:flex-none">{title}</div>
+                <div className={cn("min-w-0 flex-1 truncate pt-[35px] text-xl", !fillTitle && "md:max-w-lg md:flex-none")}>{title}</div>
 
                 {hasTabs && !isMobile && <TabsRow tabs={tabs} className="scrollbar-hide ml-4 flex min-w-0 items-center gap-4 overflow-x-auto pt-[35px] sm:gap-6 md:ml-8" />}
 
-                {!isMobile && <div className="flex-1" />}
+                {!isMobile && !fillTitle && <div className="flex-1" />}
 
                 {buttons && buttons.length > 0 && (
                     <div className="ml-2 flex flex-shrink-0 items-center gap-2 pt-[35px]">

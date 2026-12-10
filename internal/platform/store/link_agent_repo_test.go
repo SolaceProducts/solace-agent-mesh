@@ -33,17 +33,18 @@ func seedLinkEntrypoint(t *testing.T, db *DB, id, name string) {
 
 func fullLinkAgent() LinkAgent {
 	return LinkAgent{
-		ID:               linkTestAgentID,
-		Name:             "Claims Desk",
-		Description:      "Answers claims questions for the partner.",
-		EntrypointID:     linkTestEntrypointID,
-		TokenSHA256:      linkTestDigest,
-		TokenPrefix:      "Ab3dE-ex",
-		Enabled:          true,
-		Owner:            "alice@example.com",
-		Team:             "Claims Operations",
-		Peers:            []string{"policy-desk", "agent_0190f5ec_0000_7000_8000_00000000a002"},
-		ShareUserProfile: true,
+		ID:                linkTestAgentID,
+		Name:              "Claims Desk",
+		Description:       "Answers claims questions for the partner.",
+		EntrypointID:      linkTestEntrypointID,
+		TokenSHA256:       linkTestDigest,
+		TokenPrefix:       "Ab3dE-ex",
+		Enabled:           true,
+		Owner:             "alice@example.com",
+		Team:              "Claims Operations",
+		Peers:             []string{"policy-desk", "agent_0190f5ec_0000_7000_8000_00000000a002"},
+		ShareUserProfile:  true,
+		AllowedToolScopes: []string{"tool:claims:*", "agent:claims:use"},
 		Wake: &LinkAgentWake{
 			URL:            "https://runtime.example.com/invocations",
 			TokenURL:       "https://idp.example.com/oauth2/token",
@@ -63,15 +64,16 @@ func fullLinkAgent() LinkAgent {
 
 func bareLinkAgent() LinkAgent {
 	return LinkAgent{
-		ID:           linkTestAgentID,
-		Name:         "Claims Desk",
-		EntrypointID: linkTestEntrypointID,
-		TokenSHA256:  linkTestDigest,
-		Peers:        []string{},
-		CreatedBy:    "alice@example.com",
-		UpdatedBy:    "alice@example.com",
-		CreatedTime:  1767322800000,
-		UpdatedTime:  1767322800000,
+		ID:                linkTestAgentID,
+		Name:              "Claims Desk",
+		EntrypointID:      linkTestEntrypointID,
+		TokenSHA256:       linkTestDigest,
+		Peers:             []string{},
+		AllowedToolScopes: []string{},
+		CreatedBy:         "alice@example.com",
+		UpdatedBy:         "alice@example.com",
+		CreatedTime:       1767322800000,
+		UpdatedTime:       1767322800000,
 	}
 }
 
@@ -546,8 +548,7 @@ func TestLinkAgentsMigration_RoundTrip(t *testing.T) {
 		}
 		seedLinkEntrypoint(t, db, linkTestEntrypointID, "Partner link")
 		createStandardAgent(t, db, "Standard Agent")
-		created := fullLinkAgent()
-		if err := NewLinkAgentRepo(db).Create(ctx, &created); err != nil {
+		if err := insertLinkAgentAsItsFirstMigrationStoresIt(t, db, fullLinkAgent()); err != nil {
 			t.Fatalf("create a link agent after up: %v", err)
 		}
 
@@ -567,9 +568,80 @@ func TestLinkAgentsMigration_RoundTrip(t *testing.T) {
 		if err := dbutil.MigrateUpTo(ctx, db.migrateConfig(), version); err != nil {
 			t.Fatalf("re-apply after rollback: %v", err)
 		}
-		recreated := fullLinkAgent()
-		if err := NewLinkAgentRepo(db).Create(ctx, &recreated); err != nil {
+		if err := insertLinkAgentAsItsFirstMigrationStoresIt(t, db, fullLinkAgent()); err != nil {
 			t.Errorf("create a link agent after re-apply: %v", err)
+		}
+	})
+}
+
+func insertLinkAgentAsItsFirstMigrationStoresIt(t *testing.T, db *DB, a LinkAgent) error {
+	t.Helper()
+	return db.WithTx(t.Context(), func(tx *dbutil.Tx) error {
+		mirror := &Agent{
+			ID: a.ID, Name: a.Name, Description: &a.Description, Type: AgentTypeLink,
+			CreatedBy: a.CreatedBy, UpdatedBy: a.UpdatedBy, CreatedTime: a.CreatedTime, UpdatedTime: a.UpdatedTime,
+		}
+		if err := insertAgentRow(t.Context(), tx, mirror); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(t.Context(),
+			`INSERT INTO link_agents (id, entrypoint_id, token_sha256, token_prefix, enabled, owner, team, peers,
+				share_user_profile, wake, created_by, updated_by, created_time, updated_time)
+			 VALUES (?, ?, ?, ?, 1, ?, ?, '[]', 0, NULL, ?, ?, ?, ?)`,
+			a.ID, a.EntrypointID, a.TokenSHA256, a.TokenPrefix, a.Owner, a.Team, a.CreatedBy, a.UpdatedBy, a.CreatedTime, a.UpdatedTime)
+		return err
+	})
+}
+
+func TestLinkAgentAllowedToolScopesMigration_RoundTrip(t *testing.T) {
+	t.Parallel()
+	forEachPlatformDialectAt(t, "link_agent_allowed_tool_scopes", func(t *testing.T, db *DB, version int64) {
+		ctx := t.Context()
+		if err := dbutil.MigrateUpTo(ctx, db.migrateConfig(), version-1); err != nil {
+			t.Fatalf("migrate up to %d: %v", version-1, err)
+		}
+		seedLinkEntrypoint(t, db, linkTestEntrypointID, "Partner link")
+		if err := insertLinkAgentAsItsFirstMigrationStoresIt(t, db, fullLinkAgent()); err != nil {
+			t.Fatalf("create a link agent before the migration: %v", err)
+		}
+
+		if tableHasColumn(t, db, "link_agents", "allowed_tool_scopes") {
+			t.Fatal("before up: link_agents.allowed_tool_scopes already exists")
+		}
+		if err := dbutil.MigrateUpTo(ctx, db.migrateConfig(), version); err != nil {
+			t.Fatalf("migrate up to %d: %v", version, err)
+		}
+		if !tableHasColumn(t, db, "link_agents", "allowed_tool_scopes") {
+			t.Fatal("after up: link_agents.allowed_tool_scopes is missing")
+		}
+		before, err := NewLinkAgentRepo(db).GetByID(ctx, linkTestAgentID)
+		if err != nil {
+			t.Fatalf("read the link agent stored before the migration: %v", err)
+		}
+		if before.AllowedToolScopes == nil || len(before.AllowedToolScopes) != 0 {
+			t.Errorf("a link agent stored before the migration allows %v, want an empty list (any scope)", before.AllowedToolScopes)
+		}
+		restricted := fullLinkAgent()
+		restricted.ID, restricted.Name, restricted.TokenSHA256 = linkTestOtherAgentID, "Policy Desk", linkTestOtherDigest
+		if err = NewLinkAgentRepo(db).Create(ctx, &restricted); err != nil {
+			t.Fatalf("create a link agent after the migration: %v", err)
+		}
+		stored, err := NewLinkAgentRepo(db).GetByID(ctx, linkTestOtherAgentID)
+		if err != nil {
+			t.Fatalf("read the link agent stored after the migration: %v", err)
+		}
+		if diff := cmp.Diff(restricted.AllowedToolScopes, stored.AllowedToolScopes); diff != "" {
+			t.Errorf("allowed tool scopes mismatch (-want +got):\n%s", diff)
+		}
+
+		if err = dbutil.MigrateDownTo(ctx, db.migrateConfig(), version-1); err != nil {
+			t.Fatalf("migrate down to %d: %v", version-1, err)
+		}
+		if tableHasColumn(t, db, "link_agents", "allowed_tool_scopes") {
+			t.Error("after down: link_agents.allowed_tool_scopes survived the rollback")
+		}
+		if n := countRows(t, db, `SELECT COUNT(*) FROM link_agents`); n != 2 {
+			t.Errorf("after down: %d link agents, want the 2 stored before it", n)
 		}
 	})
 }

@@ -71,7 +71,7 @@ export function SignInCard({ activation }: Readonly<{ activation: Activation }>)
                 <p className="flex items-start gap-2">
                     <Sparkles className="mt-0.5 size-4 shrink-0 text-(--primary-text-wMain)" aria-hidden />
                     <span>
-                        <strong className="font-medium">Free model access comes with your Solace ID.</strong> Start prompting and building agents right away, no API keys needed.
+                        <strong className="font-medium">Free model access for your trial comes with your Solace ID.</strong> Start prompting and building agents right away, no API keys needed.
                     </span>
                 </p>
                 <PoweredByClaude className="self-end" />

@@ -17,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/resource"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/config"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/logging"
 )
 
 const LogServiceName = "sam-enterprise"
@@ -52,7 +53,7 @@ func NewLogProvider(ctx context.Context, configs []ExporterConfig, res *resource
 		exp, err := CreateOTLPLogExporter(ctx, ec, logger)
 		if err != nil {
 			logger.Error("failed to create OTLP log exporter — skipping",
-				"index", idx, "endpoint", ec.Endpoint, "error", err)
+				"index", idx, "endpoint", logging.RedactURL(ec.Endpoint), "error", err)
 			continue
 		}
 		proc := NewLogBatchProcessor(exp)

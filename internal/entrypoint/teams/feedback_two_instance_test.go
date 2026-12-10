@@ -55,7 +55,7 @@ func submitKey() string { return inboundMessageKey(twoInstanceConversation, feed
 
 func (inst *teamsInstances) ratings(t *testing.T) []string {
 	t.Helper()
-	rows, err := store.NewFeedbackRepo(inst.adapters[len(inst.adapters)-1].core.Store()).Search(t.Context(), "*", 0, 0, ratedTaskID, "", "", 10, 0)
+	rows, err := store.NewFeedbackRepo(inst.adapters[len(inst.adapters)-1].core.Store()).Search(t.Context(), store.FeedbackFilter{UserID: "*", TaskID: ratedTaskID}, 10, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +278,7 @@ func TestTwoInstances_FeedbackReplayWithTheStoreUnreadableIsLeftForAnotherAttemp
 	if state := inboundRow(t, sender, submitKey()); state != store.InboundProcessing {
 		t.Errorf("record state = %q, want still processing", state)
 	}
-	rows, err := store.NewFeedbackRepo(sender.core.Store()).Search(t.Context(), "*", 0, 0, ratedTaskID, "", "", 10, 0)
+	rows, err := store.NewFeedbackRepo(sender.core.Store()).Search(t.Context(), store.FeedbackFilter{UserID: "*", TaskID: ratedTaskID}, 10, 0)
 	if err != nil || len(rows) != 0 {
 		t.Errorf("feedback rows = %d, %v; want none", len(rows), err)
 	}

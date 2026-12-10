@@ -15,6 +15,7 @@ import (
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/httputil"
 	platpkg "github.com/SolaceProducts/solace-agent-mesh/internal/platform"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/runas"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/productanalytics"
 )
 
@@ -206,7 +207,7 @@ func TestApplyReportsTheClientThatAskedForTheBuild(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Plan: %v", err)
 	}
-	svc.ApplyPlanned(t.Context(), plans, reg, false, "tester", httputil.SurfaceWebUI)
+	svc.ApplyPlanned(t.Context(), plans, reg, false, runas.PlatformCaller("tester"), httputil.SurfaceWebUI)
 
 	reporter.AwaitReports(t.Context())
 	if err := analytics.Stop(t.Context()); err != nil {

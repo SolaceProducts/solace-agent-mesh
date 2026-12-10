@@ -275,6 +275,34 @@ async def test_the_default_failure_text_is_reported_as_a_failure_and_the_users_t
     assert resolve_function_tool_failure_error_function(broken).__name__ == "default_tool_error_function"
 
 
+async def test_a_raising_tool_on_the_sdk_default_formatter_is_reported_with_its_own_error():
+    data = await _tool_result_of(broken)
+    assert data == {"error": "An error occurred while running the tool. Please try again. Error: backend down"}
+
+
+async def test_invalid_json_arguments_keep_the_sdk_parsing_text_where_the_release_gives_it(monkeypatch):
+    """With OPENAI_AGENTS_DONT_LOG_TOOL_DATA=0 the SDK keeps the JSON decode error; a release whose default text
+    carries detail (0.20) words it as a parsing error, and that text is what is reported and told."""
+    import agents._debug
+    from agents.tool import default_tool_error_function
+
+    monkeypatch.setattr(agents._debug, "DONT_LOG_TOOL_DATA", False)
+    bad = ResponseFunctionToolCall(
+        type="function_call", call_id="call_x", name="broken", arguments="{not json", id="fc_x", status="completed"
+    )
+    model = ScriptedModel([([bad], usage(10, 2)), ([message("Done.")], usage(12, 3))])
+    async with adapter_task() as task:
+        await run_agent(task.ctx, Agent(name="claims-triage", instructions="x", model=model, tools=[broken]))
+        data = [e for e in steps(task) if isinstance(e, ToolFinished)][0].result
+    if default_tool_error_function(None, RuntimeError("x")) != "An error occurred while running the tool.":
+        assert data == {
+            "error": "An error occurred while parsing tool arguments. Please try again with valid JSON. "
+            "Error: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+        }
+    else:
+        assert set(data) == {"error"} and "Invalid JSON input for tool broken" in data["error"]
+
+
 async def test_hooks_used_without_run_agent_report_a_raising_tool_as_failed_and_audit_it_so():
     """Runner.run with step_reporter's hooks directly: the hooks prepare the agent they report on (hooks.agent), so a
     tool that raises is a failed step and a failed execution in the audit trail, with nothing else to remember.

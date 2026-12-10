@@ -78,6 +78,8 @@ type ChatConfig struct {
 
 	SchedulerEnabled bool `json:"schedulerEnabled" example:"true"`
 
+	VolumesAvailable bool `json:"volumesAvailable" example:"false"`
+
 	ActivationGateEnabled bool `json:"activationGateEnabled" example:"false"`
 
 	PeopleSearchAvailable bool `json:"peopleSearchAvailable" example:"true"`

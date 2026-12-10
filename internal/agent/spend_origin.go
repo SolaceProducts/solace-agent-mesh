@@ -62,6 +62,13 @@ func SpendOriginOf(msg a2a.Message, userProps a2a.UserProperties) SpendOrigin {
 	return origin
 }
 
+func (o SpendOrigin) workflowRunID() string {
+	if o.WorkflowID == "" && o.WorkflowName == "" {
+		return ""
+	}
+	return o.ParentTaskID
+}
+
 func (a *Agent) withRoot(userProps a2a.UserProperties) a2a.UserProperties {
 	return WithRoot(userProps, a.cfg.Name)
 }

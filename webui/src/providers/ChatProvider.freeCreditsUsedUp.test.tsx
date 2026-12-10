@@ -22,7 +22,7 @@ import { ChatProvider } from "./ChatProvider";
 
 const AGENT_NAME = "TestAgent";
 const SESSION_ID = "0199b2c1-0000-7000-8000-000000000003";
-const ALLOWANCE_USED_UP = "The free model's allowance is used up. Add a model to replace it.";
+const ALLOWANCE_USED_UP = "The free model credits for the trial are used up. Add a model to continue.";
 const REPLAYED_SESSION_ID = "0199b2c1-0000-7000-8000-0000000000aa";
 const REPLAYED_TASK_ID = "0199b2c1-0000-7000-8000-0000000000ab";
 const USED_UP_MARK_KEY = "sam-free-credits-used-up-at";

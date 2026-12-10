@@ -80,3 +80,37 @@ func TestReservedSystemUserIDNamesOnlyTheSeededRows(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveAgentNamespace(t *testing.T) {
+	principal := LiveAgentPrincipal(testLiveAgentID)
+	if principal != "system:live-agent-"+testLiveAgentID {
+		t.Fatalf("LiveAgentPrincipal = %q", principal)
+	}
+	if !IsLiveAgentPrincipal(principal) || !IsSystemPrincipal(principal) {
+		t.Errorf("%q must be both a system and a Live Agent principal", principal)
+	}
+	for _, name := range []string{"system:live-agent-x", " System:Live-Agent-x", "SYSTEM:LIVE-AGENT-"} {
+		if !ClaimsLiveAgentNamespace(name) {
+			t.Errorf("ClaimsLiveAgentNamespace(%q) = false, want true", name)
+		}
+	}
+	for _, name := range []string{"system:live-agentx", "live-agent-x", "system:default"} {
+		if ClaimsLiveAgentNamespace(name) {
+			t.Errorf("ClaimsLiveAgentNamespace(%q) = true, want false", name)
+		}
+	}
+	for _, tc := range []struct {
+		got, want string
+	}{
+		{LiveAgentReadScope(testLiveAgentID), "live_agent:" + testLiveAgentID + ":read"},
+		{LiveAgentUpdateScope(testLiveAgentID), "live_agent:" + testLiveAgentID + ":update"},
+		{LiveAgentDeleteScope(testLiveAgentID), "live_agent:" + testLiveAgentID + ":delete"},
+	} {
+		if tc.got != tc.want {
+			t.Errorf("instance scope = %q, want %q", tc.got, tc.want)
+		}
+	}
+	if len(UnsatisfiedScopes([]string{ScopeLiveAgentRead}, []string{LiveAgentReadScope(testLiveAgentID)})) != 0 {
+		t.Errorf("%s must cover %s", ScopeLiveAgentRead, LiveAgentReadScope(testLiveAgentID))
+	}
+}

@@ -6,6 +6,7 @@
 package workflow
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -67,6 +68,7 @@ func insertCheckpoint(t *testing.T, a *checkpointAWE, row testCheckpoint) {
 }
 
 func TestPurgeExpiredCheckpoints_RemovesOnlyRunsThatOutlivedTheirKeep(t *testing.T) {
+	t.Parallel()
 	awe := startCheckpointAWE(t, fourStepWorkflow(), sharedStoreURL(t), checkpointFlag())
 	now := time.Now()
 	longPast := now.Add(-checkpointDeadlineMargin - time.Minute).UnixMilli()
@@ -112,6 +114,7 @@ func TestPurgeExpiredCheckpoints_RemovesOnlyRunsThatOutlivedTheirKeep(t *testing
 }
 
 func TestCheckpointResume_UnreadableCheckpointStartsTheRunOver(t *testing.T) {
+	t.Parallel()
 	awe := startCheckpointAWE(t, fourStepWorkflow(), sharedStoreURL(t), checkpointFlag())
 	const taskID = "019e0000-0000-7000-8000-00000c0e0901"
 	insertCheckpoint(t, awe, testCheckpoint{
@@ -132,6 +135,7 @@ func TestCheckpointResume_UnreadableCheckpointStartsTheRunOver(t *testing.T) {
 }
 
 func TestCheckpointResume_ChangedDefinitionStartsTheRunOver(t *testing.T) {
+	t.Parallel()
 	awe := startCheckpointAWE(t, fourStepWorkflow(), sharedStoreURL(t), checkpointFlag())
 	const taskID = "019e0000-0000-7000-8000-00000c0e0906"
 	insertCheckpoint(t, awe, testCheckpoint{
@@ -151,6 +155,7 @@ func TestCheckpointResume_ChangedDefinitionStartsTheRunOver(t *testing.T) {
 }
 
 func TestCheckpointResume_UnreachableStoreStartsTheRunOver(t *testing.T) {
+	t.Parallel()
 	awe := startCheckpointAWE(t, fourStepWorkflow(), sharedStoreURL(t), checkpointFlag())
 	if err := awe.w.pausedDB.Close(); err != nil {
 		t.Fatalf("close store: %v", err)
@@ -165,6 +170,7 @@ func TestCheckpointResume_UnreachableStoreStartsTheRunOver(t *testing.T) {
 }
 
 func TestCheckpoint_StoreFailureMidRunDoesNotStopTheRun(t *testing.T) {
+	t.Parallel()
 	awe := startCheckpointAWE(t, fourStepWorkflow(), sharedStoreURL(t), checkpointFlag())
 	const taskID = "019e0000-0000-7000-8000-00000c0e0903"
 	var acks ackCounter
@@ -188,6 +194,7 @@ func TestCheckpoint_StoreFailureMidRunDoesNotStopTheRun(t *testing.T) {
 }
 
 func TestCheckpointResume_StoppingInstanceLeavesTheRestoredRunForAnotherAWE(t *testing.T) {
+	t.Parallel()
 	dbURL := sharedStoreURL(t)
 	first := startCheckpointAWE(t, fourStepWorkflow(), dbURL, checkpointFlag())
 	const taskID = "019e0000-0000-7000-8000-00000c0e0904"
@@ -214,6 +221,7 @@ func TestCheckpointResume_StoppingInstanceLeavesTheRestoredRunForAnotherAWE(t *t
 }
 
 func TestWriteCheckpoint_StateOverTheCapIsNotWritten(t *testing.T) {
+	t.Parallel()
 	db, err := wfstore.Open("sqlite:///"+filepath.Join(t.TempDir(), "cap.db"), slog.Default())
 	if err != nil {
 		t.Fatalf("open: %v", err)
@@ -277,6 +285,7 @@ func (a *checkpointAWE) answerEvery(t *testing.T, agentName string, answered map
 }
 
 func TestCheckpoint_FinalResponseIsMarkedAfterItIsPublishedAndBeforeTheAck(t *testing.T) {
+	t.Parallel()
 	awe := startCheckpointAWE(t, fourStepWorkflow(), sharedStoreURL(t), checkpointFlag())
 	const taskID = "019e0000-0000-7000-8000-00000c0e0a01"
 	committed := func() bool {
@@ -320,6 +329,7 @@ func deliverWithToken(t *testing.T, a *checkpointAWE, taskID, token string, rede
 }
 
 func TestCheckpointResume_TokenIsNeverStoredAndComesFromTheRedelivery(t *testing.T) {
+	t.Parallel()
 	dbURL := sharedStoreURL(t)
 	first := startCheckpointAWE(t, fourStepWorkflow(), dbURL, checkpointFlag())
 	const taskID = "019e0000-0000-7000-8000-00000c0e0a05"
@@ -346,35 +356,166 @@ func TestCheckpointResume_TokenIsNeverStoredAndComesFromTheRedelivery(t *testing
 	}
 }
 
+func openedBreaker(t *testing.T, now time.Time) *checkpointBreaker {
+	t.Helper()
+	var b checkpointBreaker
+	for range checkpointBreakerFailures {
+		b.record(true, false, now)
+	}
+	if admitted, _ := b.admit(now); admitted {
+		t.Fatal("breaker did not open at the failure threshold")
+	}
+	return &b
+}
+
 func TestCheckpointBreaker_PausesWritesAfterRepeatedFailuresUntilACooldownPasses(t *testing.T) {
+	t.Parallel()
 	var b checkpointBreaker
 	now := time.Now()
 	for i := range checkpointBreakerFailures - 1 {
-		if opened, _ := b.record(true, now); opened {
-			t.Fatalf("breaker opened after %d failures, want %d", i+1, checkpointBreakerFailures)
+		if change := b.record(true, false, now); change != breakerUnchanged {
+			t.Fatalf("breaker changed to %d after %d failures, want it closed until %d", change, i+1, checkpointBreakerFailures)
 		}
 	}
-	if !b.allow(now) {
-		t.Fatal("writes paused before the failure threshold")
+	if admitted, probe := b.admit(now); !admitted || probe {
+		t.Fatalf("admit before the failure threshold = (%v, %v), want a plain write", admitted, probe)
 	}
-	if opened, _ := b.record(true, now); !opened {
-		t.Fatal("breaker did not open at the failure threshold")
+	if change := b.record(true, false, now); change != breakerOpened {
+		t.Fatalf("change at the failure threshold = %d, want opened", change)
 	}
-	if b.allow(now.Add(checkpointBreakerCooldown - time.Second)) {
+	if admitted, _ := b.admit(now.Add(checkpointBreakerCooldown - time.Second)); admitted {
 		t.Error("writes allowed during the cooldown")
 	}
-	if !b.allow(now.Add(checkpointBreakerCooldown)) {
-		t.Error("writes still paused after the cooldown")
+	admitted, probe := b.admit(now.Add(checkpointBreakerCooldown))
+	if !admitted || !probe {
+		t.Fatalf("admit after the cooldown = (%v, %v), want one trial write", admitted, probe)
 	}
-	if _, closed := b.record(false, now.Add(checkpointBreakerCooldown)); !closed {
-		t.Error("a successful write after the cooldown did not close the breaker")
+	if change := b.record(false, true, now.Add(checkpointBreakerCooldown)); change != breakerClosed {
+		t.Errorf("a successful trial write changed the breaker to %d, want closed", change)
 	}
-	if !b.allow(now.Add(checkpointBreakerCooldown)) {
-		t.Error("writes paused after the breaker closed")
+	if admitted, probe := b.admit(now.Add(checkpointBreakerCooldown)); !admitted || probe {
+		t.Errorf("admit after the breaker closed = (%v, %v), want a plain write", admitted, probe)
+	}
+}
+
+func TestCheckpointBreaker_AdmitsOnlyOneTrialWriteAfterTheCooldown(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	b := openedBreaker(t, now)
+	after := now.Add(checkpointBreakerCooldown)
+	if admitted, probe := b.admit(after); !admitted || !probe {
+		t.Fatalf("first admit after the cooldown = (%v, %v), want the trial write", admitted, probe)
+	}
+	for i := range 5 {
+		if admitted, _ := b.admit(after.Add(time.Duration(i) * time.Second)); admitted {
+			t.Fatalf("write %d admitted while the trial write is still running", i+2)
+		}
+	}
+}
+
+func TestCheckpointBreaker_FailedTrialWriteReopensForAnotherCooldown(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	b := openedBreaker(t, now)
+	after := now.Add(checkpointBreakerCooldown)
+	b.admit(after)
+	if change := b.record(true, true, after); change != breakerReopened {
+		t.Fatalf("a failed trial write changed the breaker to %d, want reopened", change)
+	}
+	if admitted, _ := b.admit(after.Add(checkpointBreakerCooldown - time.Second)); admitted {
+		t.Error("a write was admitted during the cooldown that follows a failed trial")
+	}
+	if admitted, probe := b.admit(after.Add(checkpointBreakerCooldown)); !admitted || !probe {
+		t.Errorf("admit after the second cooldown = (%v, %v), want a new trial write", admitted, probe)
+	}
+}
+
+func TestCheckpointBreaker_LateFailureOfAnEarlierWriteKeepsTheTrialAlone(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	b := openedBreaker(t, now)
+	after := now.Add(checkpointBreakerCooldown)
+	b.admit(after)
+	if change := b.record(true, false, after); change != breakerUnchanged {
+		t.Errorf("a late failure of a write admitted before the pause changed the breaker to %d", change)
+	}
+	if admitted, _ := b.admit(after.Add(2 * checkpointBreakerCooldown)); admitted {
+		t.Error("a second trial write was admitted while the first one is still running")
+	}
+}
+
+func TestCheckpointStoreOutcome_FailedTrialIsLoggedAtWarnWithItsCause(t *testing.T) {
+	t.Parallel()
+	w := &WorkflowInstance{}
+	logs := captureLogs(w)
+	for range checkpointBreakerFailures {
+		w.recordCheckpointWriteOutcome(errors.New("connection refused"), false)
+	}
+	w.checkpointBreaker.mu.Lock()
+	w.checkpointBreaker.openUntil = time.Time{}
+	w.checkpointBreaker.mu.Unlock()
+	_, probe := w.checkpointBreaker.admit(time.Now())
+	logs.Reset()
+	w.recordCheckpointWriteOutcome(errors.New("disk I/O error"), probe)
+
+	got := logs.String()
+	if !strings.Contains(got, "level=WARN") || !strings.Contains(got, "trial write after the pause failed") || !strings.Contains(got, "disk I/O error") {
+		t.Errorf("a failed trial write must log a WARN carrying its cause; logs:\n%s", got)
+	}
+}
+
+func checkpointSnapshotOf(t *testing.T, a *checkpointAWE, taskID string) string {
+	t.Helper()
+	row := checkpointOf(t, a, taskID)
+	if row == nil {
+		t.Fatal("no checkpoint for the run")
+	}
+	return row.StateSnapshot
+}
+
+func backdateBreaker(b *checkpointBreaker) {
+	b.mu.Lock()
+	b.openUntil = time.Now().Add(-time.Second)
+	b.mu.Unlock()
+}
+
+func TestCheckpoint_APausedWriterSkipsWritesThenAdmitsOneTrialThatReopensOnFailure(t *testing.T) {
+	t.Parallel()
+	awe := startCheckpointAWE(t, fourStepWorkflow(), sharedStoreURL(t), checkpointFlag())
+	const taskID = "019e0000-0000-7000-8000-00000c0e0b0a"
+	var acks ackCounter
+	awe.deliver(t, taskID, &acks, false)
+	awe.answer(t, "agent1", "output-of-agent1")
+	before := checkpointSnapshotOf(t, awe, taskID)
+
+	for range checkpointBreakerFailures {
+		awe.w.checkpointBreaker.record(true, false, time.Now())
+	}
+	awe.answer(t, "agent2", "output-of-agent2")
+	if got := checkpointSnapshotOf(t, awe, taskID); got != before {
+		t.Fatal("a step was written while checkpoint writes were paused")
+	}
+
+	backdateBreaker(&awe.w.checkpointBreaker)
+	if err := awe.w.pausedDB.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+	awe.answer(t, "agent3", "output-of-agent3")
+	awe.w.checkpointBreaker.mu.Lock()
+	pausedUntil, failures := awe.w.checkpointBreaker.openUntil, awe.w.checkpointBreaker.failures
+	awe.w.checkpointBreaker.mu.Unlock()
+	if failures != checkpointBreakerFailures+1 || !pausedUntil.After(time.Now()) {
+		t.Fatalf("after the trial write failed: failures %d, paused until %s; want one trial attempted and writes paused again", failures, pausedUntil)
+	}
+
+	backdateBreaker(&awe.w.checkpointBreaker)
+	if admitted, probe := awe.w.checkpointBreaker.admit(time.Now()); !admitted || !probe {
+		t.Errorf("admit after the next cooldown = (%v, %v), want another trial write", admitted, probe)
 	}
 }
 
 func TestCheckpointPurgeLoop_RunsOnItsInterval(t *testing.T) {
+	t.Parallel()
 	cfg := fourStepWorkflow()
 	cfg.HILDatabaseURL = sharedStoreURL(t)
 	w := NewWorkflowInstance(cfg)
@@ -399,6 +540,7 @@ func TestCheckpointPurgeLoop_RunsOnItsInterval(t *testing.T) {
 }
 
 func TestCheckpointPurgeLoop_PurgesSoonAfterStart(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		flags []string
@@ -438,6 +580,7 @@ func TestCheckpointPurgeLoop_PurgesSoonAfterStart(t *testing.T) {
 }
 
 func TestOpenPausedStore_EachFlagOpensOnlyItsOwnStore(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name           string
 		flags          []string
@@ -470,6 +613,7 @@ func TestOpenPausedStore_EachFlagOpensOnlyItsOwnStore(t *testing.T) {
 }
 
 func TestOpenPausedStore_UnusableStoreStopsTheWorkflowOnlyWhenHILNeedsIt(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name        string
 		flags       []string
@@ -500,7 +644,8 @@ func TestOpenPausedStore_UnusableStoreStopsTheWorkflowOnlyWhenHILNeedsIt(t *test
 	}
 }
 
-func TestCheckpointResume_MapRelaunchThatFailsToPublishStillRunsEveryItemOnce(t *testing.T) {
+func TestCheckpointResume_MapItemThatFailsToPublishAfterARestoreStillEndsTheMap(t *testing.T) {
+	t.Parallel()
 	cfg := func() *WorkflowConfig {
 		return &WorkflowConfig{
 			Name:      "fanout",
@@ -516,30 +661,38 @@ func TestCheckpointResume_MapRelaunchThatFailsToPublishStillRunsEveryItemOnce(t 
 	const taskID = "019e0000-0000-7000-8000-00000c0e0a03"
 	var firstAcks, secondAcks ackCounter
 	first.deliver(t, taskID, &firstAcks, false)
-	if got := first.sendsTo("itemWorker"); got != 3 {
-		t.Fatalf("first process launched %d branches, want the concurrency limit of 3", got)
+	workerTopic := a2a.AgentRequestTopic("test-ns", "itemWorker")
+	running := requestIDsSentTo(t, first.brk.snapshot(), workerTopic)
+	if len(running) != 3 {
+		t.Fatalf("first process launched %d branches, want the concurrency limit of 3", len(running))
 	}
 	first.kill()
 
 	second := startCheckpointAWE(t, cfg(), dbURL, checkpointFlag())
-	workerTopic := a2a.AgentRequestTopic("test-ns", "itemWorker")
-	const cancelsOfSupersededBranches = 3
 	workerPublishes := 0
 	second.brk.publishHook = func(topic string) error {
 		if topic != workerTopic {
 			return nil
 		}
 		workerPublishes++
-		if workerPublishes == cancelsOfSupersededBranches+1 {
+		if workerPublishes == 1 {
 			return errors.New("broker unavailable")
 		}
 		return nil
 	}
 	second.deliver(t, taskID, &secondAcks, true)
-	second.answerEvery(t, "itemWorker", map[string]bool{})
+	if got := second.sendsTo("itemWorker"); got != 0 {
+		t.Fatalf("restored map sent %d requests while its three branches are still running, want 0", got)
+	}
+	answered := map[string]bool{}
+	for _, id := range running {
+		answered[id] = true
+		second.answerSubTask(t, id, "answer-"+id)
+	}
+	second.answerEvery(t, "itemWorker", answered)
 
-	if got := second.sendsTo("itemWorker"); got != 4 {
-		t.Errorf("restored map sent %d requests, want 4: the two relaunched branches and the two items never launched", got)
+	if got := second.sendsTo("itemWorker"); got != 1 {
+		t.Errorf("restored map sent %d requests, want 1: the two items never launched, one of them failing to publish", got)
 	}
 	if finalTaskOn(t, second.brk.snapshot(), checkpointReplyTo) == nil {
 		t.Fatal("restored map never finished")
@@ -547,6 +700,7 @@ func TestCheckpointResume_MapRelaunchThatFailsToPublishStillRunsEveryItemOnce(t 
 }
 
 func TestCheckpointResume_RunPastItsDeadlineDispatchesNothing(t *testing.T) {
+	t.Parallel()
 	cfg := func() *WorkflowConfig {
 		c := fourStepWorkflow()
 		c.WorkflowTimeout = 200 * time.Millisecond
@@ -582,6 +736,7 @@ func TestCheckpointResume_RunPastItsDeadlineDispatchesNothing(t *testing.T) {
 }
 
 func TestWorkflowDefinitionHash_ChangesOnlyWithTheGraph(t *testing.T) {
+	t.Parallel()
 	base := func() []*NodeConfig {
 		return []*NodeConfig{
 			{ID: "pick", Type: "switch", Cases: []SwitchCase{{Condition: "1 == 1", Node: "a"}}, DefaultCase: "b"},
@@ -614,6 +769,7 @@ func TestWorkflowDefinitionHash_ChangesOnlyWithTheGraph(t *testing.T) {
 }
 
 func TestCheckpointResume_CancelledRunKilledInItsExitHandlerFinishesTheHandler(t *testing.T) {
+	t.Parallel()
 	cfg := func() *WorkflowConfig {
 		return &WorkflowConfig{
 			Name:      "cancel-exit",
@@ -634,17 +790,19 @@ func TestCheckpointResume_CancelledRunKilledInItsExitHandlerFinishesTheHandler(t
 	if got := first.sendsTo("cleanupAgent"); got != 1 {
 		t.Fatalf("exit handler not in flight before the kill: %d sends", got)
 	}
+	runningHandler := first.lastSubTaskTo(t, "cleanupAgent")
 	first.kill()
 
 	second := startCheckpointAWE(t, cfg(), dbURL, checkpointFlag())
 	second.deliver(t, taskID, &secondAcks, true)
-	if got := second.sendsTo("cleanupAgent"); got != 1 {
-		t.Fatalf("exit handler of a cancelled run dispatched %d times after the restore, want 1", got)
+	if got := second.sendsTo("cleanupAgent"); got != 0 {
+		t.Fatalf("exit handler of a cancelled run still running on its agent dispatched %d times after the restore, want 0", got)
 	}
 	if got := second.sendsTo("agentA"); got != 0 {
 		t.Errorf("cancelled node dispatched %d times after the restore, want 0", got)
 	}
-	second.answer(t, "cleanupAgent", "cleaned")
+	assertSubTaskReattached(t, second, executionFor(second.w, taskID), runningHandler, "cleanupAgent")
+	second.answerSubTask(t, runningHandler, "cleaned")
 
 	if finalTaskOn(t, second.brk.snapshot(), checkpointReplyTo) == nil || secondAcks.acks() != 1 {
 		t.Errorf("cancelled run after its handler: answered=%v acks=%d, want answered and 1",
@@ -653,6 +811,7 @@ func TestCheckpointResume_CancelledRunKilledInItsExitHandlerFinishesTheHandler(t
 }
 
 func TestCheckpointResume_ExitChainDoesNotRedispatchTheMainFlow(t *testing.T) {
+	t.Parallel()
 	cfg := func() *WorkflowConfig {
 		return &WorkflowConfig{
 			Name:      "failfast-exit",
@@ -676,6 +835,7 @@ func TestCheckpointResume_ExitChainDoesNotRedispatchTheMainFlow(t *testing.T) {
 	if got := first.sendsTo("cleanupAgent"); got != 1 {
 		t.Fatalf("exit handler not in flight before the kill: %d sends", got)
 	}
+	runningHandler := first.lastSubTaskTo(t, "cleanupAgent")
 	first.kill()
 
 	second := startCheckpointAWE(t, cfg(), dbURL, checkpointFlag())
@@ -684,16 +844,18 @@ func TestCheckpointResume_ExitChainDoesNotRedispatchTheMainFlow(t *testing.T) {
 	if got := second.sendsTo("agentB"); got != 0 {
 		t.Errorf("main-flow node still pending in the exit chain dispatched %d times after the restore, want 0", got)
 	}
-	if got := second.sendsTo("cleanupAgent"); got != 1 {
-		t.Errorf("exit handler in flight dispatched %d times after the restore, want 1", got)
+	if got := second.sendsTo("cleanupAgent"); got != 0 {
+		t.Errorf("exit handler still running on its agent dispatched %d times after the restore, want 0", got)
 	}
-	group, attempt := lastRetryIdentitySentTo(t, second.brk.snapshot(), a2a.AgentRequestTopic("test-ns", "cleanupAgent"))
-	if group == "" || attempt != 1 {
-		t.Errorf("restored exit handler retry identity %q/%d, want a group at attempt 1", group, attempt)
+	assertSubTaskReattached(t, second, executionFor(second.w, taskID), runningHandler, "cleanupAgent")
+	second.answerSubTask(t, runningHandler, "cleaned")
+	if final := finalTaskOn(t, second.brk.snapshot(), checkpointReplyTo); final == nil || final.Status.State != a2a.TaskStateFailed {
+		t.Errorf("final response after the exit handler = %+v, want the failed run answered", final)
 	}
 }
 
 func TestCheckpoint_PurgedRowOfALiveRunIsWrittenAgain(t *testing.T) {
+	t.Parallel()
 	awe := startCheckpointAWE(t, fourStepWorkflow(), sharedStoreURL(t), checkpointFlag())
 	const taskID = "019e0000-0000-7000-8000-00000c0e0b04"
 	var acks ackCounter
@@ -714,6 +876,7 @@ func TestCheckpoint_PurgedRowOfALiveRunIsWrittenAgain(t *testing.T) {
 }
 
 func TestCheckpointResume_AnsweredRunUnderAChangedDefinitionIsDropped(t *testing.T) {
+	t.Parallel()
 	awe := startCheckpointAWE(t, fourStepWorkflow(), sharedStoreURL(t), checkpointFlag())
 	const taskID = "019e0000-0000-7000-8000-00000c0e0b05"
 	insertCheckpoint(t, awe, testCheckpoint{
@@ -736,6 +899,7 @@ func TestCheckpointResume_AnsweredRunUnderAChangedDefinitionIsDropped(t *testing
 }
 
 func TestCheckpointResume_IdentityCredentialsAreNotStoredAndComeFromTheRedelivery(t *testing.T) {
+	t.Parallel()
 	withIdentity := func(token string) *stubServices {
 		return &stubServices{brk: &capturingBroker{}, features: checkpointFlag(), authn: &fakeAuthn{identity: &auth.Identity{
 			UserID: "alice", Scopes: []string{"*"}, AuthToken: token, Claims: map[string]any{"secret_claim": "claim-of-" + token},
@@ -767,6 +931,7 @@ func TestCheckpointResume_IdentityCredentialsAreNotStoredAndComeFromTheRedeliver
 }
 
 func TestCheckpoint_OversizedStateKeepsTheLastWriteAndStillMarksTheAnswer(t *testing.T) {
+	t.Parallel()
 	awe := startCheckpointAWE(t, fourStepWorkflow(), sharedStoreURL(t), checkpointFlag())
 	const taskID = "019e0000-0000-7000-8000-00000c0e0b07"
 	var markedAtAck bool
@@ -796,6 +961,7 @@ func TestCheckpoint_OversizedStateKeepsTheLastWriteAndStillMarksTheAnswer(t *tes
 }
 
 func TestCheckpoint_RepeatedFailedWritesPauseCheckpointing(t *testing.T) {
+	t.Parallel()
 	awe := startCheckpointAWE(t, fourStepWorkflow(), sharedStoreURL(t), checkpointFlag())
 	const taskID = "019e0000-0000-7000-8000-00000c0e0b09"
 	var acks ackCounter
@@ -807,7 +973,7 @@ func TestCheckpoint_RepeatedFailedWritesPauseCheckpointing(t *testing.T) {
 		awe.answer(t, agent, "output-of-"+agent)
 	}
 
-	if awe.w.checkpointBreaker.allow(time.Now()) {
+	if admitted, _ := awe.w.checkpointBreaker.admit(time.Now()); admitted {
 		t.Error("checkpoint writes still attempted after repeated failures")
 	}
 	awe.answer(t, "agent4", "output-of-agent4")
@@ -822,41 +988,76 @@ func TestCheckpoint_RepeatedFailedWritesPauseCheckpointing(t *testing.T) {
 	}
 }
 
-func TestCheckpointResume_ToolNodeInFlightRunsAgain(t *testing.T) {
-	first, firstTool := newHILWorkflow(t, gatedCallNode())
-	first.hilToolConfigs = nil
-	first.tools.SetHILConfigs(nil)
-	first.checkpointRepo = wfstore.NewRunRepo(first.pausedDB)
-	firstTool.block = make(chan struct{})
-	t.Cleanup(func() { close(firstTool.block) })
-	firstCtx, killFirst := context.WithCancel(t.Context())
-	first.ctx = firstCtx
-	const taskID = "task-checkpoint-tool"
-	var firstAcks, secondAcks ackCounter
-	req, msg := deliveredRequest(taskID, &firstAcks, false)
-	first.handleTaskRequest(t.Context(), *req, msg)
-	firstTool.waitUntilRunning(t)
-	first.processStopping.Store(true)
-	killFirst()
-
-	second, secondTool := newHILWorkflow(t, gatedCallNode())
-	second.hilToolConfigs = nil
-	second.tools.SetHILConfigs(nil)
-	second.pausedDB, second.pausedRepo = first.pausedDB, first.pausedRepo
-	second.checkpointRepo = first.checkpointRepo
-	req, msg = deliveredRequest(taskID, &secondAcks, true)
-	second.handleTaskRequest(t.Context(), *req, msg)
-	second.wg.Wait()
-
-	if !secondTool.executed() {
-		t.Fatal("the tool node in flight at the kill did not run again")
+func toolRestoreWorkflow(t *testing.T, nodes []*NodeConfig, onExit *ExitHandler) (*WorkflowInstance, *approvalArgTool) {
+	t.Helper()
+	w, rec := newHILWorkflow(t, nodes...)
+	w.hilToolConfigs = nil
+	w.tools.SetHILConfigs(nil)
+	if onExit != nil {
+		w.cfg.OnExit = onExit
+		w.dag.InnerNodes[onExit.Always] = true
 	}
-	if secondAcks.acks() != 1 {
-		t.Errorf("restored tool run acknowledged %d times, want 1", secondAcks.acks())
+	return w, rec
+}
+
+func TestCheckpointResume_ToolStepInFlightRunsAgain(t *testing.T) {
+	t.Parallel()
+	mainAgentNode := &NodeConfig{ID: "main", Type: "agent", AgentName: "mainAgent"}
+	tests := []struct {
+		name          string
+		nodes         []*NodeConfig
+		onExit        *ExitHandler
+		answeredFirst string
+	}{
+		{name: "a tool node", nodes: []*NodeConfig{gatedCallNode()}},
+		{name: "a map branch on a tool", nodes: []*NodeConfig{
+			{ID: "fanout", Type: "map", ItemsExpression: []any{"x"}, TemplateNode: "call_gated"}, gatedCallNode(),
+		}},
+		{name: "a loop iteration on a tool", nodes: []*NodeConfig{
+			{ID: "repeat", Type: "loop", BodyNode: "call_gated", Condition: "1 == 1", MaxIterations: 1}, gatedCallNode(),
+		}},
+		{name: "an exit handler on a tool", nodes: []*NodeConfig{mainAgentNode, gatedCallNode()},
+			onExit: &ExitHandler{Always: "call_gated"}, answeredFirst: "main"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			first, firstTool := toolRestoreWorkflow(t, tc.nodes, tc.onExit)
+			first.checkpointRepo = wfstore.NewRunRepo(first.pausedDB)
+			firstTool.block = make(chan struct{})
+			t.Cleanup(func() { close(firstTool.block) })
+			firstCtx, killFirst := context.WithCancel(t.Context())
+			first.ctx = firstCtx
+			const taskID = "task-checkpoint-tool"
+			var firstAcks, secondAcks ackCounter
+			req, msg := deliveredRequest(taskID, &firstAcks, false)
+			first.handleTaskRequest(t.Context(), *req, msg)
+			if tc.answeredFirst != "" {
+				deliverSubTaskResult(t, first, subTaskOf(t, executionFor(first, taskID), tc.answeredFirst), a2a.TaskStateCompleted)
+			}
+			firstTool.waitUntilRunning(t)
+			first.processStopping.Store(true)
+			killFirst()
+
+			second, secondTool := toolRestoreWorkflow(t, tc.nodes, tc.onExit)
+			second.pausedDB, second.pausedRepo = first.pausedDB, first.pausedRepo
+			second.checkpointRepo = first.checkpointRepo
+			req, msg = deliveredRequest(taskID, &secondAcks, true)
+			second.handleTaskRequest(t.Context(), *req, msg)
+			second.wg.Wait()
+
+			if got := secondTool.calls(); got != 1 {
+				t.Fatalf("the tool in flight at the kill ran %d times after the restore, want 1", got)
+			}
+			if secondAcks.acks() != 1 {
+				t.Errorf("restored tool run acknowledged %d times, want 1", secondAcks.acks())
+			}
+		})
 	}
 }
 
 func TestCheckpointResume_StopFailsARestoredRunToItsCaller(t *testing.T) {
+	t.Parallel()
 	dbURL := sharedStoreURL(t)
 	first := startCheckpointAWE(t, fourStepWorkflow(), dbURL, checkpointFlag())
 	const taskID = "019e0000-0000-7000-8000-00000c0e0c01"
@@ -889,6 +1090,7 @@ func (a *checkpointAWE) deliverAs(t *testing.T, taskID, user string, acks *ackCo
 }
 
 func TestCheckpointResume_OnlyTheRunsUserRestoresIt(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name         string
 		deliveredBy  string
@@ -905,6 +1107,7 @@ func TestCheckpointResume_OnlyTheRunsUserRestoresIt(t *testing.T) {
 			var firstAcks, secondAcks ackCounter
 			first.deliverAs(t, taskID, "alice", &firstAcks, false)
 			first.answer(t, "agent1", "output-of-n1")
+			runningN2 := first.lastSubTaskTo(t, "agent2")
 			first.kill()
 			before := checkpointOf(t, first, taskID)
 
@@ -917,8 +1120,11 @@ func TestCheckpointResume_OnlyTheRunsUserRestoresIt(t *testing.T) {
 				t.Errorf("delivered by %s: restored=%v acks=%d checkpoint kept=%v; want restored=%v",
 					tc.deliveredBy, restored, secondAcks.acks(), after != nil, tc.wantRestored)
 			}
-			if got := second.sendsTo("agent2"); (got == 1) != tc.wantRestored {
-				t.Errorf("delivered by %s: n2 dispatched %d times", tc.deliveredBy, got)
+			if got := second.sendsTo("agent2"); got != 0 {
+				t.Errorf("delivered by %s: n2 still running on its agent dispatched %d times, want 0", tc.deliveredBy, got)
+			}
+			if routed, _ := second.w.findExecutionForSubTask(runningN2); (routed != nil) != tc.wantRestored {
+				t.Errorf("delivered by %s: reply of the running n2 routed to a run = %v, want %v", tc.deliveredBy, routed != nil, tc.wantRestored)
 			}
 			if !tc.wantRestored && (after.UpdatedAt != before.UpdatedAt || after.StateSnapshot != before.StateSnapshot || secondAcks.acks() != 1) {
 				t.Errorf("refused delivery rewrote the checkpoint or was not acknowledged (%d)", secondAcks.acks())
@@ -928,6 +1134,7 @@ func TestCheckpointResume_OnlyTheRunsUserRestoresIt(t *testing.T) {
 }
 
 func TestCheckpointResume_AnotherUsersDeliveryLeavesTheRowForTheOwner(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name              string
 		snapshot          string
@@ -974,6 +1181,7 @@ func TestCheckpointResume_AnotherUsersDeliveryLeavesTheRowForTheOwner(t *testing
 }
 
 func TestCheckpointResume_OnlyTheRunsAuthenticatedUserRestoresIt(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name          string
 		authenticated string
@@ -1007,6 +1215,7 @@ func TestCheckpointResume_OnlyTheRunsAuthenticatedUserRestoresIt(t *testing.T) {
 }
 
 func TestCheckpointResume_RunOfAChangedGraphStartsOver(t *testing.T) {
+	t.Parallel()
 	dbURL := sharedStoreURL(t)
 	first := startCheckpointAWE(t, fourStepWorkflow(), dbURL, checkpointFlag())
 	const taskID = "019e0000-0000-7000-8000-00000c0e0c04"
@@ -1053,13 +1262,15 @@ func hashExit() *ExitHandler {
 }
 
 func TestWorkflowDefinitionHash_PinnedForAFixedGraph(t *testing.T) {
+	t.Parallel()
 	const want = "68b29a75c90a10863220fe24f8cdd656d33ead9473d91658b83d16cfcbdb526d"
 	if got := workflowDefinitionHash(&WorkflowConfig{Nodes: hashGraph(), OnExit: hashExit()}); got != want {
-		t.Errorf("hash of the fixed graph = %s, want %s; a change to what the fingerprint covers restarts every checkpointed run on upgrade, so bump definitionShapeVersion on purpose and update this", got, want)
+		t.Errorf("hash of the fixed graph = %s, want %s; a change to what the fingerprint covers restarts every checkpointed run and fails every parked run on upgrade, so bump definitionShapeVersion on purpose and update this", got, want)
 	}
 }
 
 func TestWorkflowDefinitionHash_FollowsEachPartOfTheGraph(t *testing.T) {
+	t.Parallel()
 	reference := workflowDefinitionHash(&WorkflowConfig{Nodes: hashGraph(), OnExit: hashExit()})
 	base := hashGraph()
 	tests := []struct {
@@ -1117,6 +1328,7 @@ func TestWorkflowDefinitionHash_FollowsTheSignalOfAWaitNode(t *testing.T) {
 }
 
 func TestOpenPausedStore_NoDatabaseOpensNothingAndDoesNotFail(t *testing.T) {
+	t.Parallel()
 	cfg := fourStepWorkflow()
 	w := NewWorkflowInstance(cfg)
 	reg := flagsOn("workflow_hil_pause_resume", features.KeyWorkflowCheckpointResume)
@@ -1130,6 +1342,7 @@ func TestOpenPausedStore_NoDatabaseOpensNothingAndDoesNotFail(t *testing.T) {
 }
 
 func TestCheckpointResume_StateThatCannotBeContinuedEndsTheRun(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		nodes   []*NodeConfig
@@ -1164,6 +1377,7 @@ func TestCheckpointResume_StateThatCannotBeContinuedEndsTheRun(t *testing.T) {
 }
 
 func TestCheckpointResume_CancelledRunDispatchesNothing(t *testing.T) {
+	t.Parallel()
 	awe := startCheckpointAWE(t, fourStepWorkflow(), sharedStoreURL(t), checkpointFlag())
 	const taskID = "019e0000-0000-7000-8000-00000c0e0c06"
 	state := NewExecutionState("four-steps", otherExecution)
@@ -1205,6 +1419,7 @@ func exportedFields(typ reflect.Type) []string {
 }
 
 func TestCheckpointExecContext_EveryStoredFieldIsReviewed(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		typ      reflect.Type
@@ -1214,7 +1429,7 @@ func TestCheckpointExecContext_EveryStoredFieldIsReviewed(t *testing.T) {
 		{name: "user properties", typ: reflect.TypeFor[a2a.UserProperties](), stored: []string{
 			"A2AExtensions", "A2AStatusTopic", "A2AUserConfig", "CallDepth", "Channel", "ClientID", "DelegatingAgentName",
 			"EntrypointName", "EntrypointUUID", "GatewayCapabilities", "ReplyTo", "RootID", "RootKind", "RootNodeID",
-			"Timestamp", "TraceID", "Trigger", "TriggerDeliveryID", "TriggerEvent", "TriggerRoute", "UserID", "UserUUID",
+			"Timestamp", "TraceID", "TraceParent", "TraceState", "Trigger", "TriggerDeliveryID", "TriggerEvent", "TriggerRoute", "UserID", "UserUUID",
 		}, stripped: []string{"AuthToken"}},
 		{name: "identity", typ: reflect.TypeFor[auth.Identity](), stored: []string{
 			"AuthMethod", "CredentialID", "PlatformUserID", "Roles", "Scopes", "UserID",
@@ -1229,5 +1444,102 @@ func TestCheckpointExecContext_EveryStoredFieldIsReviewed(t *testing.T) {
 					tc.typ, got, reviewed)
 			}
 		})
+	}
+}
+
+func openLookupBreaker(w *WorkflowInstance, cooldownOver bool) {
+	for range checkpointBreakerFailures {
+		w.storedRunLookupBreaker.record(true, false, time.Now())
+	}
+	if cooldownOver {
+		backdateBreaker(&w.storedRunLookupBreaker)
+	}
+}
+
+func TestStoredRunLookup_PausedLookupsSkipFirstDeliveriesButNotRedeliveries(t *testing.T) {
+	t.Parallel()
+	dbURL := sharedStoreURL(t)
+	first := startCheckpointAWE(t, fourStepWorkflow(), dbURL, checkpointFlag())
+	const taskID = "019e0000-0000-7000-8000-00000c0e0d01"
+	var acks ackCounter
+	first.deliver(t, taskID, &acks, false)
+	first.answer(t, "agent1", "output-of-n1")
+	first.kill()
+
+	second := startCheckpointAWE(t, fourStepWorkflow(), dbURL, checkpointFlag())
+	openLookupBreaker(second.w, false)
+	var logs bytes.Buffer
+	_, msg := checkpointRequest(taskID, &acks, false)
+	if got := second.w.settleDeliveredRequest(t.Context(), taskID, nil, msg, quietLogger(&logs)); got != requestStart {
+		t.Fatalf("first-delivery outcome while lookups are paused = %d, want the run started without a lookup", got)
+	}
+	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "lookups for first deliveries are paused") {
+		t.Errorf("a skipped lookup must log a WARN; logs:\n%s", logs.String())
+	}
+	if row := checkpointOf(t, second, taskID); row == nil || row.Status != wfstore.RunHeld {
+		t.Fatalf("stored run = %+v, want it left held for a later delivery", row)
+	}
+
+	_, msg = checkpointRequest(taskID, &acks, true)
+	if got := second.w.settleDeliveredRequest(t.Context(), taskID, nil, msg, quietLogger(&logs)); got != requestRestored {
+		t.Errorf("redelivery outcome while first-delivery lookups are paused = %d, want the stored run restored", got)
+	}
+}
+
+func TestStoredRunLookup_ASuccessfulTrialLookupResumesStoreCalls(t *testing.T) {
+	t.Parallel()
+	awe := startCheckpointAWE(t, fourStepWorkflow(), sharedStoreURL(t), checkpointFlag())
+	openLookupBreaker(awe.w, true)
+	var acks ackCounter
+	const taskID = "019e0000-0000-7000-8000-00000c0e0d02"
+	_, msg := checkpointRequest(taskID, &acks, false)
+	var logs bytes.Buffer
+	if got := awe.w.settleDeliveredRequest(t.Context(), taskID, nil, msg, quietLogger(&logs)); got != requestNoRun {
+		t.Fatalf("trial lookup outcome = %d, want no stored run", got)
+	}
+	if admitted, probe := awe.w.storedRunLookupBreaker.admit(time.Now()); !admitted || probe {
+		t.Errorf("admit after a successful trial lookup = (%v, %v), want lookups resumed", admitted, probe)
+	}
+}
+
+func TestStoredRunLookup_AFailedTrialLookupPausesLookupsAgainButNotCheckpointWrites(t *testing.T) {
+	t.Parallel()
+	awe := startCheckpointAWE(t, fourStepWorkflow(), sharedStoreURL(t), checkpointFlag())
+	openLookupBreaker(awe.w, true)
+	if err := awe.w.pausedDB.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+	var acks ackCounter
+	const taskID = "019e0000-0000-7000-8000-00000c0e0d03"
+	_, msg := checkpointRequest(taskID, &acks, false)
+	var logs bytes.Buffer
+	if got := awe.w.settleDeliveredRequest(t.Context(), taskID, nil, msg, quietLogger(&logs)); got != requestStart {
+		t.Fatalf("failed trial lookup outcome = %d, want the run started", got)
+	}
+	awe.w.storedRunLookupBreaker.mu.Lock()
+	pausedUntil := awe.w.storedRunLookupBreaker.openUntil
+	awe.w.storedRunLookupBreaker.mu.Unlock()
+	if !pausedUntil.After(time.Now()) {
+		t.Errorf("lookups paused until %s after a failed trial lookup, want a new cooldown", pausedUntil)
+	}
+	if admitted, _ := awe.w.storedRunLookupBreaker.admit(time.Now()); admitted {
+		t.Error("a lookup admitted right after a failed trial lookup")
+	}
+	backdateBreaker(&awe.w.storedRunLookupBreaker)
+	if admitted, probe := awe.w.storedRunLookupBreaker.admit(time.Now()); !admitted || !probe {
+		t.Errorf("admit after the next cooldown = (%v, %v), want another trial lookup", admitted, probe)
+	}
+	if admitted, _ := awe.w.checkpointBreaker.admit(time.Now()); !admitted {
+		t.Error("failed lookups paused checkpoint writes")
+	}
+}
+
+func TestStoredRunLookup_AFirstDeliveryWaitsNoLongerThanACheckpointWrite(t *testing.T) {
+	t.Parallel()
+	if got := storedRunLookupTimeout(false); got != checkpointWriteTimeout {
+		t.Errorf("first-delivery lookup bound = %s, want the checkpoint write timeout %s", got, checkpointWriteTimeout)
+	}
+	if got := storedRunLookupTimeout(true); got != redeliveryLookupTimeout {
+		t.Errorf("redelivery lookup bound = %s, want %s", got, redeliveryLookupTimeout)
 	}
 }

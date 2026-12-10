@@ -1842,3 +1842,44 @@ func TestValidateWhatsAppValues_BareUICreateIsAccepted(t *testing.T) {
 		t.Fatalf("the create form's own default state was refused: %v\nvalues: %v", err, values)
 	}
 }
+
+func TestMergeGatewayValuesForUpdate_RunAsSurvivesAnUpdateThatOmitsIt(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name        string
+		gatewayType string
+		existing    map[string]any
+		incoming    map[string]any
+		runAsKey    string
+		want        any
+	}{
+		{
+			name:        "an MCP entrypoint keeps its run-as account while auth is on, because stdio uses it",
+			gatewayType: "mcp",
+			existing:    map[string]any{"transport": "stdio", "enableAuth": "true", "runAs": "billing-bot"},
+			incoming:    map[string]any{"serverName": "billing"},
+			runAsKey:    "runAs",
+			want:        "billing-bot",
+		},
+		{
+			name:        "a WhatsApp entrypoint that stops using a service account drops it",
+			gatewayType: "whatsapp",
+			existing:    map[string]any{SenderIdentityModeKey: SenderIdentitySystemUser, "run_as": "support-bot"},
+			incoming:    map[string]any{SenderIdentityModeKey: SenderIdentityIDPLookup},
+			runAsKey:    "run_as",
+			want:        nil,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			merged, err := mergeGatewayValuesForUpdate(tt.gatewayType, tt.incoming, tt.existing, nil)
+			if err != nil {
+				t.Fatalf("mergeGatewayValuesForUpdate(%q) error = %v", tt.gatewayType, err)
+			}
+			if got := merged[tt.runAsKey]; got != tt.want {
+				t.Errorf("mergeGatewayValuesForUpdate(%q)[%q] = %v, want %v", tt.gatewayType, tt.runAsKey, got, tt.want)
+			}
+		})
+	}
+}

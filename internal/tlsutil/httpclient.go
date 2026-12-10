@@ -10,7 +10,6 @@ import (
 	"crypto/x509"
 	"fmt"
 	"net/http"
-	"os"
 	"time"
 )
 
@@ -26,7 +25,7 @@ func BuildHTTPClient(caCertPath string, insecureSkipVerify bool) (*http.Client, 
 		return &http.Client{Timeout: 30 * time.Second}, nil
 	}
 
-	caCert, err := os.ReadFile(caCertPath)
+	caCert, err := ReadCAFile(caCertPath)
 	if err != nil {
 		return nil, fmt.Errorf("read CA cert %s: %w", caCertPath, err)
 	}

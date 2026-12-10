@@ -24,6 +24,7 @@ const pathOf = (input: unknown) => {
     const url = new URL(String(input), "http://localhost");
     return url.pathname + url.search;
 };
+const GATEWAY_AGENT_CARDS = "/api/v1/agentCards";
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
 describe("UsagePageContainer on /api/v2", () => {
@@ -58,6 +59,6 @@ describe("UsagePageContainer on /api/v2", () => {
         expect((await screen.findAllByText("Parminder Procurement")).length).toBeGreaterThan(0);
         await waitFor(() => expect(paths().some(path => path.startsWith("/api/v2/platform/usage/summary?"))).toBe(true));
         expect(paths().some(path => path.startsWith("/api/v2/platform/usage/users?"))).toBe(true);
-        expect(paths().filter(path => !path.startsWith("/api/v2/"))).toEqual([]);
+        expect(paths().filter(path => !path.startsWith("/api/v2/") && path !== GATEWAY_AGENT_CARDS)).toEqual([]);
     });
 });

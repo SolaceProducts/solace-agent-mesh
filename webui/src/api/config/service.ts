@@ -25,51 +25,26 @@ async function resolveDesktopApiBaseUrl(): Promise<string | null> {
     }
 }
 
-async function fetchConfigWithCsrfRetry(fetchCsrfToken: () => Promise<string | null>): Promise<BackendConfig> {
-    let response = await api.webui.get("/api/v1/config", {
+async function fetchBackendConfig(): Promise<BackendConfig> {
+    const response = await api.webui.get("/api/v1/config", {
         credentials: "include",
         headers: { Accept: "application/json" },
         fullResponse: true,
     });
-
-    if (response.ok) {
-        return response.json();
-    }
-
-    const errorText = await response.text();
-    console.error("Initial config fetch failed:", response.status, errorText);
-    if (response.status !== 403) {
-        throw new Error(`Failed to fetch config: ${response.status} ${errorText}`);
-    }
-
-    console.log("Config fetch failed with 403, attempting to get CSRF token first...");
-    const csrfToken = await fetchCsrfToken();
-    if (!csrfToken) {
-        throw new Error("Failed to obtain CSRF token after config fetch failed.");
-    }
-    console.log("Retrying config fetch with CSRF token...");
-    response = await api.webui.get("/api/v1/config", {
-        credentials: "include",
-        headers: {
-            "X-CSRF-TOKEN": csrfToken,
-            Accept: "application/json",
-        },
-        fullResponse: true,
-    });
     if (!response.ok) {
-        const retryErrorText = await response.text();
-        console.error("Config fetch retry failed:", response.status, retryErrorText);
-        throw new Error(`Failed to fetch config on retry: ${response.status} ${retryErrorText}`);
+        const errorText = await response.text();
+        console.error("Config fetch failed:", response.status, errorText);
+        throw new Error(`Failed to fetch config: ${response.status} ${errorText}`);
     }
     return response.json();
 }
 
-export async function fetchConfig(fetchCsrfToken: () => Promise<string | null>): Promise<ConfigQueryResult> {
+export async function fetchConfig(): Promise<ConfigQueryResult> {
     const desktopApiBase = await resolveDesktopApiBaseUrl();
     if (desktopApiBase) {
         api.configure(desktopApiBase, desktopApiBase);
     }
-    const data = await fetchConfigWithCsrfRetry(fetchCsrfToken);
+    const data = await fetchBackendConfig();
 
     api.configure(desktopApiBase ?? data.frontendServerUrl, desktopApiBase ?? data.frontendPlatformServerUrl ?? "");
     configureSessionIdleTimeout(data.sessionIdleTimeoutSeconds ?? 0);

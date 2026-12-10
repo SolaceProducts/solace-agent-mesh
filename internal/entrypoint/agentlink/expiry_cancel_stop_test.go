@@ -18,6 +18,7 @@ import (
 )
 
 func TestADisabledAgentIsNotWokenWhenSAMStopsAndReleasesItAndARequestArrives(t *testing.T) {
+	t.Parallel()
 	var wakes atomic.Int32
 	runtimeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		wakes.Add(1)
@@ -39,6 +40,7 @@ func TestADisabledAgentIsNotWokenWhenSAMStopsAndReleasesItAndARequestArrives(t *
 }
 
 func TestAnExpiryThatChoseATaskBeforeItsDeadlineMovedLeavesTheTaskOpenAndAnswerable(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	answers := r.listen(responseTopic("T1"))
 	r.taskOn(c, "T1", nil)
@@ -61,6 +63,7 @@ func TestAnExpiryThatChoseATaskBeforeItsDeadlineMovedLeavesTheTaskOpenAndAnswera
 }
 
 func TestACancelledTaskItsAgentLeavesUnansweredIsAnsweredCancelledAfterTheCancelGraceNotFailedAfterTheTTL(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	answers := r.listen(responseTopic("T1"))
 	r.taskOn(c, "T1", nil)

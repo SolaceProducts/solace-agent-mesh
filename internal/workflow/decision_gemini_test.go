@@ -48,6 +48,7 @@ func (f *fakeJev) lastModel() string {
 }
 
 func TestAliasedGeminiDecisionModel(t *testing.T) {
+	t.Parallel()
 	jev := &fakeJev{respond: geminiDepartmentAnswer("billing", 0.9)}
 	run := newDecisionRun(t, aliasedDecisionWorkflow, jev, true,
 		withRegistry(t, nil, "jev", func(url string) map[string]any { return registeredGeminiDecisionModel(url, "registry-key") }))
@@ -63,6 +64,7 @@ func TestAliasedGeminiDecisionModel(t *testing.T) {
 }
 
 func TestInlineGeminiDecisionModel(t *testing.T) {
+	t.Parallel()
 	jev := &fakeJev{respond: geminiDepartmentAnswer("billing", 0.9)}
 	run := newDecisionRun(t, geminiDecisionWorkflow, jev, true)
 	run.execute(t)
@@ -74,6 +76,7 @@ func TestInlineGeminiDecisionModel(t *testing.T) {
 }
 
 func TestParseDecisionProviderAcceptsGoogleAIStudio(t *testing.T) {
+	t.Parallel()
 	cfg, err := ParseDecisionProvider(map[string]any{"provider": "google_ai_studio", "api_key": "k"})
 	if err != nil {
 		t.Fatalf("ParseDecisionProvider: %v", err)

@@ -51,6 +51,7 @@ type InvokeRequest struct {
 	TraceID            string
 	Spend              *remotetool.SpendAttribution
 	SearchTurn         *int
+	ToolCallID         string
 }
 
 type InvokeResponse struct {
@@ -370,6 +371,13 @@ func waitTimeoutSeconds(req *InvokeRequest) int {
 	return str.DefaultRemoteToolTimeoutSeconds
 }
 
+func volumeSyncWindow(req *InvokeRequest) time.Duration {
+	if len(req.VolumeBindings) == 0 {
+		return 0
+	}
+	return str.VolumeRestoreTimeout + str.VolumeComputeWaitTimeout + str.VolumeSaveTimeout
+}
+
 func nonNullDictForPydantic[V any](m map[string]V) map[string]V {
 	if m == nil {
 		return map[string]V{}
@@ -426,6 +434,7 @@ func (e *Executor) Begin(ctx context.Context, corrID string, req *InvokeRequest,
 		TraceID:            req.TraceID,
 		Spend:              req.Spend,
 		SearchTurn:         req.SearchTurn,
+		ToolCallID:         req.ToolCallID,
 	}
 
 	jsonRPC := a2a.NewRequest(corrID, remotetool.MethodInvoke, params)
@@ -434,9 +443,12 @@ func (e *Executor) Begin(ctx context.Context, corrID string, req *InvokeRequest,
 		return nil, fmt.Errorf("remote executor: marshal request: %w", err)
 	}
 
+	timeout := time.Duration(waitTimeoutSeconds(req))*time.Second + e.InvokeBuffer() + volumeSyncWindow(req)
+
 	replyTo := remotetool.ResponseTopic(e.namespace, e.agentName, corrID)
 	statusTo := remotetool.StatusTopic(e.namespace, e.agentName, corrID)
 	up := &remotetool.UserProperties{
+		DeadlineUnixMs: time.Now().Add(timeout).UnixMilli(),
 		ReplyTo:        replyTo,
 		StatusTo:       statusTo,
 		ClientID:       e.agentName,
@@ -448,7 +460,6 @@ func (e *Executor) Begin(ctx context.Context, corrID string, req *InvokeRequest,
 		TraceID:        req.TraceID,
 	}
 
-	timeout := time.Duration(waitTimeoutSeconds(req))*time.Second + e.InvokeBuffer()
 	call := &Call{
 		e:        e,
 		corrID:   corrID,
@@ -565,6 +576,14 @@ func (e *Executor) CancelRemote(corrID string) {
 	if cancelAttempts != nil {
 		cancelAttempts(context.Canceled)
 	}
+}
+
+func (e *Executor) AwaitsReply(corrID string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_, pending := e.pending[corrID]
+	_, init := e.pendingInits[corrID]
+	return pending || init
 }
 
 func (e *Executor) PausedCalls() int {
@@ -759,8 +778,9 @@ func (e *Executor) RequestToolSchema(ctx context.Context, toolName string, toolC
 
 	replyTo := remotetool.ResponseTopic(e.namespace, e.agentName, corrID)
 	up := &remotetool.UserProperties{
-		ReplyTo:  replyTo,
-		ClientID: e.agentName,
+		ReplyTo:        replyTo,
+		ClientID:       e.agentName,
+		DeadlineUnixMs: time.Now().Add(timeout).UnixMilli(),
 	}
 
 	initCh := make(chan json.RawMessage, 1)
@@ -857,8 +877,12 @@ func (e *Executor) dispatchInits(ctx context.Context, q broker.Queue) {
 
 		e.mu.Lock()
 		t, ok := e.tools[params.ToolName]
+		aliases := e.aliasesOfLocked(params.ToolName)
 		e.mu.Unlock()
 
+		for _, alias := range aliases {
+			alias.recordBackingBinaryVolumeSync(params)
+		}
 		if ok {
 			refreshNeeded := t.applyInit(params, false)
 			e.logger.Debug("applied init schema to tool", "tool", params.ToolName)

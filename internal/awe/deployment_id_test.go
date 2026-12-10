@@ -67,6 +67,8 @@ func (r *replacingInstance) StopForReplace(ctx context.Context) error {
 	return r.Stop(ctx)
 }
 
+func (r *replacingInstance) PublishRemovalCard(context.Context) {}
+
 func TestDeploymentReplaceHandsWorkToTheNewCopy(t *testing.T) {
 	ctx := context.Background()
 	exe := NewExecutor(newTestServices())

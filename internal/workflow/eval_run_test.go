@@ -41,6 +41,7 @@ func requestMetadata(t *testing.T, brk *capturingBroker, topic string) map[strin
 }
 
 func TestNodeRequestsCarryTheCallersModelOverride(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		node   *NodeConfig
@@ -73,6 +74,7 @@ func TestNodeRequestsCarryTheCallersModelOverride(t *testing.T) {
 }
 
 func TestNodeRequestsCarryNoModelOverrideWhenTheCallerSentNone(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{{ID: "step", Type: "agent", AgentName: "Researcher"}}
 	cfg := &WorkflowConfig{Name: "outer", Namespace: "test-ns", Nodes: nodes}
 	dag, err := BuildDependencyGraph(nodes)
@@ -91,6 +93,7 @@ func TestNodeRequestsCarryNoModelOverrideWhenTheCallerSentNone(t *testing.T) {
 }
 
 func TestModelOverrideAliasReadsTheRequestMetadata(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name        string
 		metadata    map[string]any
@@ -119,6 +122,7 @@ func TestModelOverrideAliasReadsTheRequestMetadata(t *testing.T) {
 }
 
 func TestPausedExecutionResumesWithItsModelOverride(t *testing.T) {
+	t.Parallel()
 	w, _ := newHILInstance(t)
 	w.dag = &DependencyGraph{}
 	state := NewExecutionState("wf", "exec-1")
@@ -160,6 +164,7 @@ func finalResponseMetadata(t *testing.T, brk *capturingBroker, replyTo string) m
 }
 
 func TestCancelledRunNamesWhatEndedIt(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		events []Event
@@ -189,6 +194,7 @@ func TestCancelledRunNamesWhatEndedIt(t *testing.T) {
 }
 
 func TestFailedRunNamesTheNodeAndWhy(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name              string
 		nodeErr           error
@@ -227,6 +233,7 @@ func TestFailedRunNamesTheNodeAndWhy(t *testing.T) {
 }
 
 func TestRejectedInputIsNamedOnTheFailure(t *testing.T) {
+	t.Parallel()
 	e, brk := newPublishFinalTestExecutor(t)
 
 	e.rejectInvalidInput([]string{"order_id is required"})
@@ -241,6 +248,7 @@ func TestRejectedInputIsNamedOnTheFailure(t *testing.T) {
 }
 
 func TestEvalRunRefusesAGatedToolInsteadOfWaitingForApproval(t *testing.T) {
+	t.Parallel()
 	e, rec := newApprovalExecutor(t, requireApproval())
 	e.execCtx.UserProps.Trigger = a2a.TriggerEval
 
@@ -261,6 +269,7 @@ func TestEvalRunRefusesAGatedToolInsteadOfWaitingForApproval(t *testing.T) {
 }
 
 func TestEvalRunPublishesAndAuditsTheRefusalOfAGatedTool(t *testing.T) {
+	t.Parallel()
 	e, brk := newHILTelemetryExecutor(t, gatedTelemetryNode(), scriptedTool{
 		schemaTool: &schemaTool{name: "gated"},
 		result:     tool.OK("done"),
@@ -302,6 +311,7 @@ func TestEvalRunPublishesAndAuditsTheRefusalOfAGatedTool(t *testing.T) {
 }
 
 func TestEvalPauseRefusalIsNotRetried(t *testing.T) {
+	t.Parallel()
 	for _, policy := range []string{"Always", "OnError"} {
 		t.Run(policy, func(t *testing.T) {
 			nodes := []*NodeConfig{{ID: "each", Type: "agent", AgentName: "agentA"}}
@@ -338,6 +348,7 @@ func TestEvalPauseRefusalIsNotRetried(t *testing.T) {
 }
 
 func TestEvalRunFailsANodeThatPausesForInput(t *testing.T) {
+	t.Parallel()
 	w, _ := newHILInstance(t)
 	node := &NodeConfig{ID: "ask", Type: "tool", ToolName: "ask"}
 	dag, err := BuildDependencyGraph([]*NodeConfig{node})
@@ -375,6 +386,7 @@ func TestEvalRunFailsANodeThatPausesForInput(t *testing.T) {
 }
 
 func TestNodeResultsCarryPreviewsOnlyOnEvalRuns(t *testing.T) {
+	t.Parallel()
 	for _, trigger := range []string{a2a.TriggerEval, a2a.TriggerInteractive} {
 		t.Run(trigger, func(t *testing.T) {
 			e, brk := newPublishFinalTestExecutor(t)
@@ -406,6 +418,7 @@ func TestNodeResultsCarryPreviewsOnlyOnEvalRuns(t *testing.T) {
 }
 
 func TestPreviewIsCapped(t *testing.T) {
+	t.Parallel()
 	preview := previewOf(map[string]any{"blob": strings.Repeat("x", nodePreviewMaxRunes*2)})
 
 	if len([]rune(preview)) > nodePreviewMaxRunes+len("... (truncated)") {
@@ -417,6 +430,7 @@ func TestPreviewIsCapped(t *testing.T) {
 }
 
 func TestPreviewsRedactWhatToolTelemetryRedacts(t *testing.T) {
+	t.Parallel()
 	e, brk := newPublishFinalTestExecutor(t)
 	e.execCtx.Ctx = t.Context()
 	e.execCtx.UserProps.A2AStatusTopic = "test/status"
@@ -441,6 +455,7 @@ func TestPreviewsRedactWhatToolTelemetryRedacts(t *testing.T) {
 }
 
 func TestPreviewIsTheCompactJSONOfItsValue(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name  string
 		value any
@@ -461,12 +476,14 @@ func TestPreviewIsTheCompactJSONOfItsValue(t *testing.T) {
 }
 
 func TestPreviewOfAValueThatCannotBeEncodedSaysSo(t *testing.T) {
+	t.Parallel()
 	if got := previewOf(make(chan int)); got != "<unserializable: chan int>" {
 		t.Errorf("previewOf(chan) = %q, want the fixed marker", got)
 	}
 }
 
 func TestRunPastItsDeadlineIsNamedByWhicheverEventNoticesFirst(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		arrange func(e *DAGExecutor)
@@ -501,6 +518,7 @@ func TestRunPastItsDeadlineIsNamedByWhicheverEventNoticesFirst(t *testing.T) {
 const evalRunStatusTopic = "test/eval-status"
 
 func TestEvalRunClosesARefusedPausesToolCallBeforeTheRunEnds(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name             string
 		kind             string
@@ -561,6 +579,7 @@ func TestEvalRunClosesARefusedPausesToolCallBeforeTheRunEnds(t *testing.T) {
 }
 
 func TestARefusalDroppedForItsBudgetLeavesTheCallToItsDispatcher(t *testing.T) {
+	t.Parallel()
 	node := &NodeConfig{ID: "ask", Type: "tool", ToolName: "ask"}
 	e, brk := newUsageFactsExecutorFailingFast(t, []*NodeConfig{node}, true)
 	e.execCtx.UserProps.Trigger = a2a.TriggerEval

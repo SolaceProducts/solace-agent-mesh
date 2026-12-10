@@ -3,18 +3,20 @@
 // Use of this software is governed by the Business Source License (BUSL-1.1)
 // included in the LICENSE file.
 
-import { useState } from "react";
+import { type ReactElement, useState } from "react";
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, test, vi } from "vitest";
+import { http, HttpResponse } from "msw";
+import { setupServer } from "msw/node";
+import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 
 import { renderWithProviders } from "@/testing/helpers/renderWithProviders";
+import { rbacHandlers } from "@/testing/msw/rbacHandlers";
 
-import { COMPONENT_SCOPES } from "./bundles";
 import { DEMO_AGENTS, DEMO_WORKFLOWS } from "./fixtures";
 import { ScopeBundleEditor } from "./ScopeBundleEditor";
 
-function Harness({ initial = [], onChange }: { initial?: string[]; onChange?: (scopes: string[]) => void }) {
+function Harness({ initial = [], saved, onChange }: { initial?: string[]; saved?: string[]; onChange?: (scopes: string[]) => void }) {
     const [value, setValue] = useState<string[]>(initial);
     return (
         <ScopeBundleEditor
@@ -23,6 +25,7 @@ function Harness({ initial = [], onChange }: { initial?: string[]; onChange?: (s
                 setValue(next);
                 onChange?.(next);
             }}
+            savedScopes={saved}
             agents={DEMO_AGENTS}
             workflows={DEMO_WORKFLOWS}
         />
@@ -112,7 +115,7 @@ describe("ScopeBundleEditor — Access tab", () => {
     test("a role carrying the wildcard invoke grants shows removable All rows and no info banner", async () => {
         const user = userEvent.setup();
         const onChange = vi.fn();
-        renderWithProviders(<Harness initial={[...COMPONENT_SCOPES]} onChange={onChange} />);
+        renderWithProviders(<Harness initial={["agent_builder:*:*", "agent:*:invoke", "workflow:*:invoke", "connector:*:read"]} onChange={onChange} />);
 
         expect(screen.getByText("Agents (All)")).toBeInTheDocument();
         expect(screen.getByText("Workflows (All)")).toBeInTheDocument();
@@ -249,5 +252,222 @@ describe("ScopeBundleEditor — Access tab, feedback_management on", () => {
         for (const box of screen.getAllByRole("checkbox")) expect(box).toBeDisabled();
         expect(screen.queryByRole("button", { name: "Remove" })).not.toBeInTheDocument();
         expect(screen.queryByRole("button", { name: /Add Agent/ })).not.toBeInTheDocument();
+    });
+});
+
+describe("ScopeBundleEditor — Scopes tab", () => {
+    const server = setupServer(...rbacHandlers);
+    beforeAll(() => server.listen());
+    afterEach(() => server.resetHandlers());
+    afterAll(() => server.close());
+
+    const EDIT_ON = { service_accounts: true };
+    const render = (ui: ReactElement, featureFlags: Record<string, boolean> = EDIT_ON) => renderWithProviders(ui, { featureFlags, isolateQueryClient: true });
+    const openScopes = () => userEvent.click(screen.getByRole("tab", { name: "Scopes" }));
+    const scopeField = () => screen.getByRole("combobox", { name: "Scope to add" });
+    const addScope = (scope: string) => userEvent.type(scopeField(), `${scope}{Enter}`);
+    const group = (name: RegExp) => within(screen.getByRole("region", { name }));
+
+    test("with service_accounts off lists the scopes with no way to change them", async () => {
+        render(<Harness initial={["connector:*:read"]} />, {});
+        await openScopes();
+
+        expect(screen.getByText("connector:*:read")).toBeInTheDocument();
+        expect(screen.queryByRole("combobox", { name: "Scope to add" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Remove connector:*:read" })).not.toBeInTheDocument();
+    });
+
+    test("marks sensitive and elevated scopes and notes one that isn't built in", async () => {
+        render(<Harness initial={["activity:*:read", "budget:*:update", "conector:*:read"]} />);
+        await openScopes();
+
+        expect(await screen.findByText("Sensitive")).toBeInTheDocument();
+        expect(screen.getByText("Elevated")).toBeInTheDocument();
+        expect(screen.getByText("Unknown")).toBeInTheDocument();
+        expect(screen.getByRole("note")).toHaveTextContent(/^Add and remove scopes with care\./);
+    });
+
+    test("says so when the scope catalog fails to load, instead of silently dropping the Sensitive marks, and Retry loads it", async () => {
+        server.use(http.get("*/api/v2/platform/rbac/scopes", () => HttpResponse.json({ message: "Service unavailable" }, { status: 500 }), { once: true }));
+        render(<Harness initial={["activity:*:read"]} />);
+        await openScopes();
+
+        expect(await screen.findByText("Scope descriptions couldn't be loaded, so scopes aren't explained or marked as sensitive, elevated, unknown, or turned off.")).toBeInTheDocument();
+        expect(screen.queryByText("Sensitive")).not.toBeInTheDocument();
+
+        await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+        expect(await screen.findByText("Sensitive")).toBeInTheDocument();
+        expect(screen.queryByText(/couldn't be loaded/)).not.toBeInTheDocument();
+    });
+
+    test("with feedback grants on, an agent's invoke scope stays while it has trace access, and typing a trace scope adds its invoke scope", async () => {
+        const [held, typed] = DEMO_AGENTS;
+        const onChange = vi.fn();
+        const saved = [agentScope(held.id), `agent:${held.id}:read_trace`];
+        render(<Harness initial={saved} saved={saved} onChange={onChange} />, { ...EDIT_ON, feedback_management: true });
+        await openScopes();
+
+        expect(screen.queryByRole("button", { name: `Remove ${agentScope(held.id)}` })).not.toBeInTheDocument();
+        expect(screen.getByText("Always Granted")).toBeInTheDocument();
+        await userEvent.click(screen.getByRole("button", { name: `Remove agent:${held.id}:read_trace` }));
+        expect(screen.getByRole("button", { name: `Remove ${agentScope(held.id)}` })).toBeInTheDocument();
+
+        await addScope(`agent:${typed.id}:read_trace`);
+        expect(onChange).toHaveBeenLastCalledWith([agentScope(held.id), `agent:${typed.id}:read_trace`, agentScope(typed.id)]);
+        expect(screen.getAllByText("To Be Added")).toHaveLength(2);
+    });
+
+    test("with feedback grants on, removing agent:*:invoke marks the per-agent invoke scope a trace grant still needs To Be Added", async () => {
+        const [held] = DEMO_AGENTS;
+        const onChange = vi.fn();
+        const saved = ["agent:*:invoke", `agent:${held.id}:read_trace`];
+        render(<Harness initial={saved} saved={saved} onChange={onChange} />, { ...EDIT_ON, feedback_management: true });
+        await openScopes();
+
+        await userEvent.click(screen.getByRole("button", { name: "Remove agent:*:invoke" }));
+        expect(onChange).toHaveBeenLastCalledWith([`agent:${held.id}:read_trace`, agentScope(held.id)]);
+        expect(screen.getByText("To Be Removed")).toBeInTheDocument();
+        expect(screen.getByText("To Be Added")).toBeInTheDocument();
+        expect(screen.getByText("Always Granted")).toBeInTheDocument();
+    });
+
+    test("a removed scope stays listed To Be Removed across a tab switch, and Undo restores it", async () => {
+        const onChange = vi.fn();
+        const saved = ["connector:*:read", "deployment:_:read"];
+        render(<Harness initial={saved} saved={saved} onChange={onChange} />);
+        await openScopes();
+
+        await userEvent.click(screen.getByRole("button", { name: "Remove connector:*:read" }));
+        expect(onChange).toHaveBeenLastCalledWith(["deployment:_:read"]);
+        expect(screen.getByRole("button", { name: "Undo removing connector:*:read" })).toHaveFocus();
+
+        await userEvent.click(screen.getByRole("tab", { name: "Access" }));
+        await openScopes();
+        expect(screen.getByText("To Be Removed")).toBeInTheDocument();
+
+        await userEvent.click(screen.getByRole("button", { name: "Undo removing connector:*:read" }));
+        expect(onChange).toHaveBeenLastCalledWith(["deployment:_:read", "connector:*:read"]);
+        expect(screen.queryByText("To Be Removed")).not.toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Remove connector:*:read" })).toHaveFocus();
+    });
+
+    test("a typed scope is added as To Be Added, and typing a removed scope's other spelling restores it", async () => {
+        const onChange = vi.fn();
+        render(<Harness initial={["deployment:_:read"]} saved={["deployment:_:read"]} onChange={onChange} />);
+        await openScopes();
+        expect(scopeField()).toHaveAccessibleDescription(/then press Enter\.$/);
+
+        await addScope("notify:send");
+        expect(scopeField()).toHaveAccessibleDescription("Invalid format. Enter a scope using the format: category:resource:verb");
+        expect(screen.queryByText(/then press Enter/)).not.toBeInTheDocument();
+        expect(onChange).not.toHaveBeenCalled();
+
+        await userEvent.clear(scopeField());
+        await addScope("notify:*:send");
+        expect(onChange).toHaveBeenLastCalledWith(["deployment:_:read", "notify:*:send"]);
+        expect(screen.getByText("To Be Added")).toBeInTheDocument();
+        expect(scopeField()).toHaveFocus();
+
+        await userEvent.click(screen.getByRole("button", { name: "Remove deployment:_:read" }));
+        await addScope("deployment:*:read");
+        expect(onChange).toHaveBeenLastCalledWith(["notify:*:send", "deployment:_:read"]);
+        expect(screen.queryByText("To Be Removed")).not.toBeInTheDocument();
+        expect(screen.getAllByText("To Be Added")).toHaveLength(1);
+    });
+
+    test("marks only what differs from the saved role, whichever tab made the change", async () => {
+        const [kept, added] = DEMO_AGENTS;
+        const saved = [agentScope(kept.id), "connector:*:read"];
+        render(<Harness initial={saved} saved={saved} />);
+
+        await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+        await userEvent.click(screen.getByRole("button", { name: /Add Agent/ }));
+        await userEvent.click(await screen.findByText(added.name));
+        await openScopes();
+
+        expect(screen.getByRole("button", { name: `Undo removing ${agentScope(kept.id)}` })).toBeInTheDocument();
+        expect(screen.getByText("To Be Added")).toBeInTheDocument();
+
+        await userEvent.click(screen.getByRole("button", { name: `Remove ${agentScope(added.id)}` }));
+        expect(screen.queryByText(agentScope(added.id))).not.toBeInTheDocument();
+        expect(screen.getByRole("button", { name: `Undo removing ${agentScope(kept.id)}` })).toHaveFocus();
+        expect(screen.queryByText("To Be Added")).not.toBeInTheDocument();
+        expect(screen.getAllByText("To Be Removed")).toHaveLength(1);
+    });
+
+    test("creating a role marks nothing, and typed scopes lead the list newest first", async () => {
+        render(<Harness initial={["deployment:_:read", "agent_builder:*:read"]} />);
+
+        await userEvent.click(screen.getByRole("button", { name: /Add Agent/ }));
+        await userEvent.click(await screen.findByText(DEMO_AGENTS[0].name));
+        await openScopes();
+        await addScope("notify:*:send");
+        await addScope("budget:*:read");
+
+        const order = ["budget:*:read", "notify:*:send", "agent_builder:*:read", "deployment:_:read"];
+        const rows = group(/^Other Scopes/)
+            .getAllByRole("row")
+            .map(row => order.find(scope => within(row).queryByText(scope)));
+        expect(rows).toEqual(order);
+        expect(group(/^Agent and Workflow Access/).getByText(agentScope(DEMO_AGENTS[0].id))).toBeInTheDocument();
+        expect(screen.queryByText("To Be Added")).not.toBeInTheDocument();
+    });
+
+    test("Enter in the scope field adds the scope without submitting the role form", async () => {
+        const onSubmit = vi.fn((event: { preventDefault: () => void }) => event.preventDefault());
+        const onChange = vi.fn();
+        render(
+            <form onSubmit={onSubmit}>
+                <Harness onChange={onChange} />
+            </form>
+        );
+        await openScopes();
+
+        await addScope("notify:*:send");
+
+        expect(onChange).toHaveBeenLastCalledWith(["notify:*:send"]);
+        expect(onSubmit).not.toHaveBeenCalled();
+    });
+
+    test("suggests catalog scopes as you type, but Enter adds what was typed unless a suggestion is highlighted", async () => {
+        const onChange = vi.fn();
+        render(<Harness initial={["evaluation:_:read"]} onChange={onChange} />);
+        await openScopes();
+
+        await userEvent.type(scopeField(), "evaluation:*:");
+        const suggestions = within(await screen.findByRole("listbox", { name: "Matching scopes" }));
+        expect(suggestions.queryByRole("option", { name: /evaluation:_:read/ })).not.toBeInTheDocument();
+        expect(suggestions.getByRole("option", { name: /evaluation:_:create/ })).toBeInTheDocument();
+
+        await userEvent.type(scopeField(), "custom{Enter}");
+        expect(onChange).toHaveBeenLastCalledWith(["evaluation:_:read", "evaluation:*:custom"]);
+
+        await userEvent.type(scopeField(), "evaluation:*:{ArrowDown}{Enter}");
+        expect(onChange).toHaveBeenLastCalledWith(["evaluation:_:read", "evaluation:*:custom", "evaluation:_:create"]);
+
+        await userEvent.type(scopeField(), "evaluation");
+        await screen.findByRole("listbox", { name: "Matching scopes" });
+        await userEvent.keyboard("{Escape}");
+        expect(screen.queryByRole("listbox", { name: "Matching scopes" })).not.toBeInTheDocument();
+        await userEvent.keyboard("{ArrowDown}");
+        expect(await screen.findByRole("listbox", { name: "Matching scopes" })).toBeInTheDocument();
+        expect(scopeField()).toHaveAttribute("aria-activedescendant");
+
+        await userEvent.clear(scopeField());
+        await userEvent.type(scopeField(), "evaluation:*:del");
+        await userEvent.click(await screen.findByRole("option", { name: /evaluation:_:delete/ }));
+        expect(onChange).toHaveBeenLastCalledWith(["evaluation:_:read", "evaluation:*:custom", "evaluation:_:create", "evaluation:_:delete"]);
+    });
+
+    test("read-only offers neither the scope field nor Remove", async () => {
+        render(<ScopeBundleEditor value={["connector:*:read"]} onChange={() => {}} disabled />);
+        await openScopes();
+
+        expect(await screen.findByText("View connector configuration.")).toBeInTheDocument();
+        expect(screen.queryByRole("combobox", { name: "Scope to add" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: /^Remove/ })).not.toBeInTheDocument();
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+        expect(screen.queryByRole("note")).not.toBeInTheDocument();
+        expect(screen.getByRole("link", { name: /Learn more about available scopes/ })).toBeInTheDocument();
     });
 });

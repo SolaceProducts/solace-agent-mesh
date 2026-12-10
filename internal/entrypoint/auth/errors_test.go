@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestWriteError(t *testing.T) {
@@ -139,20 +140,24 @@ func TestWriteErrorReqKeepsShareIDsOutOfTheLog(t *testing.T) {
 	for _, tc := range []struct {
 		method string
 		path   string
+		want   string
 	}{
-		{http.MethodGet, "/api/v1/share/" + shareID},
-		{http.MethodGet, "/api/v1/share/" + shareID + "/artifacts/report.txt"},
-		{http.MethodPost, "/api/v1/share/" + shareID + "/fork"},
-		{http.MethodPatch, "/api/v1/share/" + shareID},
-		{http.MethodDelete, "/api/v1/share/" + shareID + "/users"},
+		{http.MethodGet, "/api/v1/share/" + shareID, sharePathPlaceholder},
+		{http.MethodGet, "/api/v1/share/" + shareID + "/artifacts/report.txt", sharePathPlaceholder},
+		{http.MethodPost, "/api/v1/share/" + shareID + "/fork", sharePathPlaceholder},
+		{http.MethodPatch, "/api/v1/share/" + shareID, sharePathPlaceholder},
+		{http.MethodDelete, "/api/v1/share/" + shareID + "/users", sharePathPlaceholder},
+		{http.MethodGet, "/api/v1/artifactShares/" + shareID, artifactSharePathPlaceholder},
+		{http.MethodGet, "/api/v1/artifactShares/" + shareID + "/content", artifactSharePathPlaceholder},
+		{http.MethodDelete, "/api/v1/artifactShares/" + shareID + "/users", artifactSharePathPlaceholder},
 	} {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
 			r := httptest.NewRequest(tc.method, tc.path, nil)
 			WriteErrorReq(httptest.NewRecorder(), r, http.StatusUnauthorized, ErrorInvalidToken, "Invalid or expired token")
 
 			got := capture.attrs["path"]
-			if got != sharePathPlaceholder {
-				t.Errorf("path = %q, want %q", got, sharePathPlaceholder)
+			if got != tc.want {
+				t.Errorf("path = %q, want %q", got, tc.want)
 			}
 			if strings.Contains(got, shareID) {
 				t.Errorf("path %q leaks the share id", got)
@@ -185,12 +190,26 @@ func TestWriteErrorReqCapsLongFields(t *testing.T) {
 	slog.SetDefault(slog.New(capture))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
-	r := httptest.NewRequest(http.MethodGet, "/api/v1/sessions", nil)
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/"+strings.Repeat("p", 1000), nil)
 	r.Header.Set("User-Agent", strings.Repeat("A", 1000))
+	r.Header.Set("X-Forwarded-For", strings.Repeat("9", 1000))
 	WriteErrorReq(httptest.NewRecorder(), r, http.StatusUnauthorized, ErrorInvalidToken, "x")
 
-	if got := len(capture.attrs["userAgent"]); got != maxAuthLogFieldLen {
-		t.Errorf("userAgent length = %d, want capped to %d", got, maxAuthLogFieldLen)
+	for _, field := range []string{"path", "userAgent", "clientIP"} {
+		if got := len(capture.attrs[field]); got != maxAuthLogFieldLen {
+			t.Errorf("%s length = %d, want capped to %d", field, got, maxAuthLogFieldLen)
+		}
+	}
+}
+
+func TestCapAuthLogFieldNeverSplitsARune(t *testing.T) {
+	capped := capAuthLogField("a" + strings.Repeat("é", maxAuthLogFieldLen))
+
+	if !utf8.ValidString(capped) {
+		t.Errorf("capped field is not valid UTF-8: %q", capped)
+	}
+	if len(capped) != maxAuthLogFieldLen-1 {
+		t.Errorf("capped length = %d, want %d (the split rune dropped)", len(capped), maxAuthLogFieldLen-1)
 	}
 }
 

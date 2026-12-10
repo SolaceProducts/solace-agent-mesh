@@ -8,11 +8,13 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent/extensions"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/agent/extensions/memorycontrol"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
 )
 
@@ -238,5 +240,93 @@ func TestRegisterExtensionMethod_ConcurrentSafe(t *testing.T) {
 	}
 	for range N * 2 {
 		<-done
+	}
+}
+
+func TestHandleExtensionRequest_DropsAMemoryRequestItsCallerGaveUpOn(t *testing.T) {
+	cases := []struct {
+		name      string
+		uri       string
+		timestamp time.Time
+		wantRun   bool
+	}{
+		{"a fresh memory request", memorycontrol.URI, time.Now().Add(-5 * time.Second), true},
+		{"a memory request with no timestamp", memorycontrol.URI, time.Time{}, true},
+		{"a memory request older than any wait but inside the backstop", memorycontrol.URI, time.Now().Add(-50 * time.Second), true},
+		{"a memory request from a gateway whose clock runs ahead", memorycontrol.URI, time.Now().Add(30 * time.Second), true},
+		{"a memory request just inside the backstop", memorycontrol.URI, time.Now().Add(-58 * time.Second), true},
+		{"a memory request just past the backstop", memorycontrol.URI, time.Now().Add(-62 * time.Second), false},
+		{"a memory request stamped two minutes ahead", memorycontrol.URI, time.Now().Add(2 * time.Minute), true},
+		{"a memory request past the backstop", memorycontrol.URI, time.Now().Add(-70 * time.Second), false},
+		{"a memory request far past the backstop", memorycontrol.URI, time.Now().Add(-5 * time.Minute), false},
+		{"an old request to another extension", testExtURI, time.Now().Add(-5 * time.Minute), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, brk := agentForExtensionTest(t)
+			logs := capturedLogs(a)
+			ran := false
+			a.RegisterExtensionMethod(tc.uri, testExtMethod, func(context.Context, extensions.RequestInfo, json.RawMessage) (any, *extensions.Error) {
+				ran = true
+				return map[string]string{"ok": "yes"}, nil
+			})
+			props := map[string]string{a2a.PropReplyTo: "test-ns/a2a/v1/gateway/response/gw-1/rpc-1", a2a.PropA2AExtensions: tc.uri, a2a.PropClientID: "gw-1"}
+			if !tc.timestamp.IsZero() {
+				props[a2a.PropTimestamp] = strconv.FormatInt(tc.timestamp.UnixMilli(), 10)
+			}
+
+			a.handleExtensionRequest(t.Context(), &broker.Message{UserProperties: props}, &a2a.Request{JSONRPC: "2.0", ID: "rpc-1", Method: testExtMethod, Params: map[string]any{}})
+
+			if ran != tc.wantRun {
+				t.Errorf("handler ran = %v, want %v", ran, tc.wantRun)
+			}
+			if !tc.wantRun && len(brk.getPublished()) != 0 {
+				t.Errorf("a dropped request was answered: %v", brk.getPublished())
+			}
+			rec := findLog(logRecordsOf(t, logs), "dropping a memory-control request older than the agent will run")
+			if dropped := rec != nil; dropped == tc.wantRun {
+				t.Errorf("drop log = %v for a request that should run = %v", rec, tc.wantRun)
+			}
+			if rec != nil {
+				if rec["level"] != "WARN" || rec["method"] != testExtMethod {
+					t.Errorf("drop log = %v, want a Warn naming the method", rec)
+				}
+				if age, ok := rec["age_seconds"].(float64); !ok || age < 60 || age > 400 {
+					t.Errorf("drop log age = %v, want the request's age in seconds (60 to 400) so a skewed clock shows", rec["age_seconds"])
+				}
+				if rec["id"] != "rpc-1" || rec["limit_seconds"] != float64(60) || rec["clientID"] != "gw-1" {
+					t.Errorf("drop log = %v, want the request id, the 60 second limit and the gateway that sent it", rec)
+				}
+			}
+		})
+	}
+}
+
+func TestStaleMemoryRequestJudgesTheAgeAgainstTheLimitExactly(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+	at := func(offset time.Duration) a2a.UserProperties {
+		return a2a.UserProperties{Timestamp: now.Add(offset).UnixMilli()}
+	}
+	cases := []struct {
+		name      string
+		props     a2a.UserProperties
+		wantAge   time.Duration
+		wantStale bool
+	}{
+		{"just inside the limit", at(-59900 * time.Millisecond), 59900 * time.Millisecond, false},
+		{"exactly at the limit", at(-60 * time.Second), 60 * time.Second, false},
+		{"just past the limit", at(-60100 * time.Millisecond), 60100 * time.Millisecond, true},
+		{"stamped ahead", at(20 * time.Minute), -20 * time.Minute, false},
+		{"no stamp", a2a.UserProperties{}, 0, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			age, stale := staleMemoryRequest(tc.props, now)
+			if age != tc.wantAge || stale != tc.wantStale {
+				t.Errorf("staleMemoryRequest = %v, %v; want %v, %v", age, stale, tc.wantAge, tc.wantStale)
+			}
+		})
 	}
 }

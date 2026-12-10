@@ -23,7 +23,11 @@ type AuthHandler struct {
 	*toolauth.AuthHandler
 }
 
-var _ tool.AuthResponseHandler = (*AuthHandler)(nil)
+var (
+	_ tool.AuthResponseHandler = (*AuthHandler)(nil)
+	_ tool.ScopedAuthHandler   = (*AuthHandler)(nil)
+	_ tool.ConnectFlowStarter  = (*AuthHandler)(nil)
+)
 
 func NewAuthHandler(cfg *MCPAuthConfig, logger *slog.Logger) *AuthHandler {
 	return &AuthHandler{

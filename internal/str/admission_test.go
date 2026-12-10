@@ -6,13 +6,17 @@
 package str
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a/remotetool"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/config"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/features"
 )
 
 func acquireSlots(ctx context.Context, r *SandboxRunner) (*slotLease, *remotetool.InvokeError) {
@@ -139,6 +143,175 @@ func TestResolveInFlight(t *testing.T) {
 			if got != tc.want {
 				t.Errorf("resolveInFlight(mem=%d, rss=%d) = %d, want %d",
 					tc.memLimitBytes, tc.perToolRSSBytes, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestVolumeInFlightCapacity(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name           string
+		mode           string
+		configuredDisk int
+		filesystemDisk int64
+		perCallBudget  int
+		configuredCap  int
+		guardDisabled  bool
+		want           int
+		wantDisk       int64
+	}{
+		{name: "memory limits capacity", configuredDisk: 2048, perCallBudget: 32, configuredCap: 20, want: 16, wantDisk: 56},
+		{name: "work disk limit reserves space and rounds down", configuredDisk: 383, filesystemDisk: 4096, perCallBudget: 32, configuredCap: 8, want: 3, wantDisk: 3},
+		{name: "filesystem size limits capacity", configuredDisk: 2048, filesystemDisk: 640, perCallBudget: 64, configuredCap: 8, want: 6, wantDisk: 6},
+		{name: "filesystem size works without a configured disk limit", filesystemDisk: 384, perCallBudget: 32, want: 4, wantDisk: 4},
+		{name: "chart cap limits capacity", configuredDisk: 2048, perCallBudget: 32, configuredCap: 8, want: 8, wantDisk: 56},
+		{name: "one-call cap takes effect below the memory floor", perCallBudget: 32, configuredCap: 1, want: 1},
+		{name: "undersized disk leaves a slot for disk admission", configuredDisk: 128, perCallBudget: 32, want: 1, wantDisk: 1},
+		{name: "unknown disk and zero cap leave memory as the limit", perCallBudget: 32, want: 16},
+		{name: "disabled disk guard leaves memory as the limit", configuredDisk: 128, filesystemDisk: 4096, perCallBudget: 32, guardDisabled: true, want: 16},
+		{name: "isolated jobs use their own disk", mode: sandboxModeKubernetesJob, configuredDisk: 128, perCallBudget: 32, configuredCap: 8, want: 8},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := SandboxConfig{
+				Mode:                tc.mode,
+				WorkDiskSizeMB:      tc.configuredDisk,
+				WorkDiskReserveMB:   256,
+				PerCallDiskBudgetMB: tc.perCallBudget,
+				volumeAdmission:     true,
+				inFlightCap:         tc.configuredCap,
+				DiskGuardDisabled:   tc.guardDisabled,
+			}
+			got, disk := cfg.inFlightCapacity(4700<<20, tc.filesystemDisk)
+			if got != tc.want || disk != tc.wantDisk {
+				t.Errorf("inFlightCapacity() = (%d, %d), want (%d, %d)", got, disk, tc.want, tc.wantDisk)
+			}
+		})
+	}
+}
+
+func fixedFilesystemSize(small bool) func(string) (diskFree, bool) {
+	totalMB := int64(4096)
+	if small {
+		totalMB = 128
+	}
+	return func(string) (diskFree, bool) { return diskFree{total: totalMB << 20}, true }
+}
+
+func TestSandboxRunnerVolumeAdmission(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name      string
+		enabled   bool
+		cap       string
+		smallDisk bool
+		unguarded bool
+		wantSlots int
+	}{
+		{name: "flag off ignores the chart cap", cap: "1", wantSlots: 4},
+		{name: "chart cap sizes the semaphore", enabled: true, cap: "1", wantSlots: 1},
+		{name: "default disk reserve and call budget size the semaphore", enabled: true, wantSlots: 2},
+		{name: "invalid cap leaves the flag-off limit in place", cap: "<nil>", wantSlots: 4},
+		{name: "Helm nil cap falls back to the disk limit", enabled: true, cap: "<nil>", wantSlots: 2},
+		{name: "negative cap falls back to the disk limit", enabled: true, cap: "-1", wantSlots: 2},
+		{name: "a small filesystem lowers the disk limit", enabled: true, smallDisk: true, wantSlots: 1},
+		{name: "a disabled disk guard ignores a small filesystem", enabled: true, smallDisk: true, unguarded: true, wantSlots: 4},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := SandboxConfig{
+				MaxInFlight:       4,
+				WorkDiskSizeMB:    320,
+				volumeAdmission:   tc.enabled,
+				inFlightCap:       parseInFlightCap(tc.cap),
+				workDiskStatfs:    fixedFilesystemSize(tc.smallDisk),
+				DiskGuardDisabled: tc.unguarded,
+			}
+			r := NewSandboxRunner(cfg, nil)
+			if got := cap(r.inflightSem); got != tc.wantSlots {
+				t.Errorf("cap(r.inflightSem) = %d, want %d", got, tc.wantSlots)
+			}
+		})
+	}
+}
+
+func TestWorkerInitSizesTheInFlightSemaphoreFromTheVolumesFlag(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		on        bool
+		wantSlots int
+	}{
+		{name: "volumes on admits by disk", on: true, wantSlots: 2},
+		{name: "volumes off keeps the configured limit", wantSlots: 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			reg := features.NewRegistry()
+			reg.Register(features.Definition{Key: features.KeyVolumes, Default: tc.on})
+			w := NewWorker(&testServices{brk: newTestBroker(t), featureReg: reg}, WorkerConfig{
+				WorkerID:  "admission-worker",
+				Namespace: "test-ns",
+				Sandbox: SandboxConfig{
+					Mode:           "direct",
+					MaxInFlight:    4,
+					WorkDiskSizeMB: 320,
+					workDiskStatfs: fixedFilesystemSize(false),
+				},
+			})
+			if err := w.Init(t.Context(), nil); err != nil {
+				t.Fatalf("Init: %v", err)
+			}
+			if got := cap(w.runner.inflightSem); got != tc.wantSlots {
+				t.Errorf("cap(inflightSem) after Init = %d, want %d", got, tc.wantSlots)
+			}
+		})
+	}
+}
+
+func TestParseWorkerConfigInFlightCap(t *testing.T) {
+	cases := []struct {
+		name     string
+		env      string
+		want     int
+		wantWarn bool
+	}{
+		{name: "positive cap", env: " 8 ", want: 8},
+		{name: "unset cap"},
+		{name: "Helm nil value", env: "<nil>", wantWarn: true},
+		{name: "zero", env: "0", wantWarn: true},
+		{name: "negative", env: "-1", wantWarn: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("MAX_CONCURRENT_EXECUTIONS", tc.env)
+			var logs bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			t.Cleanup(func() { slog.SetDefault(previous) })
+
+			cfg, err := ParseWorkerConfig(config.FromMap(map[string]any{
+				"namespace": "test-ns",
+				"worker_id": "test-worker",
+				"sandbox":   map[string]any{"mode": "direct"},
+			}))
+			if err != nil {
+				t.Fatalf("ParseWorkerConfig() = %v, want nil error", err)
+			}
+			if got := cfg.Sandbox.inFlightCap; got != tc.want {
+				t.Errorf("ParseWorkerConfig() in-flight cap = %d, want %d", got, tc.want)
+			}
+			warned := strings.Contains(logs.String(), "level=WARN") &&
+				strings.Contains(logs.String(), "env=MAX_CONCURRENT_EXECUTIONS")
+			if warned != tc.wantWarn {
+				t.Errorf("ParseWorkerConfig() logged cap warning = %t, want %t", warned, tc.wantWarn)
 			}
 		})
 	}

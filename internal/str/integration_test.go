@@ -332,6 +332,9 @@ func TestEchoConfigTool_ToolConfigDeliveredToProcess(t *testing.T) {
 	if cfg["endpoint"] != "https://override.example.com" {
 		t.Errorf("endpoint delivered to tool = %v, want %q", cfg["endpoint"], "https://override.example.com")
 	}
+	if data["runner_args_present"] != false {
+		t.Errorf("runner_args.json present while the handler ran = %v, want false: the SDK deletes the file that holds the secret config before calling the handler", data["runner_args_present"])
+	}
 }
 
 func TestEchoConfigTool_EmptyToolConfig(t *testing.T) {

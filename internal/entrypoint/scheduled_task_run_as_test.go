@@ -1422,6 +1422,8 @@ func TestCheckRunAsWrite(t *testing.T) {
 		{"an unknown service account", true, &directoryResolver{dir: superAdminDirectory()}, superAdmin, "system:typo", ErrRunAsUnknownPrincipal},
 		{"a person", true, &directoryResolver{dir: superAdminDirectory()}, superAdmin, "bob@example.com", auth.ErrInvalidScheduledRunAs},
 		{"the eval service account", true, &directoryResolver{dir: superAdminDirectory()}, superAdmin, "system:eval", auth.ErrInvalidScheduledRunAs},
+		{"a Live Agent's identity", true, &directoryResolver{dir: superAdminDirectory()}, superAdmin, "system:live-agent-alice", auth.ErrInvalidScheduledRunAs},
+		{"a Live Agent's identity in another case", true, &directoryResolver{dir: superAdminDirectory()}, superAdmin, "system:Live-Agent-alice", auth.ErrInvalidScheduledRunAs},
 		{"a platform that reports no service account rows", true, &directoryResolver{dir: entitlementDirectory{runAsPrincipal: {Scopes: []string{"agent:test-agent:invoke"}}}}, superAdmin, runAsPrincipal, ErrRunAsPlatformTooOld},
 		{"a resolver with no service accounts", true, ownerOnlyResolver{dir: superAdminDirectory()}, superAdmin, runAsPrincipal, ErrRunAsUnresolvable},
 	}

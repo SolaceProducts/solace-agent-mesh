@@ -210,7 +210,12 @@ or toolsets have a tool with the same name, the request fails with 422.`},
 empty, the agent uses the general model. If the model is not configured, the request fails with 422.`},
 			"AdditionalConfigurations": {Doc: `AdditionalConfigurations holds extra agent settings merged into the deployed configuration. A JSON object
 of up to 64 KiB, nested up to 8 levels. If a key is one the platform sets itself or repeats another agent
-field, the request fails with 422. An unrecognized key is kept and listed in warnings.`},
+field, the request fails with 422. An unrecognized key is kept and listed in warnings. The volumes key lists
+the agent's volume slots, each an object with name, provision (static, auto_create or prompt_user),
+volume_id (required for static), ttl (a duration such as 24h, required for auto_create), description,
+prompt_message as strings, and allow_exec as a boolean. A slot that is not an object, has a field of the wrong
+type, breaks these rules or repeats another slot's name fails the request with 422 naming each bad field. If
+the save leaves the stored volumes unchanged, each of those problems comes back as a warning instead.`},
 			"Surface": {Doc: `Surface is the X-Sam-Client-Surface header: ui or cli names the first-party client making the request,
 and any other value, or no header, counts as api. Used only for usage statistics.`},
 		},
@@ -249,7 +254,12 @@ or toolsets have a tool with the same name, the request fails with 422.`},
 empty, the agent uses the general model. If the model is not configured, the request fails with 422.`},
 			"AdditionalConfigurations": {Doc: `AdditionalConfigurations holds extra agent settings merged into the deployed configuration. A JSON object
 of up to 64 KiB, nested up to 8 levels. If a key is one the platform sets itself or repeats another agent
-field, the request fails with 422. An unrecognized key is kept and listed in warnings.`},
+field, the request fails with 422. An unrecognized key is kept and listed in warnings. The volumes key lists
+the agent's volume slots, each an object with name, provision (static, auto_create or prompt_user),
+volume_id (required for static), ttl (a duration such as 24h, required for auto_create), description,
+prompt_message as strings, and allow_exec as a boolean. A slot that is not an object, has a field of the wrong
+type, breaks these rules or repeats another slot's name fails the request with 422 naming each bad field. If
+the save leaves the stored volumes unchanged, each of those problems comes back as a warning instead.`},
 		},
 	}
 }

@@ -9,12 +9,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint"
 )
 
 func countingRuntime(t *testing.T) (string, *atomic.Int32) {
@@ -47,12 +49,14 @@ func startedWithWake(t *testing.T, agentCfg map[string]any, lease any) *rig {
 }
 
 func TestAWakeAgentIsWokenOnceWhenTheEntrypointStartsSoItIsListedAgain(t *testing.T) {
+	t.Parallel()
 	url, wakes := countingRuntime(t)
 	startedWithWake(t, map[string]any{"wake": map[string]any{"url": url}}, lease("running"))
 	wokenTimes(t, wakes, 1)
 }
 
 func TestAWakeAgentIsNotWokenAtStartWhenTurnedOffDisabledOrStopped(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		wake    map[string]any
 		enabled bool
@@ -76,16 +80,23 @@ func TestAWakeAgentIsNotWokenAtStartWhenTurnedOffDisabledOrStopped(t *testing.T)
 
 func TestARequestQueuedForAStoppedAgentDoesNotWakeItBeforeTheStopStateIsRead(t *testing.T) {
 	url, wakes := countingRuntime(t)
-	r := newRigOn(t, []any{claimsAgent(map[string]any{"wake": map[string]any{"url": url, "on_start": false}})}, fakeAuth{}, nil,
-		func(b *trackingBroker) broker.Broker {
+	queued := make(chan struct{})
+	var once sync.Once
+	queue := func() { once.Do(func() { close(queued) }) }
+	t.Cleanup(queue)
+	r := startRig(t, rigPlan{dev: connectedDevBroker(t), agents: []any{claimsAgent(map[string]any{"wake": map[string]any{"url": url, "on_start": false}})},
+		authn: fakeAuth{},
+		wrap: func(b *trackingBroker) broker.Broker {
 			serveLease(t, b, func(int32) any {
-				time.Sleep(80 * time.Millisecond)
+				<-queued
 				return lease("stopped")
 			})
 			return b
-		})
+		},
+		prepare: func(a *Adapter, _ *entrypoint.GatewayCore) { a.controlWait = arrivalWait }})
 	r.awaitWakeWatch()
 	r.submit("T1", "tok:alice:T1", nil)
+	queue()
 	select {
 	case <-r.adapter.agent(agentName).stateReady:
 	case <-time.After(arrivalWait):
@@ -108,6 +119,7 @@ func answeringRuntime(t *testing.T, status func(wake int32) int) (string, *atomi
 }
 
 func TestAFailedListingWakeIsMadeAgainUntilTheAgentDescribesItself(t *testing.T) {
+	t.Parallel()
 	url, wakes := answeringRuntime(t, func(wake int32) int {
 		if wake == 1 {
 			return http.StatusServiceUnavailable
@@ -136,6 +148,7 @@ func TestAListingWakeTheRuntimeKeepsRefusingGivesUpWithAnError(t *testing.T) {
 }
 
 func TestAWakeAgentStoppedAtStartIsWokenToListItWhenSAMReleasesIt(t *testing.T) {
+	t.Parallel()
 	url, wakes := countingRuntime(t)
 	r := startedWithWake(t, map[string]any{"wake": map[string]any{"url": url}}, lease("stopped"))
 	wokenTimes(t, wakes, 0)
@@ -144,6 +157,7 @@ func TestAWakeAgentStoppedAtStartIsWokenToListItWhenSAMReleasesIt(t *testing.T) 
 }
 
 func TestAReleaseWhileTheListingWakesRunGivesThemAFreshSetOfWakes(t *testing.T) {
+	t.Parallel()
 	url, wakes := answeringRuntime(t, func(int32) int { return http.StatusServiceUnavailable })
 	r := startedWithWake(t, map[string]any{"wake": map[string]any{"url": url}}, lease("running"))
 	waitFor(t, func() bool { return wakes.Load() >= 3 })
@@ -180,6 +194,7 @@ func TestACardAnotherReplicaPublishesForTheAgentListsIt(t *testing.T) {
 }
 
 func TestTheSweepWakesTheAgentWhenACardLeftFromBeforeTheStartHasGone(t *testing.T) {
+	t.Parallel()
 	url, wakes := countingRuntime(t)
 	r := newRigOn(t, []any{claimsAgent(map[string]any{"wake": map[string]any{"url": url}})}, fakeAuth{}, nil,
 		func(b *trackingBroker) broker.Broker {
@@ -234,6 +249,7 @@ func TestTheSweepWakesAnAgentAgainOnlyLongAfterItsListingWakesGaveUp(t *testing.
 }
 
 func TestTheWaitBeforeWakingAnAgentAgainDoublesWithEachGiveUpUpToADay(t *testing.T) {
+	t.Parallel()
 	for giveUps, want := range map[int32]time.Duration{1: 30 * time.Minute, 2: time.Hour, 3: 2 * time.Hour, 6: 16 * time.Hour,
 		7: 24 * time.Hour, 40: 24 * time.Hour} {
 		if got := relistWait(giveUps); got != want {

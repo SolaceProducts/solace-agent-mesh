@@ -8,6 +8,7 @@ package eventmesh
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -203,6 +204,9 @@ func TestEventMeshAdapter_DeprovisionAdapterQueues_LeavesCustomerQueueUntouched(
 
 	if !dataBroker.HasQueue(customerQueue) {
 		t.Errorf("customer queue %q must survive DeprovisionAdapterQueues", customerQueue)
+	}
+	if !slices.Contains(dataBroker.names(), "test-ns/q/eventmesh/gw-1/orders") {
+		t.Errorf("Deprovision calls %v, want the SAM queue of rule orders, which an earlier deploy created before the rule was bound to the customer queue", dataBroker.names())
 	}
 	for _, name := range dataBroker.names() {
 		if name == customerQueue {

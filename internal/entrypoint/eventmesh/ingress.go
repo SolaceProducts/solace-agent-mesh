@@ -39,6 +39,8 @@ type storedEvent struct {
 	UserID         string         `json:"userId,omitempty"`
 	Structured     bool           `json:"structured,omitempty"`
 	Deferred       bool           `json:"deferred,omitempty"`
+	TraceParent    string         `json:"traceParent,omitempty"`
+	TraceState     string         `json:"traceState,omitempty"`
 }
 
 func inboundKey(handler string, msg *broker.Message) string {
@@ -184,7 +186,8 @@ func (a *EventMeshAdapter) submitStored(ctx context.Context, row store.StoredInb
 	if ev.Structured {
 		message.ContextID = idgen.New()
 	}
-	err = a.core.SubmitTask(ctx, ev.Target, row.TaskID, message, caller, entrypoint.FromEvent())
+	err = a.core.SubmitTask(ctx, ev.Target, row.TaskID, message, caller, entrypoint.FromEvent(),
+		entrypoint.WithInboundTraceContext(ev.TraceParent, ev.TraceState))
 	if err == nil {
 		if markErr := a.ingress.markSubmitted(ctx, row.MessageID, row.TaskID, ""); markErr != nil {
 			logger.Warn("submitted event not marked; it is submitted again on the next pass", "error", markErr)

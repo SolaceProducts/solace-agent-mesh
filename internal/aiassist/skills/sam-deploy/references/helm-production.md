@@ -132,7 +132,7 @@ sam:
 
 ```yaml
 sam:
-  sessionSecretKey: "your-session-secret"
+  sessionSecretKey: ""  # Leave empty to let the chart generate a key
 ```
 
 - If empty, the chart generates one on first install and keeps it stable across upgrades. To set your own: `openssl rand -hex 32`.

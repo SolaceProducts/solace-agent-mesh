@@ -6,6 +6,7 @@
 package workflow
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/decision"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/timeutil"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/volumeslot"
 )
 
 type WorkflowConfig struct {
@@ -37,6 +39,8 @@ type WorkflowConfig struct {
 	supersededBodyTools []string
 
 	Toolsets []string
+
+	Volumes []volumeslot.Slot
 
 	WorkflowTimeout    time.Duration
 	DefaultNodeTimeout time.Duration
@@ -104,9 +108,10 @@ type NodeConfig struct {
 	WaitDuration time.Duration
 	Signal       string
 
-	ToolName  string
-	Connector string
-	Tool      string
+	ToolName       string
+	Connector      string
+	Tool           string
+	VolumeBindings map[string]string
 
 	Questions       []decision.Question
 	RouteOn         string
@@ -200,6 +205,14 @@ func ParseWorkflowConfig(name, namespace string, raw map[string]any) (*WorkflowC
 	cfg.Tools, _ = getAny(raw, "tools").([]any)
 	cfg.Connectors, _ = getAny(raw, "connectors").([]any)
 
+	if volumesRaw := getAny(raw, "volumes"); volumesRaw != nil {
+		volumes, err := parseWorkflowVolumes(volumesRaw)
+		if err != nil {
+			return nil, fmt.Errorf(workflowErrFmt, name, err)
+		}
+		cfg.Volumes = volumes
+	}
+
 	if v := getAny(raw, "workflow_timeout", "workflowTimeout"); v != nil {
 		if s, ok := v.(string); ok {
 			d, err := timeutil.ParseDuration(s)
@@ -277,7 +290,41 @@ func ParseWorkflowConfig(name, namespace string, raw map[string]any) (*WorkflowC
 		return nil, fmt.Errorf(workflowErrFmt, name, err)
 	}
 
+	if err := validateVolumeBindings(cfg); err != nil {
+		return nil, fmt.Errorf(workflowErrFmt, name, err)
+	}
+
 	return cfg, nil
+}
+
+func parseWorkflowVolumes(raw any) ([]volumeslot.Slot, error) {
+	list, ok := raw.([]any)
+	if !ok {
+		return nil, fmt.Errorf("volumes must be a list of volume slots, got %T", raw)
+	}
+	slots, problems := volumeslot.Parse(list)
+	if len(problems) > 0 {
+		errs := make([]error, len(problems))
+		for i, problem := range problems {
+			errs[i] = problem
+		}
+		return nil, fmt.Errorf("volumes: %w", errors.Join(errs...))
+	}
+	for _, slot := range slots {
+		if slot.Provision != volumeslot.ProvisionStatic {
+			return nil, fmt.Errorf("volumes: slot %q uses provision %q; a workflow supports only static slots", slot.Name, slot.Provision)
+		}
+	}
+	return slots, nil
+}
+
+func validateVolumeBindings(cfg *WorkflowConfig) error {
+	for _, node := range cfg.Nodes {
+		if err := volumeslot.CheckBindings(cfg.Volumes, node.VolumeBindings); err != nil {
+			return fmt.Errorf("tool node %q: %w", node.ID, err)
+		}
+	}
+	return nil
 }
 
 func (cfg *WorkflowConfig) MergeAppConfigToolsAndConnectors(tools, connectors []any) {
@@ -372,6 +419,10 @@ func parseNodeConfig(raw map[string]any, defaultTimeout time.Duration) (*NodeCon
 	node.InputSchemaOverride = getMap(raw, "input_schema_override")
 	node.OutputSchemaOverride = getMap(raw, "output_schema_override")
 
+	if getAny(raw, "volume_bindings", "volumeBindings") != nil && node.Type != "tool" {
+		return nil, fmt.Errorf("node %q: volume_bindings is only for tool nodes", node.ID)
+	}
+
 	if err := parseNodeTypeFields(node, raw); err != nil {
 		return nil, err
 	}
@@ -396,6 +447,11 @@ func parseNodeTypeFields(node *NodeConfig, raw map[string]any) error {
 		node.ToolName = getStringAlt(raw, "tool_name", "toolName")
 		node.Connector = getString(raw, "connector")
 		node.Tool = getString(raw, "tool")
+		bindings, err := volumeslot.ParseBindings(getAny(raw, "volume_bindings", "volumeBindings"))
+		if err != nil {
+			return fmt.Errorf("tool node %q: %w", node.ID, err)
+		}
+		node.VolumeBindings = bindings
 		if node.ToolName == "" {
 			if node.Connector != "" {
 				return fmt.Errorf("tool node %q: 'connector' (%q) is a platform reference resolved to a concrete 'tool_name' at deploy time; deploy through the platform or set 'tool_name' directly", node.ID, node.Connector)

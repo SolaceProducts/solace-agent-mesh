@@ -591,6 +591,65 @@ func TestTransformJMESPath_RuntimeErrorDoesNotEchoData(t *testing.T) {
 	}
 }
 
+func TestTransformJMESPath_ErrorHints(t *testing.T) {
+	tests := []struct {
+		name         string
+		expression   string
+		wantContains []string
+		wantAbsent   string
+	}{
+		{
+			name:         "unknown function names it and points to SQL",
+			expression:   "substr(s, `0`, `2`)",
+			wantContains: []string{"calls substr(), which JMESPath does not have", "query_data_with_sql"},
+		},
+		{
+			name:         "slice of a string explains slices need a list",
+			expression:   "s[0:2]",
+			wantContains: []string{"returned null (no match)", "gives null for a string", "query_data_with_sql"},
+		},
+		{
+			name:         "slice after a mistyped key still names the path as a cause",
+			expression:   "itmes[0:2]",
+			wantContains: []string{"returned null (no match)", "the path before the slice is what does not match"},
+		},
+		{
+			name:         "plain null match carries no slice hint",
+			expression:   "missing.field",
+			wantContains: []string{"returned null (no match)"},
+			wantAbsent:   "gives null for a string",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			toolCtx, facade := newDataToolContext(t)
+			saveDataToolArtifact(t, t.Context(), facade, "data.json", []byte(`{"s":"hello"}`), "application/json")
+
+			result, err := (&TransformDataWithJMESPathTool{}).Execute(t.Context(), map[string]any{
+				"input_filename":      "data.json",
+				"jmespath_expression": tc.expression,
+			}, toolCtx)
+			if err != nil {
+				t.Fatalf("Execute returned Go error: %v", err)
+			}
+			if result.Status != tool.StatusError {
+				t.Fatalf("status = %s, want error: %s", result.Status, result.Message)
+			}
+			if result.ErrorCode != taxonomy.ToolFailureInvalidQuery {
+				t.Errorf("ErrorCode = %q, want %q", result.ErrorCode, taxonomy.ToolFailureInvalidQuery)
+			}
+			for _, want := range tc.wantContains {
+				if !strings.Contains(result.Message, want) {
+					t.Errorf("message lacks %q: %s", want, result.Message)
+				}
+			}
+			if tc.wantAbsent != "" && strings.Contains(result.Message, tc.wantAbsent) {
+				t.Errorf("message contains %q: %s", tc.wantAbsent, result.Message)
+			}
+		})
+	}
+}
+
 func TestMaxJMESPathDepth(t *testing.T) {
 	cases := []struct {
 		expr string

@@ -14,10 +14,13 @@ import (
 	"testing"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/dbtest"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/oidcauth"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/objectstore"
 	platpkg "github.com/SolaceProducts/solace-agent-mesh/internal/platform"
 	entplatform "github.com/SolaceProducts/solace-agent-mesh/internal/platform/admin"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/runas"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/rbac"
 
 	_ "github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/eventmesh"
 )
@@ -78,6 +81,12 @@ func newTestService(t *testing.T) *Service {
 	resources := objectstore.NewStore(objectstore.NewMemoryClient())
 	workflowSvc.SetResourceStore(resources)
 
+	gateways := entplatform.NewGatewayService(
+		store.NewGatewayRepo(db), store.NewGatewayDeploymentRepo(db),
+		platpkg.NewGatewayRegistry(), nil, nil, log,
+	)
+	gateways.SetRunAsAuthority(newTestRunAsAuthority(t, db))
+
 	return &Service{
 		instructionMinChars: 1,
 		instructionMaxChars: 32000,
@@ -89,10 +98,7 @@ func newTestService(t *testing.T) *Service {
 				store.NewA2AAgentRepo(db), store.NewAgentDeploymentRepo(db),
 				store.NewAgentRepo(db), nil, nil, nil, "test-ns", log,
 			),
-			Gateways: entplatform.NewGatewayService(
-				store.NewGatewayRepo(db), store.NewGatewayDeploymentRepo(db),
-				platpkg.NewGatewayRegistry(), nil, nil, log,
-			),
+			Gateways:            gateways,
 			Skills:              entplatform.NewSkillService(db, skillRepo, log),
 			DB:                  db,
 			Ledger:              store.NewBuilderSessionResourceRepo(db),
@@ -102,6 +108,15 @@ func newTestService(t *testing.T) *Service {
 		catalog: newToolsetCatalog(),
 		logger:  log,
 	}
+}
+
+func newTestRunAsAuthority(t *testing.T, db *store.DB) *runas.Authority {
+	t.Helper()
+	state, err := entplatform.BuildRBACYAMLState(oidcauth.AuthorizationServiceConfig{}, discardLogger())
+	if err != nil {
+		t.Fatalf("BuildRBACYAMLState: %v", err)
+	}
+	return runas.NewAuthority(rbac.NewComposer(state, nil, discardLogger()), store.NewUsersRepo(db), discardLogger())
 }
 
 func seedModel(t *testing.T, svc *Service, alias, modelType string) {

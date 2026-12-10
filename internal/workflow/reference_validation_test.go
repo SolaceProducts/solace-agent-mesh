@@ -79,6 +79,7 @@ func fetchImageNode() *NodeConfig {
 }
 
 func TestValidateNodeInputReferences_ReportsFieldTheToolCannotProduce(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		input map[string]any
@@ -136,6 +137,7 @@ func TestValidateNodeInputReferences_ReportsFieldTheToolCannotProduce(t *testing
 }
 
 func TestValidateNodeInputReferences_ChecksTheReroutingEscalationsAnswer(t *testing.T) {
+	t.Parallel()
 	nodes := func(mode string) []*NodeConfig {
 		escalate := fetchImageNode()
 		escalate.DependsOn = []string{"triage"}
@@ -160,6 +162,7 @@ func TestValidateNodeInputReferences_ChecksTheReroutingEscalationsAnswer(t *test
 }
 
 func TestValidateNodeInputReferences_AcceptsWhatTheToolProduces(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		input map[string]any
@@ -214,6 +217,7 @@ func TestValidateNodeInputReferences_AcceptsWhatTheToolProduces(t *testing.T) {
 }
 
 func TestValidateNodeInputReferences_FailsOpenWhenFieldsAreNotKnowable(t *testing.T) {
+	t.Parallel()
 	badRef := map[string]any{"image": "{{fetch_image.output.output_filename}}"}
 
 	tests := []struct {
@@ -276,6 +280,7 @@ func TestValidateNodeInputReferences_FailsOpenWhenFieldsAreNotKnowable(t *testin
 }
 
 func TestValidateNodeInputReferences_DiscoveredSchemaReportsUnverified(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "detect", Type: "tool", ToolName: "detect_objects", Input: map[string]any{"image": "x.jpg"}},
 		{ID: "draw", Type: "tool", ToolName: "detect_objects", DependsOn: []string{"detect"},
@@ -306,6 +311,7 @@ func discoveredResultTool() *resultSchemaTool {
 }
 
 func TestValidateNodeInputReferences_DiscoveredSchemaAcceptsDeclaredField(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "detect", Type: "tool", ToolName: "detect_objects", Input: map[string]any{"image": "x.jpg"}},
 		{ID: "draw", Type: "tool", ToolName: "detect_objects", DependsOn: []string{"detect"},
@@ -337,6 +343,7 @@ func envelopeNodes(ref string) []*NodeConfig {
 }
 
 func TestValidateNodeInputReferences_NestedDeclaredFieldAccepted(t *testing.T) {
+	t.Parallel()
 	nodes := envelopeNodes("{{detect.output.mcp_structured_content.detections}}")
 	if problems := validateRefs(t, nodes, toolSetWith(t, envelopeResultTool())); len(problems) > 0 {
 		t.Errorf("the addressing an MCP tool's typed result requires was reported: %v", problems)
@@ -344,6 +351,7 @@ func TestValidateNodeInputReferences_NestedDeclaredFieldAccepted(t *testing.T) {
 }
 
 func TestValidateNodeInputReferences_NestedUndeclaredFieldReportsUnverified(t *testing.T) {
+	t.Parallel()
 	nodes := envelopeNodes("{{detect.output.mcp_structured_content.objects}}")
 	problems := validateRefs(t, nodes, toolSetWith(t, envelopeResultTool()))
 
@@ -363,6 +371,7 @@ func TestValidateNodeInputReferences_NestedUndeclaredFieldReportsUnverified(t *t
 }
 
 func TestValidateNodeInputReferences_ConditionalEnvelopeKeyReportsUnverified(t *testing.T) {
+	t.Parallel()
 	for _, field := range []string{
 		"extracted_fields",
 		"response_skeleton",
@@ -387,6 +396,7 @@ func TestValidateNodeInputReferences_ConditionalEnvelopeKeyReportsUnverified(t *
 }
 
 func TestValidateNodeInputReferences_ConditionalFrameworkKeyReportsUnverified(t *testing.T) {
+	t.Parallel()
 	for _, key := range []string{"message", "created_artifact", "created_artifact_name", "created_artifact_version"} {
 		t.Run(key, func(t *testing.T) {
 			nodes := envelopeNodes("{{detect.output." + key + "}}")
@@ -406,6 +416,7 @@ func TestValidateNodeInputReferences_ConditionalFrameworkKeyReportsUnverified(t 
 }
 
 func TestValidateNodeInputReferences_StatusStaysProducibleForDiscoveredSchema(t *testing.T) {
+	t.Parallel()
 	nodes := envelopeNodes("{{detect.output.status}}")
 	if problems := validateRefs(t, nodes, toolSetWith(t, envelopeResultTool())); len(problems) > 0 {
 		t.Errorf("status is set on every MCP response but was reported: %v", problems)
@@ -413,6 +424,7 @@ func TestValidateNodeInputReferences_StatusStaysProducibleForDiscoveredSchema(t 
 }
 
 func TestValidateNodeInputReferences_MessageStaysProducibleForAuthoredSchema(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		fetchImageNode(),
 		{ID: "next", Type: "tool", ToolName: "web_request", DependsOn: []string{"fetch_image"},
@@ -424,6 +436,7 @@ func TestValidateNodeInputReferences_MessageStaysProducibleForAuthoredSchema(t *
 }
 
 func TestValidateNodeInputReferences_NestedOpenValueNotWalked(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "detect", Type: "tool", ToolName: "detect_objects", Input: map[string]any{"image": "x.jpg"}},
 		{ID: "draw", Type: "tool", ToolName: "detect_objects", DependsOn: []string{"detect"},
@@ -435,6 +448,7 @@ func TestValidateNodeInputReferences_NestedOpenValueNotWalked(t *testing.T) {
 }
 
 func TestValidateNodeInputReferences_AuthoredSchemaNotWalked(t *testing.T) {
+	t.Parallel()
 	authored := &resultSchemaTool{
 		schemaTool: schemaTool{name: "nested_authored", authored: true, props: map[string]any{"in": map[string]any{"type": "string"}}},
 		result: &tool.JSONSchema{Type: "object", Properties: map[string]any{
@@ -455,6 +469,7 @@ func TestValidateNodeInputReferences_AuthoredSchemaNotWalked(t *testing.T) {
 }
 
 func TestSchemaDerivedNodeIDs_ExcludesDiscoveredSchemas(t *testing.T) {
+	t.Parallel()
 	nodes := map[string]*NodeConfig{
 		"detect": {ID: "detect", Type: "tool", ToolName: "detect_objects"},
 		"fetch":  fetchImageNode(),
@@ -471,6 +486,7 @@ func TestSchemaDerivedNodeIDs_ExcludesDiscoveredSchemas(t *testing.T) {
 }
 
 func TestValidateNodeInputReferences_ChecksMapItemsExpression(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		fetchImageNode(),
 		{ID: "per_image", Type: "map", DependsOn: []string{"fetch_image"},
@@ -487,6 +503,7 @@ func TestValidateNodeInputReferences_ChecksMapItemsExpression(t *testing.T) {
 }
 
 func TestValidateNodeInputReferences_ReportsReferenceMissingTheOutputSegment(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		fetchImageNode(),
 		{ID: "draw_boxes", Type: "tool", ToolName: "web_request", DependsOn: []string{"fetch_image"},
@@ -502,6 +519,7 @@ func TestValidateNodeInputReferences_ReportsReferenceMissingTheOutputSegment(t *
 }
 
 func TestWorkflowInit_WarnsOnBadToolFieldReferenceButStillStarts(t *testing.T) {
+	t.Parallel()
 	imageObjectDetectionNodes := func(image string) []*NodeConfig {
 		return []*NodeConfig{
 			fetchImageNode(),
@@ -543,6 +561,7 @@ func TestWorkflowInit_WarnsOnBadToolFieldReferenceButStillStarts(t *testing.T) {
 }
 
 func TestWorkflowInit_WarnsOnUnverifiedNestedReferenceButStillStarts(t *testing.T) {
+	t.Parallel()
 	initWith := func(t *testing.T, ref string) (string, error) {
 		t.Helper()
 		var logged bytes.Buffer
@@ -579,6 +598,7 @@ func TestWorkflowInit_WarnsOnUnverifiedNestedReferenceButStillStarts(t *testing.
 }
 
 func TestValidateNodeInputReferences_ReportsEveryProblem(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		fetchImageNode(),
 		{ID: "alpha", Type: "tool", ToolName: "web_request", DependsOn: []string{"fetch_image"},
@@ -620,6 +640,7 @@ func fetchNode() *NodeConfig {
 }
 
 func TestOutputMapping_UnproducibleReferenceIsReported(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{fetchNode()}
 	tools := toolSetWith(t, webRequestResultTool())
 
@@ -644,6 +665,7 @@ func TestOutputMapping_UnproducibleReferenceIsReported(t *testing.T) {
 }
 
 func TestBareNodeReference_IsNotReported(t *testing.T) {
+	t.Parallel()
 	tools := toolSetWith(t, webRequestResultTool())
 	nodes := []*NodeConfig{
 		fetchNode(),
@@ -661,6 +683,7 @@ func TestBareNodeReference_IsNotReported(t *testing.T) {
 }
 
 func TestProducibleOutputFields_DoesNotRepeatFrameworkKeys(t *testing.T) {
+	t.Parallel()
 	declaresStatus := &resultSchemaTool{
 		schemaTool: schemaTool{name: "load_artifact", authored: true, props: map[string]any{
 			"filename": map[string]any{"type": "string"},
@@ -687,6 +710,7 @@ func TestProducibleOutputFields_DoesNotRepeatFrameworkKeys(t *testing.T) {
 }
 
 func TestWorkflowInit_MarksOnlySchemaDerivedNodesAsNameable(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		fetchImageNode(),
 		{ID: "summarise", Type: "agent", AgentName: "writer", DependsOn: []string{"fetch_image"}},
@@ -706,6 +730,7 @@ func TestWorkflowInit_MarksOnlySchemaDerivedNodesAsNameable(t *testing.T) {
 }
 
 func TestFrameworkOutputFields_MatchWhatClassifyToolResultAdds(t *testing.T) {
+	t.Parallel()
 	_, output, err := classifyToolResult("some_tool",
 		tool.OK("a message"), nil, []savedArtifact{{name: "report.csv", version: 1}})
 	if err != nil {
@@ -723,6 +748,7 @@ func TestFrameworkOutputFields_MatchWhatClassifyToolResultAdds(t *testing.T) {
 }
 
 func TestFinalizeSuccess_UnresolvedOutputMappingDegradesInsteadOfVoidingTheRun(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{fetchImageNode()}
 	cfg := &WorkflowConfig{
 		Name: "wf", Namespace: "ns", Nodes: nodes,
@@ -765,6 +791,7 @@ func TestFinalizeSuccess_UnresolvedOutputMappingDegradesInsteadOfVoidingTheRun(t
 }
 
 func TestUnproducibleNodeReferences_CoversConditionsAndInstructions(t *testing.T) {
+	t.Parallel()
 	const stale = "{{fetch_image.output.output_filename}}"
 
 	tests := []struct {
@@ -825,6 +852,7 @@ func TestUnproducibleNodeReferences_CoversConditionsAndInstructions(t *testing.T
 }
 
 func TestUnproducibleNodeReferences_ReportsAMisspelledNodeID(t *testing.T) {
+	t.Parallel()
 	consumer := func(input map[string]any) []*NodeConfig {
 		return []*NodeConfig{
 			fetchImageNode(),

@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/SolaceProducts/solace-agent-mesh/internal/volume"
 )
 
@@ -197,7 +199,7 @@ func TestVolumeGetByID(t *testing.T) {
 func TestVolumeGetNotFound(t *testing.T) {
 	_, mux := setupVolumeHandler(t)
 
-	req := httptest.NewRequest("GET", "/api/v1/volumes/nonexistent", nil)
+	req := httptest.NewRequest("GET", "/api/v1/volumes/vol-nonexistent", nil)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 
@@ -296,6 +298,19 @@ func TestVolumeCreate_LinkedPath_RejectedWhenNotAllowed(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 (host-path rejected by default), got %d; body: %s", rec.Code, rec.Body.String())
 	}
+	want := map[string][]string{"linkedPath": {"requires host-path volumes to be enabled"}}
+	if diff := cmp.Diff(want, refusalOf(t, rec).ValidationDetails); diff != "" {
+		t.Errorf("POST /api/v1/volumes with linkedPath validationDetails (-want +got):\n%s", diff)
+	}
+}
+
+func refusalOf(t *testing.T, rec *httptest.ResponseRecorder) ErrorResponse {
+	t.Helper()
+	var resp ErrorResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode refusal %s: %v", rec.Body.String(), err)
+	}
+	return resp
 }
 
 func TestVolumeCreate_CopyFromPath_RejectedWhenNotAllowed(t *testing.T) {
@@ -311,6 +326,42 @@ func TestVolumeCreate_CopyFromPath_RejectedWhenNotAllowed(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "host-path") {
 		t.Errorf("expected error to mention host-path, got %q", rec.Body.String())
+	}
+	want := map[string][]string{"copyFromPath": {"requires host-path volumes to be enabled"}}
+	if diff := cmp.Diff(want, refusalOf(t, rec).ValidationDetails); diff != "" {
+		t.Errorf("POST /api/v1/volumes with copyFromPath validationDetails (-want +got):\n%s", diff)
+	}
+}
+
+func TestVolumeCreate_LinkedPathRefusedWhenObjectStoreBacked(t *testing.T) {
+	fsStore, err := volume.NewFilesystemStore(t.TempDir(), nil)
+	if err != nil {
+		t.Fatalf("NewFilesystemStore: %v", err)
+	}
+	t.Cleanup(func() { _ = fsStore.Close() })
+	fsStore.SetObjectStoreBacked(true)
+	h, mux := setupVolumeHandlerWithService(t, fsStore)
+	h.core.Config().AllowHostPathVolumes = true
+
+	body := `{"name":"x","linkedPath":"` + t.TempDir() + `"}`
+	req := httptest.NewRequest("POST", "/api/v1/volumes", bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("POST /api/v1/volumes with linkedPath = %d, want 400; body: %s", rec.Code, rec.Body.String())
+	}
+	want := map[string][]string{"linkedPath": {"is not supported when volumes are kept in object storage"}}
+	if diff := cmp.Diff(want, refusalOf(t, rec).ValidationDetails); diff != "" {
+		t.Errorf("POST /api/v1/volumes with linkedPath validationDetails (-want +got):\n%s", diff)
+	}
+	vols, err := fsStore.List(t.Context(), "sam_dev_user", volume.ListFilter{})
+	if err != nil {
+		t.Fatalf("list volumes: %v", err)
+	}
+	if len(vols) != 0 {
+		t.Errorf("volumes after refusing linkedPath = %d, want 0", len(vols))
 	}
 }
 
@@ -385,6 +436,10 @@ func TestVolumeCreate_LinkedAndCopyMutex(t *testing.T) {
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 mutual-exclusion, got %d", rec.Code)
+	}
+	want := map[string][]string{"linkedPath": {"must not be set with copyFromPath"}, "copyFromPath": {"must not be set with linkedPath"}}
+	if diff := cmp.Diff(want, refusalOf(t, rec).ValidationDetails); diff != "" {
+		t.Errorf("POST /api/v1/volumes with both paths validationDetails (-want +got):\n%s", diff)
 	}
 }
 
@@ -491,6 +546,15 @@ func TestVolumeCreate_ServiceErrInvalidOptionsIs400(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 (ErrInvalidOptions), got %d; body: %s", rec.Code, rec.Body.String())
 	}
+	got := refusalOf(t, rec)
+	want := ErrorResponse{
+		Message:           "The volume options are not valid.",
+		ErrorID:           got.ErrorID,
+		ValidationDetails: map[string][]string{"linkedPath": {"must be an absolute path to an existing directory that is not a symlink"}},
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("POST /api/v1/volumes with a relative linkedPath (-want +got):\n%s", diff)
+	}
 }
 
 func TestVolumeCreate_QuotaExceededIs413(t *testing.T) {
@@ -564,6 +628,51 @@ func TestVolumeDelete_PrecheckGetErrorIs500(t *testing.T) {
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("expected 500, got %d; body: %s", rec.Code, rec.Body.String())
+	}
+}
+
+type volumeReplacedAfterGet struct {
+	*volume.FilesystemStore
+	replacement volume.CreateOptions
+}
+
+func (s *volumeReplacedAfterGet) Get(ctx context.Context, id string) (*volume.Volume, error) {
+	v, err := s.FilesystemStore.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.Delete(ctx, id, volume.CallerHuman); err != nil {
+		return nil, err
+	}
+	if _, err := s.Create(ctx, s.replacement); err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
+func TestVolumeDeletePreservesAReplacementCreatedAfterTheOwnershipCheck(t *testing.T) {
+	store, err := volume.NewFilesystemStore(t.TempDir(), nil)
+	if err != nil {
+		t.Fatalf("NewFilesystemStore: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	store.SetObjectStoreBacked(true)
+	opts := volume.CreateOptions{ID: "vol-session-slot", Name: "original", UserID: "sam_dev_user", CreatorType: volume.CallerAgent}
+	if _, err := store.Create(t.Context(), opts); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	opts.Name = "replacement"
+	_, mux := setupVolumeHandlerWithService(t, &volumeReplacedAfterGet{FilesystemStore: store, replacement: opts})
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/volumes/"+opts.ID, nil)
+	rec := httptest.NewRecorder()
+
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("DELETE status = %d, want %d", rec.Code, http.StatusNotFound)
+	}
+	if v, err := store.Get(t.Context(), opts.ID); err != nil || v.Name != opts.Name {
+		t.Errorf("Get after DELETE = %+v, %v, want the replacement volume", v, err)
 	}
 }
 
@@ -655,5 +764,78 @@ func TestVolumeCreate_LinkedPath_ScopeUnset_RequiresContainerMount_400(t *testin
 	}
 	if !strings.Contains(rec.Body.String(), "host_mount_scope") {
 		t.Errorf("expected error to mention host_mount_scope, got %q", rec.Body.String())
+	}
+}
+
+func TestVolumeCreate_LinkedPathThroughASymlinkIsMappedIntoTheScopeOnceResolved(t *testing.T) {
+	scope := t.TempDir()
+	project := filepath.Join(scope, "real", "project")
+	outside := filepath.Join(t.TempDir(), "project")
+	for _, dir := range []string{project, outside} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("os.MkdirAll: %v", err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(scope, "real"), filepath.Join(scope, "alias")); err != nil {
+		t.Fatalf("os.Symlink: %v", err)
+	}
+	if err := os.Symlink(filepath.Dir(outside), filepath.Join(scope, "escape")); err != nil {
+		t.Fatalf("os.Symlink: %v", err)
+	}
+	resolvedProject, err := filepath.EvalSymlinks(project)
+	if err != nil {
+		t.Fatalf("filepath.EvalSymlinks: %v", err)
+	}
+	resolvedOutside, err := filepath.EvalSymlinks(outside)
+	if err != nil {
+		t.Fatalf("filepath.EvalSymlinks: %v", err)
+	}
+	t.Setenv("SAM_CONTAINER_HOST_MOUNT_SCOPE", scope)
+
+	for _, tc := range []struct {
+		name              string
+		linkedPath        string
+		requireMount      bool
+		wantCode          int
+		wantHostPath      string
+		wantContainerPath string
+	}{
+		{name: "a symlinked parent inside the scope", linkedPath: filepath.Join(scope, "alias", "project"), wantCode: http.StatusCreated, wantHostPath: resolvedProject, wantContainerPath: volume.ContainerMountPoint + "/real/project"},
+		{name: "a symlink that leaves the scope without a required container mount", linkedPath: filepath.Join(scope, "escape", "project"), wantCode: http.StatusCreated, wantHostPath: resolvedOutside},
+		{name: "a symlink that leaves the scope with a required container mount", linkedPath: filepath.Join(scope, "escape", "project"), requireMount: true, wantCode: http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fsStore, ferr := volume.NewFilesystemStore(t.TempDir(), nil)
+			if ferr != nil {
+				t.Fatalf("NewFilesystemStore: %v", ferr)
+			}
+			t.Cleanup(func() { _ = fsStore.Close() })
+			h, mux := setupVolumeHandlerWithService(t, fsStore)
+			h.core.Config().AllowHostPathVolumes = true
+			h.core.Config().RequireContainerMountForLinked = tc.requireMount
+
+			body, _ := json.Marshal(CreateVolumeRequest{Name: "work", LinkedPath: tc.linkedPath})
+			req := httptest.NewRequest("POST", "/api/v1/volumes", bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			if rec.Code != tc.wantCode {
+				t.Fatalf("POST /api/v1/volumes = %d, want %d; body: %s", rec.Code, tc.wantCode, rec.Body.String())
+			}
+			if tc.wantCode != http.StatusCreated {
+				if vols, listErr := fsStore.List(req.Context(), "anon-avery.grant@example.org", volume.ListFilter{}); listErr != nil || len(vols) != 0 {
+					t.Fatalf("volumes after the refused create: %v, err=%v; want none", vols, listErr)
+				}
+				return
+			}
+			var resp VolumeResponse
+			if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			stored, err := fsStore.Get(req.Context(), resp.ID)
+			if err != nil || stored.ExternalPath != tc.wantHostPath || stored.ExternalPathContainer != tc.wantContainerPath {
+				t.Fatalf("stored linked volume = %+v, err=%v; want host path %q and container path %q", stored, err, tc.wantHostPath, tc.wantContainerPath)
+			}
+		})
 	}
 }

@@ -37,12 +37,22 @@ type runnerArgs struct {
 	TaskID           string                    `json:"task_id,omitempty"`
 	A2AUserConfig    string                    `json:"a2a_user_config,omitempty"`
 	SearchTurn       *int                      `json:"search_turn,omitempty"`
+	Trace            json.RawMessage           `json:"trace,omitempty"`
 }
 
 type resultJSON struct {
-	Result any    `json:"result"`
-	Error  string `json:"error"`
+	Result       any             `json:"result"`
+	Error        string          `json:"error"`
+	Spans        json.RawMessage `json:"spans,omitempty"`
+	SpansDropped int             `json:"spans_dropped,omitempty"`
 }
+
+type relayedSpans struct {
+	spans   json.RawMessage
+	dropped int
+}
+
+var startTraceRecording func(ctx context.Context, settings json.RawMessage) (context.Context, func() (json.RawMessage, int))
 
 // Run is the main entry point for a Go tool binary.
 // Call this from main() with one or more tool definitions.
@@ -103,6 +113,16 @@ func Run(tools ...*ToolDef) {
 	}
 }
 
+// RunnerArgsEphemeralEnv is set to "1" by the STR on every tool it launches
+// in direct, prlimit-only and bwrap mode. runner_args.json carries the
+// toolset's secret config and any OAuth token, and the tool's own children (a
+// shell, a build) run as the same user in the same work dir, so the SDK
+// deletes the file once it has parsed it. When the delete fails, the tool does
+// not run: the call ends with an error in result.json that names the file.
+// The variable is then removed from the tool's environment, so a child that is
+// itself an SDK tool keeps the args file its own caller wrote.
+const RunnerArgsEphemeralEnv = "SAM_RUNNER_ARGS_EPHEMERAL"
+
 func execute(tools []*ToolDef, argsFile string) error {
 	data, err := os.ReadFile(argsFile)
 	if err != nil {
@@ -112,6 +132,14 @@ func execute(tools []*ToolDef, argsFile string) error {
 	var args runnerArgs
 	if unmarshalErr := json.Unmarshal(data, &args); unmarshalErr != nil {
 		return fmt.Errorf("parsing runner_args: %w", unmarshalErr)
+	}
+	if os.Getenv(RunnerArgsEphemeralEnv) == "1" {
+		if removeErr := os.Remove(argsFile); removeErr != nil && !os.IsNotExist(removeErr) {
+			return writeError(args.ResultFile, fmt.Sprintf(
+				"the tool did not run because it could not delete %s, which holds its secret config: %v; check that the work dir is writable by the tool's user",
+				argsFile, removeErr))
+		}
+		_ = os.Unsetenv(RunnerArgsEphemeralEnv)
 	}
 
 	toolDef := findTool(tools, args.ToolName)
@@ -159,16 +187,22 @@ func execute(tools []*ToolDef, argsFile string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	finishTrace := func() (json.RawMessage, int) { return nil, 0 }
+	if len(args.Trace) > 0 && startTraceRecording != nil {
+		ctx, finishTrace = startTraceRecording(ctx, args.Trace)
+	}
 	result, execErr := invokeHandler(ctx, toolDef, args.Args, artifactObjects, tc)
+	spans, dropped := finishTrace()
+	relayed := relayedSpans{spans: spans, dropped: dropped}
 	if execErr != nil {
-		return writeError(args.ResultFile, execErr.Error())
+		return writeErrorWithSpans(args.ResultFile, execErr.Error(), relayed)
 	}
 
 	if result != nil && len(result.DataObjects) > 0 && args.OutputDir != "" {
 		extractArtifactOutputs(result, args.OutputDir)
 	}
 
-	return writeResult(args.ResultFile, result)
+	return writeResultWithSpans(args.ResultFile, result, relayed)
 }
 
 func invokeHandler(
@@ -394,23 +428,31 @@ func shouldExtractToFile(d DataDisposition) bool {
 }
 
 func writeResult(path string, result *Result) error {
+	return writeResultWithSpans(path, result, relayedSpans{})
+}
+
+func writeResultWithSpans(path string, result *Result, relayed relayedSpans) error {
 	var wireData any
 	if result != nil {
 		wireBytes, err := marshalWire(result)
 		if err != nil {
-			return writeError(path, fmt.Sprintf("marshaling result: %v", err))
+			return writeErrorWithSpans(path, fmt.Sprintf("marshaling result: %v", err), relayed)
 		}
 		if err := json.Unmarshal(wireBytes, &wireData); err != nil {
-			return writeError(path, fmt.Sprintf("re-parsing wire result: %v", err))
+			return writeErrorWithSpans(path, fmt.Sprintf("re-parsing wire result: %v", err), relayed)
 		}
 	}
 
-	return writeResultJSON(path, resultJSON{Result: wireData})
+	return writeResultJSON(path, resultJSON{Result: wireData, Spans: relayed.spans, SpansDropped: relayed.dropped})
 }
 
 func writeError(path string, msg string) error {
+	return writeErrorWithSpans(path, msg, relayedSpans{})
+}
+
+func writeErrorWithSpans(path string, msg string, relayed relayedSpans) error {
 	msg = strings.ReplaceAll(msg, "\n", " | ")
-	return writeResultJSON(path, resultJSON{Error: msg})
+	return writeResultJSON(path, resultJSON{Error: msg, Spans: relayed.spans, SpansDropped: relayed.dropped})
 }
 
 func writeResultJSON(path string, r resultJSON) error {

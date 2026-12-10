@@ -416,7 +416,7 @@ export function useBuilderManifest(): BuilderManifestState {
         const manifestName = manifest?.display_name || manifest?.name;
         if (!manifestName || !sessionId) return;
         if (manifestName === lastSyncedNameRef.current) return;
-        const pendingTarget = sessionStorage.getItem("sam_redirect_session_id") || sessionStorage.getItem("sam_agent_session_redirect");
+        const pendingTarget = sessionStorage.getItem("sam_redirect_session_id");
         if (pendingTarget && sessionId !== pendingTarget) return;
         lastSyncedNameRef.current = manifestName;
         patchSessionNameMutation

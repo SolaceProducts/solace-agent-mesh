@@ -4,6 +4,7 @@
 // included in the LICENSE file.
 
 import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { useLocation } from "react-router-dom";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { api } from "@/api/client";
@@ -221,4 +222,26 @@ describe("TaskExecutionHistoryPage — view chat output", () => {
 
         expect(screen.queryByRole("button", { name: /View Chat Output/ }) !== null).toBe(offered);
     });
+
+    test("viewing the chat output opens the run's chat by its URL, so a missing or forbidden chat gets the routed not-found toast", async () => {
+        const runSessionId = "0190d6a8-7c2e-7b3a-9f1e-2a4b6c8d0e1f";
+        const handleSwitchSession = vi.fn().mockResolvedValue(true);
+        routeGetWithExecution(finishedExecution("completed", runSessionId));
+
+        renderWithProviders(
+            <>
+                <TaskExecutionHistoryPage task={scheduledTask()} {...noopHandlers} />
+                <PathProbe />
+            </>,
+            { chatContextValues: { handleSwitchSession } }
+        );
+        fireEvent.click(await screen.findByRole("button", { name: /View Chat Output/ }));
+
+        await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent(`/chat/${runSessionId}`));
+        expect(handleSwitchSession).not.toHaveBeenCalled();
+    });
 });
+
+function PathProbe() {
+    return <div data-testid="path">{useLocation().pathname}</div>;
+}

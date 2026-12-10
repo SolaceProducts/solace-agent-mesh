@@ -34,7 +34,7 @@ func ApplyJSONPath(data any, expression string) (any, error) {
 func isMultiValueJSONPath(expr jp.Expr) bool {
 	for _, frag := range expr {
 		switch frag.(type) {
-		case jp.Wildcard, jp.Descent, jp.Slice, jp.Union, *jp.Filter:
+		case jp.Wildcard, jp.Descent, jp.Slice, jp.Union, jp.MixedUnion, *jp.Filter:
 			return true
 		}
 	}

@@ -16,7 +16,9 @@ import (
 	"testing"
 )
 
-var scopeExemptRoutes = map[string]string{}
+var scopeExemptRoutes = map[string]string{
+	"POST /api/v1/platform/usage/taskCosts": "every signed-in user may read the cost of their own tasks; the handler narrows the read to the caller's own ledger rows unless they hold *:*:read_usage",
+}
 
 const minExpectedRegistrations = 6
 
@@ -252,7 +254,7 @@ var guardFuncs = map[string]bool{
 	"requireSuperAdmin":          true,
 	"guardSuperAdmin":            true,
 	"guardInteractiveSuperAdmin": true,
-	"requireSuperAdminToRead":    true,
+	"requireSuperAdminGrant":     true,
 	"requireScopeToRead":         true,
 }
 
@@ -260,7 +262,7 @@ var superAdminGuards = map[string]bool{
 	"requireSuperAdmin":          true,
 	"guardSuperAdmin":            true,
 	"guardInteractiveSuperAdmin": true,
-	"requireSuperAdminToRead":    true,
+	"requireSuperAdminGrant":     true,
 }
 
 func guardCallName(expr ast.Expr) string {

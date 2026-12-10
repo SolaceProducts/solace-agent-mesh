@@ -17,11 +17,15 @@ interface UserMultiTypeaheadProps {
     onRemove: (email: string) => void;
     excludeEmails: string[];
     error?: boolean;
+    describedBy?: string;
     placeholder?: string;
     autoFocus?: boolean;
+    onQueryChange?: (query: string) => void;
+    onSubmit?: (email?: string) => void;
+    searchPeople?: boolean;
 }
 
-const looksLikeEmail = (s: string) => {
+export const looksLikeEmail = (s: string) => {
     if (s.length === 0 || s.length > 254) return false;
     if (s.includes(" ") || s.includes("\t") || s.includes("\n")) return false;
     const at = s.indexOf("@");
@@ -30,14 +34,22 @@ const looksLikeEmail = (s: string) => {
     return dot > at + 1 && dot < s.length - 1;
 };
 
-const PASTE_DELIMITERS = /[,;\n\r\t]+/;
+const EMAIL_LIST_DELIMITERS = /[\s,;]+/;
+const LEADING_WRAPPERS = new Set(["<", "(", '"', "'", "["]);
+const TRAILING_WRAPPERS = new Set([">", ")", '"', "'", "]", ".", ":"]);
 
-const splitPastedEmails = (raw: string): string[] => {
-    if (!PASTE_DELIMITERS.test(raw)) return [];
-    return raw
-        .split(PASTE_DELIMITERS)
-        .map(s => s.trim())
-        .filter(s => s.length > 0);
+const stripWrappers = (token: string): string => {
+    let start = 0;
+    let end = token.length;
+    while (start < end && LEADING_WRAPPERS.has(token[start])) start += 1;
+    while (end > start && TRAILING_WRAPPERS.has(token[end - 1])) end -= 1;
+    return token.slice(start, end);
+};
+const TAG_KEYS = new Set([" ", ",", ";"]);
+
+export const extractEmails = (raw: string): string[] => {
+    const emails = raw.split(EMAIL_LIST_DELIMITERS).map(stripWrappers).filter(looksLikeEmail);
+    return [...new Set(emails)];
 };
 
 const CHIP_GAP_PX = 4;
@@ -69,7 +81,20 @@ function estimateChipWidth(email: string, ctx: CanvasRenderingContext2D): number
     return textWidth + CHIP_PADDING_PX + CHIP_X_BUTTON_PX + CHIP_INNER_GAP_PX;
 }
 
-export const UserMultiTypeahead: FC<UserMultiTypeaheadProps> = ({ id, selectedEmails, onAdd, onRemove, excludeEmails, error = false, placeholder = "Search by email...", autoFocus = false }) => {
+export const UserMultiTypeahead: FC<UserMultiTypeaheadProps> = ({
+    id,
+    selectedEmails,
+    onAdd,
+    onRemove,
+    excludeEmails,
+    error = false,
+    describedBy,
+    placeholder = "Search by email...",
+    autoFocus = false,
+    onQueryChange,
+    onSubmit,
+    searchPeople = true,
+}) => {
     const [isOpen, setIsOpen] = useState(false);
     const [isFocused, setIsFocused] = useState(false);
     const inputRef = useRef<HTMLInputElement>(null);
@@ -80,9 +105,25 @@ export const UserMultiTypeahead: FC<UserMultiTypeaheadProps> = ({ id, selectedEm
     const [visibleCount, setVisibleCount] = useState(selectedEmails.length);
 
     const fullExcludes = useMemo(() => [...excludeEmails, ...selectedEmails], [excludeEmails, selectedEmails]);
-    const { searchQuery, setSearchQuery, activeIndex, setActiveIndex, filteredPeople, pendingFetch } = usePeopleSearchTypeahead({
+    const {
+        searchQuery,
+        setSearchQuery: setTypeaheadQuery,
+        activeIndex,
+        setActiveIndex,
+        filteredPeople,
+        pendingFetch,
+    } = usePeopleSearchTypeahead({
         excludeEmails: fullExcludes,
+        enabled: searchPeople,
     });
+    const [arrowedQuery, setArrowedQuery] = useState<string | null>(null);
+    const setSearchQuery = useCallback(
+        (query: string) => {
+            setTypeaheadQuery(query);
+            onQueryChange?.(query);
+        },
+        [setTypeaheadQuery, onQueryChange]
+    );
 
     const handlePick = useCallback(
         (email: string) => {
@@ -95,51 +136,71 @@ export const UserMultiTypeahead: FC<UserMultiTypeaheadProps> = ({ id, selectedEm
 
     const handlePaste = useCallback(
         (e: ClipboardEvent<HTMLInputElement>) => {
-            const pasted = e.clipboardData.getData("text");
-            const chunks = splitPastedEmails(pasted);
-            if (chunks.length === 0) return;
+            const emails = extractEmails(e.clipboardData.getData("text"));
+            if (emails.length === 0) return;
             e.preventDefault();
             const seen = new Set(selectedEmails);
-            for (const chunk of chunks) {
-                if (looksLikeEmail(chunk) && !seen.has(chunk)) {
-                    onAdd(chunk);
-                    seen.add(chunk);
-                }
+            for (const email of emails) {
+                if (!seen.has(email)) onAdd(email);
             }
             setSearchQuery("");
         },
         [onAdd, selectedEmails, setSearchQuery]
     );
 
+    const showResults = searchPeople && isOpen && searchQuery.length > 0;
+    const suggestionsAreCurrent = showResults && !pendingFetch;
+
+    const handleEnter = useCallback(() => {
+        const typed = searchQuery.trim();
+        const typedEmail = looksLikeEmail(typed) ? typed : undefined;
+        const suggestions = suggestionsAreCurrent ? filteredPeople : [];
+        const exactMatch = suggestions.find(p => p.workEmail.toLowerCase() === typed.toLowerCase())?.workEmail;
+        const highlighted = suggestions[activeIndex]?.workEmail;
+        const pickedWithArrows = arrowedQuery === searchQuery ? highlighted : undefined;
+        const chosen = pickedWithArrows ?? exactMatch ?? typedEmail ?? highlighted;
+        if (!onSubmit) {
+            if (chosen) handlePick(chosen);
+            return;
+        }
+        setIsOpen(false);
+        onSubmit(chosen);
+    }, [searchQuery, suggestionsAreCurrent, filteredPeople, activeIndex, arrowedQuery, onSubmit, handlePick]);
+
+    const keyAction = useCallback(
+        (key: string): (() => void) | undefined => {
+            if (key === "Backspace" && searchQuery === "" && selectedEmails.length > 0) {
+                return () => {
+                    const last = selectedEmails.at(-1);
+                    if (last) onRemove(last);
+                };
+            }
+            if (key === "ArrowDown")
+                return () => {
+                    setArrowedQuery(searchQuery);
+                    setActiveIndex(prev => Math.min(prev + 1, filteredPeople.length - 1));
+                };
+            if (key === "ArrowUp")
+                return () => {
+                    setArrowedQuery(searchQuery);
+                    setActiveIndex(prev => Math.max(prev - 1, 0));
+                };
+            if (TAG_KEYS.has(key) && looksLikeEmail(searchQuery.trim())) return () => handlePick(searchQuery.trim());
+            if (key === "Enter") return handleEnter;
+            if (key === "Escape") return () => setIsOpen(false);
+            return undefined;
+        },
+        [searchQuery, selectedEmails, onRemove, filteredPeople.length, handlePick, setActiveIndex, handleEnter]
+    );
+
     const handleKeyDown = useCallback(
         (e: KeyboardEvent<HTMLInputElement>) => {
-            if (e.key === "Backspace" && searchQuery === "" && selectedEmails.length > 0) {
-                e.preventDefault();
-                const last = selectedEmails.at(-1);
-                if (last) onRemove(last);
-                return;
-            }
-            if (e.key === "ArrowDown") {
-                e.preventDefault();
-                setActiveIndex(prev => Math.min(prev + 1, filteredPeople.length - 1));
-            } else if (e.key === "ArrowUp") {
-                e.preventDefault();
-                setActiveIndex(prev => Math.max(prev - 1, 0));
-            } else if (e.key === "Enter") {
-                e.preventDefault();
-                const active = filteredPeople[activeIndex];
-                const typed = searchQuery.trim();
-                if (active) {
-                    handlePick(active.workEmail);
-                } else if (looksLikeEmail(typed)) {
-                    handlePick(typed);
-                }
-            } else if (e.key === "Escape") {
-                e.preventDefault();
-                setIsOpen(false);
-            }
+            const action = keyAction(e.key);
+            if (!action) return;
+            e.preventDefault();
+            action();
         },
-        [searchQuery, selectedEmails, onRemove, filteredPeople, activeIndex, handlePick, setActiveIndex]
+        [keyAction]
     );
 
     useEffect(() => {
@@ -169,7 +230,6 @@ export const UserMultiTypeahead: FC<UserMultiTypeaheadProps> = ({ id, selectedEm
         setVisibleCount(computeVisibleChipCount(widths, containerWidth));
     }, [selectedEmails, isFocused, containerWidth]);
 
-    const showResults = isOpen && searchQuery.length > 0;
     const listboxId = `user-multi-typeahead-${id}-listbox`;
     const inputId = `user-multi-typeahead-${id}-input`;
 
@@ -251,6 +311,8 @@ export const UserMultiTypeahead: FC<UserMultiTypeaheadProps> = ({ id, selectedEm
                         aria-expanded={showResults}
                         aria-controls={listboxId}
                         aria-autocomplete="list"
+                        aria-invalid={error || undefined}
+                        aria-describedby={describedBy}
                         autoFocus={autoFocus}
                         placeholder={selectedEmails.length === 0 ? placeholder : ""}
                         value={searchQuery}

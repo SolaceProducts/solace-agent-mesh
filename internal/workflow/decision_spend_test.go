@@ -24,6 +24,7 @@ import (
 )
 
 func TestADecisionRowBooksTheVerifiedCallerOverTheUnsignedUserID(t *testing.T) {
+	t.Parallel()
 	const stampedRow, signedRow = "0190c0de-0000-7000-8000-000000000001", "0190c0de-0000-7000-8000-000000000002"
 	cases := []struct {
 		name     string
@@ -58,6 +59,7 @@ func TestADecisionRowBooksTheVerifiedCallerOverTheUnsignedUserID(t *testing.T) {
 }
 
 func TestADecisionRowBooksTheEntrypointTheChainStartedAt(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name  string
 		props a2a.UserProperties
@@ -84,6 +86,7 @@ func TestADecisionRowBooksTheEntrypointTheChainStartedAt(t *testing.T) {
 }
 
 func TestADecisionNodeRunAsAMapTemplateBooksEachCallToItselfUnderTheMapNode(t *testing.T) {
+	t.Parallel()
 	jev := &fakeJev{respond: func(map[string]any) string {
 		return `{"model":"jev-1.13.0","answers":{"privileged":{"type":"noul","noul":0.1}},"usage":{"input_tokens":5,"output_tokens":1}}`
 	}}
@@ -104,6 +107,7 @@ func TestADecisionNodeRunAsAMapTemplateBooksEachCallToItselfUnderTheMapNode(t *t
 }
 
 func TestADecisionTheProviderBilledButFailedStillBooksItsTokens(t *testing.T) {
+	t.Parallel()
 	jev := &fakeJev{respond: func(map[string]any) string {
 		return `{"model":"jev-1.13.0","answers":{"department":{"type":"unheard-of"}},"usage":{"input_tokens":9,"output_tokens":2}}`
 	}}
@@ -159,6 +163,7 @@ func captureSpend(t *testing.T, run *decisionRun) func(t *testing.T, n int) []sp
 }
 
 func TestADecisionOnARegisteredModelIsBookedToTheConfigurationItRanOn(t *testing.T) {
+	t.Parallel()
 	const configID = "0190c0de-0000-7000-8000-0000000000c1"
 	jev := &fakeJev{respond: departmentAnswer("billing", 0.9)}
 	run := newDecisionRun(t, aliasedDecisionWorkflow, jev, true,
@@ -179,6 +184,7 @@ func TestADecisionOnARegisteredModelIsBookedToTheConfigurationItRanOn(t *testing
 }
 
 func TestADecisionIsBookedToTheModelTheProviderReportsElseTheOneItAskedFor(t *testing.T) {
+	t.Parallel()
 	answer := func(model string) func(map[string]any) string {
 		return func(map[string]any) string {
 			return `{` + model + `"answers":{
@@ -205,6 +211,7 @@ func TestADecisionIsBookedToTheModelTheProviderReportsElseTheOneItAskedFor(t *te
 }
 
 func TestADecisionIsBookedToTheModelNamedByItsDecisionProvider(t *testing.T) {
+	t.Parallel()
 	typesafeAlias := withRegistry(t, nil, "jev", func(url string) map[string]any { return registeredDecisionModel(url, "k") })
 	openAIAlias := withRegistry(t, nil, "jev", func(url string) map[string]any { return registeredOpenAIDecisionModel(url, "k") })
 	for name, tc := range map[string]struct {
@@ -235,6 +242,7 @@ func TestADecisionIsBookedToTheModelNamedByItsDecisionProvider(t *testing.T) {
 }
 
 func TestADecisionNodeRunAsALoopBodyBooksEachIterationToItselfUnderTheLoopNode(t *testing.T) {
+	t.Parallel()
 	doc := `
 decision: {api_key: test-key, model: jev-1.13.0}
 output_mapping: {r: "{{poll.output}}"}
@@ -270,6 +278,7 @@ nodes:
 }
 
 func TestADecisionAfterAnApprovalPauseIsBookedToTheOriginTheRunStartedWith(t *testing.T) {
+	t.Parallel()
 	doc := `
 decision: {api_key: test-key, model: jev-1.13.0}
 output_mapping: {r: "{{check.output}}"}
@@ -288,7 +297,6 @@ nodes:
 	paused, _ := newHILInstance(t)
 	w := run.e.instance
 	w.ctx, w.pausedDB, w.pausedRepo = t.Context(), paused.pausedDB, paused.pausedRepo
-	t.Setenv(features.EnvVarName(features.KeyWorkflowToolApprovalEnforcement), "")
 	w.svc.FeatureRegistry().Register(features.Definition{Key: features.KeyWorkflowToolApprovalEnforcement, Default: true})
 	w.hilToolConfigs = gatedCallConfig()
 	w.tools.SetHILConfigs(w.hilToolConfigs)

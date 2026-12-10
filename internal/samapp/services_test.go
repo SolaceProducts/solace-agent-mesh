@@ -19,6 +19,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent/session"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/volume"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/volume/objectvol"
 )
 
 func TestCreateSessionStore_Memory(t *testing.T) {
@@ -242,6 +243,64 @@ func TestCreateVolumeService_Filesystem(t *testing.T) {
 	}
 }
 
+func TestCreateVolumeServiceWithArtifactsSeedsObjectVolumeAndRecordsItsUsage(t *testing.T) {
+	t.Parallel()
+	svc, err := CreateVolumeServiceWithArtifacts(
+		map[string]any{"type": "objectstore", "root": t.TempDir()},
+		map[string]any{"type": "memory"},
+	)
+	if err != nil {
+		t.Fatalf("CreateVolumeServiceWithArtifacts: %v", err)
+	}
+	t.Cleanup(func() { _ = svc.(*volume.FilesystemStore).Close() })
+	source := t.TempDir()
+	if writeErr := os.WriteFile(filepath.Join(source, "report.txt"), []byte("report"), 0o600); writeErr != nil {
+		t.Fatalf("write seed file: %v", writeErr)
+	}
+	id, err := svc.Create(t.Context(), volume.CreateOptions{Name: "seed", UserID: "u", CreatorType: volume.CallerHuman, CopyFromPath: source})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	v, err := svc.Get(t.Context(), id)
+	if err != nil || v.Generation == "" || v.SizeBytes != 6 {
+		t.Errorf("Get = %+v, %v, want an object volume with size 6", v, err)
+	}
+}
+
+func TestCreateVolumeServiceWithArtifactsRefusesAnArtifactServiceWithoutAnObjectStore(t *testing.T) {
+	t.Parallel()
+	svc, err := CreateVolumeServiceWithArtifacts(
+		map[string]any{"type": "objectstore", "root": t.TempDir()},
+		map[string]any{"type": "sql"},
+	)
+	if err == nil || svc != nil {
+		t.Errorf("CreateVolumeServiceWithArtifacts with a sql artifact service = %v, %v, want an error and no service", svc, err)
+	}
+}
+
+func TestVolumeObjectLimitsReadsNumbersFromYAMLAndJSON(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		cfg  map[string]any
+		want objectvol.Limits
+	}{
+		{name: "yaml ints", cfg: map[string]any{"max_volume_files": 10, "max_volume_bytes": 2048}, want: objectvol.Limits{MaxFiles: 10, MaxBytes: 2048}},
+		{name: "int64 values", cfg: map[string]any{"max_volume_files": int64(10), "max_volume_bytes": int64(1 << 40)}, want: objectvol.Limits{MaxFiles: 10, MaxBytes: 1 << 40}},
+		{name: "json numbers", cfg: map[string]any{"max_volume_files": float64(10), "max_volume_bytes": float64(2048)}, want: objectvol.Limits{MaxFiles: 10, MaxBytes: 2048}},
+		{name: "a string means no limit", cfg: map[string]any{"max_volume_files": "10", "max_volume_bytes": "2048"}},
+		{name: "unset means no limit", cfg: map[string]any{}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := VolumeObjectLimits(tc.cfg); got != tc.want {
+				t.Errorf("VolumeObjectLimits(%v) = %+v, want %+v", tc.cfg, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestCreateVolumeService_ListLivesInTheConfiguredDatabase(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "volumes")
 	sharedDatabase := filepath.Join(t.TempDir(), "shared.db")
@@ -299,6 +358,29 @@ func TestCreateVolumeService_PerUserQuotaBytesAccepted(t *testing.T) {
 		})
 	}
 	_ = dir
+}
+
+func TestCreateVolumeService_OnlyTheObjectStoreTypeIsSyncedByTheToolRuntime(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		svcType string
+		want    bool
+	}{
+		{svcType: VolumeServiceTypeObjectStore, want: true},
+		{svcType: "filesystem", want: false},
+		{svcType: "memory", want: false},
+	} {
+		t.Run(tc.svcType, func(t *testing.T) {
+			t.Parallel()
+			svc, err := CreateVolumeService(map[string]any{"type": tc.svcType, "root": t.TempDir()})
+			if err != nil {
+				t.Fatalf("CreateVolumeService %s: %v", tc.svcType, err)
+			}
+			if got := volume.ObjectStoreBacked(svc); got != tc.want {
+				t.Errorf("ObjectStoreBacked(%s) = %v, want %v", tc.svcType, got, tc.want)
+			}
+		})
+	}
 }
 
 func TestVolumeServiceConfigEnabled(t *testing.T) {

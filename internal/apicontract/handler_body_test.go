@@ -11,10 +11,13 @@ import (
 	"errors"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type uploadWidgetRequest struct {
@@ -178,5 +181,129 @@ func TestWriteBodyReadError_TooLargeIs413(t *testing.T) {
 	expectStatus(t, rec, http.StatusRequestEntityTooLarge)
 	if decodeError(t, rec).Message != MsgBodyTooLarge {
 		t.Errorf("message %s", rec.Body.String())
+	}
+}
+
+func streamedFileServer(t *testing.T, file func() StreamedFile) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	Mount(mux, "", []Route{{Method: http.MethodGet, Path: "/export",
+		Handler: Handle(func(context.Context, struct{}) (StreamedFile, error) { return file(), nil }, "Unable to export")}},
+		func(_ Route, next http.HandlerFunc) http.HandlerFunc { return next }, nil)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestHandle_StreamedFileAnnouncesItsTrailersAndSendsThemAfterTheFile(t *testing.T) {
+	srv := streamedFileServer(t, func() StreamedFile {
+		return StreamedFile{ContentType: "text/csv", Filename: "my export.csv",
+			Headers:  map[string]string{"Content-Type": "text/html", "X-Rows-Estimate": "2"},
+			Trailers: []string{"X-Rows"},
+			Write: func(w io.Writer, flush func()) (map[string]string, error) {
+				_, err := io.WriteString(w, "a,b\n")
+				flush()
+				return map[string]string{"X-Rows": "1"}, err
+			}}
+	})
+
+	resp, err := srv.Client().Get(srv.URL + "/export")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	_, announced := resp.Trailer["X-Rows"]
+	body, err := io.ReadAll(resp.Body)
+
+	if err != nil || string(body) != "a,b\n" || !announced || resp.Trailer.Get("X-Rows") != "1" {
+		t.Errorf("body %q (error %v), X-Rows announced %v and sent as %q; want the file, then trailer 1", body, err, announced, resp.Trailer.Get("X-Rows"))
+	}
+	for header, want := range map[string]string{
+		"Content-Type":            "text/csv",
+		"Content-Disposition":     "attachment; filename*=UTF-8''my%20export.csv",
+		"X-Content-Type-Options":  "nosniff",
+		"Content-Security-Policy": "sandbox",
+		"X-Rows-Estimate":         "2",
+	} {
+		if got := resp.Header.Get(header); got != want {
+			t.Errorf("%s = %q, want %q, since a route's own headers never override the file headers", header, got, want)
+		}
+	}
+}
+
+func TestHandle_AStreamedFileThatFailsPartwayBreaksTheTransfer(t *testing.T) {
+	srv := streamedFileServer(t, func() StreamedFile {
+		return StreamedFile{ContentType: "text/csv", Filename: "x.csv", Trailers: []string{"X-Rows"},
+			Write: func(w io.Writer, flush func()) (map[string]string, error) {
+				_, _ = io.WriteString(w, "a,b\n")
+				flush()
+				return nil, errors.New("statement timeout")
+			}}
+	})
+
+	resp, err := srv.Client().Get(srv.URL + "/export")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	_, readErr := io.ReadAll(resp.Body)
+
+	if resp.StatusCode != http.StatusOK || readErr == nil || resp.Trailer.Get("X-Rows") != "" {
+		t.Errorf("status %d, read error %v, X-Rows %q; want 200, a broken transfer and no trailer", resp.StatusCode, readErr, resp.Trailer.Get("X-Rows"))
+	}
+}
+
+func TestHandle_AStreamedFileIsNotBuiltForAHeadRequest(t *testing.T) {
+	var built atomic.Int32
+	srv := streamedFileServer(t, func() StreamedFile {
+		built.Add(1)
+		return StreamedFile{ContentType: "text/csv", Filename: "x.csv",
+			Write: func(io.Writer, func()) (map[string]string, error) { return nil, nil }}
+	})
+
+	resp, err := srv.Client().Head(srv.URL + "/export")
+	if err != nil {
+		t.Fatalf("head: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	if resp.StatusCode != http.StatusMethodNotAllowed || resp.Header.Get("Allow") != http.MethodGet || built.Load() != 0 {
+		t.Errorf("HEAD answered %d with Allow %q and built the file %d times; want 405, GET and never", resp.StatusCode, resp.Header.Get("Allow"), built.Load())
+	}
+}
+
+func TestHandle_AStreamedFileWriteFailsWhenTheClientStopsReading(t *testing.T) {
+	writeErr := make(chan error, 1)
+	srv := streamedFileServer(t, func() StreamedFile {
+		return StreamedFile{ContentType: "text/csv", Filename: "x.csv", StallTimeout: 100 * time.Millisecond,
+			Write: func(w io.Writer, _ func()) (map[string]string, error) {
+				chunk := bytes.Repeat([]byte("a"), 64<<10)
+				for range 4096 {
+					if _, err := w.Write(chunk); err != nil {
+						writeErr <- err
+						return nil, err
+					}
+				}
+				writeErr <- nil
+				return nil, nil
+			}}
+	})
+	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	if _, err := io.WriteString(conn, "GET /export HTTP/1.1\r\nHost: test\r\n\r\n"); err != nil {
+		t.Fatalf("send request: %v", err)
+	}
+
+	select {
+	case err := <-writeErr:
+		if err == nil {
+			t.Error("a client that never read took the whole file, want a write that fails once it stalls")
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("a write to a client that stopped reading never failed")
 	}
 }

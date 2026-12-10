@@ -122,6 +122,88 @@ properties:
     x-sam-system: true
     default: false
 
+  agent_memory:
+    type: object
+    x-sam-feature: agent_memory
+    additionalProperties: false
+    description: >-
+      What the agent remembers about each user across sessions, behind the
+      agent_memory feature flag. Memory stays off until enabled is true. A bare
+      or empty key is read as unset.
+    properties:
+      enabled:
+        type: boolean
+        default: false
+        description: Turn memory on for this agent. Off by default.
+      digest_max_chars:
+        type: integer
+        minimum: 0
+        maximum: 1000000000
+        description: Largest summary of a user's notes read at the start of a session, in characters. 0 uses the default.
+      max_entries:
+        type: integer
+        minimum: 0
+        maximum: 1000000000
+        description: Most notes kept for one user or project. 0 uses the default.
+      max_total_chars:
+        type: integer
+        minimum: 0
+        maximum: 1000000000
+        description: Most characters across the notes of one user or project. 0 uses the default.
+      max_entry_chars:
+        type: integer
+        minimum: 0
+        maximum: 1000000000
+        description: Longest single note, in characters. 0 uses the default.
+      search_min_score:
+        type: number
+        minimum: 0
+        description: Lowest similarity score a note needs to come back from a search. 0 uses the default.
+      recall_limit:
+        type: integer
+        minimum: 0
+        maximum: 1000000000
+        description: Most notes recalled for each new message. Unset uses the default and 0 turns recall off.
+      decision:
+        type: object
+        additionalProperties: false
+        required: [model_alias]
+        description: A screening model that checks what the agent saves and recalls.
+        properties:
+          model_alias:
+            type: string
+            minLength: 1
+            description: Name of the model, as listed on the Models page, that makes the decisions.
+          min_confidence:
+            type: number
+            minimum: 0
+            maximum: 1
+            description: Lowest confidence, from 0 to 1, that the model needs to approve a save. 0 uses the default.
+          screen_saves:
+            type: boolean
+            default: true
+            description: Check every note the agent saves.
+          filter_recall:
+            type: boolean
+            default: true
+            description: Drop recalled notes the model judges unrelated.
+      pipeline:
+        type: object
+        additionalProperties: false
+        description: Which background passes learn notes from conversations.
+        properties:
+          background:
+            type: boolean
+            default: false
+            description: Learn notes from a session after it has been idle for a while.
+          pre_compaction:
+            type: boolean
+            default: false
+            description: Learn notes from the part of a conversation that compaction is about to summarise.
+          instructions:
+            type: string
+            description: Extra guidance for the extraction model about what is worth keeping.
+
   # --- Agent Card (public identity for discovery) ---
   # Required: every agent needs an agent_card to be discoverable by the gateway.
   # Without it the agent is invisible to users and other agents.
@@ -410,6 +492,17 @@ properties:
           enum: [static, auto_create, prompt_user]
         volume_id: { type: string }
         ttl: { type: string }
+        lifetime:
+          type: string
+          enum: [run]
+          description: "auto_create only. run: in a workflow run, one volume per user, run and slot, shared by every agent node in the run; outside a workflow run the slot behaves as a plain auto_create slot."
+        prompt_message:
+          type: string
+          description: "For provision: prompt_user, the text above the volume picker. Defaults to 'Select a volume for \"<name>\"'."
+        allow_exec:
+          type: boolean
+          default: false
+          description: "Whether tools may run programs stored on this volume."
 
 # --- Examples ---
 # Minimal agent (agent_card is required for discovery):

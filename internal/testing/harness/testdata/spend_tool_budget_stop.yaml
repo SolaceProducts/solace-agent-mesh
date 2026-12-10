@@ -1,0 +1,40 @@
+test_case_id: "spend_tool_budget_stop_001"
+description: "The mesh budget is spent while TestAgent's first call is in flight, so describe_image's own call is refused before the model."
+tags: ["spend", "budget", "image_tools"]
+skip_intermediate_events: true
+
+setup_artifacts:
+  - filename: "test_image.png"
+    mime_type: "image/png"
+    content_base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/wcAAwAB/epv2AAAAABJRU5ErkJggg=="
+
+gateway_input:
+  target_agent_name: "TestAgent"
+  user_identity: "spend_user@example.com"
+  prompt:
+    parts:
+      - text: "Describe the image test_image.png"
+
+llm_interactions:
+  - static_response:
+      choices:
+        - message:
+            role: "assistant"
+            tool_calls:
+              - id: "call_describe_image"
+                type: "function"
+                function:
+                  name: "describe_image"
+                  arguments: '{"input_image": "test_image.png"}'
+      usage: {prompt_tokens: 100, completion_tokens: 11, total_tokens: 111}
+
+  - static_response:
+      choices:
+        - message:
+            role: "assistant"
+            content: "This description must never be produced."
+      usage: {prompt_tokens: 200, completion_tokens: 22, total_tokens: 222}
+
+expected_gateway_output:
+  - type: "error"
+    error_message_contains: "usage budget is used up until"

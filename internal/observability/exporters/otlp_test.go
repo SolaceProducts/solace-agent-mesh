@@ -141,6 +141,8 @@ func TestStripScheme(t *testing.T) {
 		{"http://localhost:4317", "localhost:4317"},
 		{"https://otlp.example.com:4317/", "otlp.example.com:4317"},
 		{"localhost:4317", "localhost:4317"},
+		{"HTTPS://otlp.example.com:4317", "otlp.example.com:4317"},
+		{"Http://localhost:4317", "localhost:4317"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.in, func(t *testing.T) {

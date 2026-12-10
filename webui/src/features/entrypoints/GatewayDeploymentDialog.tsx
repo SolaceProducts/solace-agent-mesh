@@ -18,7 +18,7 @@ import { MessageBanner } from "@/common";
 import { DOC_LINKS } from "@/utils";
 
 import { googleChatPullsEvents } from "./customEndpoint";
-import { googleChatWebhookUrl } from "./googleChat/endpoint";
+import { googleChatExternalBase, googleChatWebhookUrl } from "./googleChat/endpoint";
 import { TeamsWebhookUrlSection } from "./TeamsWebhookUrlSection";
 import { DEPLOYMENT_TIME_MESSAGE, GATEWAY_ENDPOINT_COPIED_MESSAGE, TEAMS_CONFIG_DOCS_URL } from "./utils/teams";
 import { WHATSAPP_CONFIG_DOCS_URL } from "./utils/whatsapp";
@@ -28,7 +28,7 @@ const BANNER_DISMISSED_KEY = "gatewayDeploymentBannerDismissed";
 function GoogleChatDeployMessage({ gateway }: Readonly<{ gateway: Gateway }>) {
     const { googleChatEndpointBase } = useConfigContext();
     const { addNotification } = useChatContext();
-    const webhookUrl = googleChatWebhookUrl(gateway, googleChatEndpointBase || globalThis.location.origin);
+    const webhookUrl = googleChatWebhookUrl(gateway, googleChatExternalBase(googleChatEndpointBase));
     return (
         <div className="flex flex-col gap-4 text-sm leading-relaxed text-(--primary-text-wMain)">
             <p>Ensure the webhook URL is configured in Google Chat before deploying.</p>

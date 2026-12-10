@@ -22,6 +22,7 @@ type MintClaims struct {
 	Scopes         []string
 	Provider       string
 	PlatformUserID string
+	AuthMethod     string
 }
 
 type SATClaims struct {
@@ -36,6 +37,7 @@ type SATClaims struct {
 	Expiry         int64    `json:"exp"`
 	Issuer         string   `json:"iss"`
 	PlatformUserID string   `json:"platform_user_id"`
+	AuthMethod     string   `json:"auth_method"`
 }
 
 func MintSAMToken(signer *trust.Signer, claims MintClaims, ttl time.Duration) (string, error) {
@@ -52,6 +54,7 @@ func MintSAMToken(signer *trust.Signer, claims MintClaims, ttl time.Duration) (s
 		Scopes:         claims.Scopes,
 		TTL:            ttl,
 		PlatformUserID: claims.PlatformUserID,
+		AuthMethod:     claims.AuthMethod,
 	})
 	if err != nil {
 		return "", fmt.Errorf("sign SAM token: %w", err)
@@ -71,6 +74,9 @@ func ValidateSAMToken(tokenStr string, signer *trust.Signer) (*SATClaims, error)
 	if err != nil {
 		return nil, fmt.Errorf("validate SAM token: %w", err)
 	}
+	if getStringClaim(mapClaims, "sub") == "" {
+		return nil, fmt.Errorf("validate SAM token: missing sub claim")
+	}
 
 	claims := &SATClaims{
 		Subject:        getStringClaim(mapClaims, "sub"),
@@ -78,6 +84,7 @@ func ValidateSAMToken(tokenStr string, signer *trust.Signer) (*SATClaims, error)
 		Name:           getStringClaim(mapClaims, "name"),
 		Issuer:         getStringClaim(mapClaims, "iss"),
 		PlatformUserID: getStringClaim(mapClaims, trust.ClaimPlatformUserID),
+		AuthMethod:     getStringClaim(mapClaims, "auth_method"),
 	}
 
 	if jti, ok := mapClaims["jti"].(string); ok {
@@ -140,6 +147,9 @@ func parseSAMTokenClaims(parser *jwt.Parser, tokenStr string, signer *trust.Sign
 	})
 	if err != nil {
 		return nil, err
+	}
+	if typ, _ := token.Header["typ"].(string); typ == trust.StateJWTType {
+		return nil, fmt.Errorf("OAuth state token is not a SAM token")
 	}
 	mapClaims, ok := token.Claims.(jwt.MapClaims)
 	if !ok {

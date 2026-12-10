@@ -29,7 +29,7 @@ func newV2ScheduledArtifacts(t *testing.T, namespace string) *v2ScheduledArtifac
 	fx := seedScheduledArtifact(t, h, artSvc, schedArtTestOwner, namespace,
 		schedArtTestFilename, []byte(schedArtTestPayload))
 	mux := http.NewServeMux()
-	apicontract.Mount(mux, chatv2.Prefix, h.chatV2Routes(), chatV2Guard, nil)
+	apicontract.Mount(mux, chatv2.Prefix, h.chatV2Routes(), chatV2Guard(originPolicy{}), nil)
 	return &v2ScheduledArtifacts{t: t, fx: fx, mux: mux}
 }
 

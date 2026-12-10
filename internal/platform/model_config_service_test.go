@@ -137,6 +137,49 @@ func TestModelConfigService_Create_RejectsCRLFHeader(t *testing.T) {
 	}
 }
 
+func TestModelConfigService_Update_RemovesASavedSettingThatReadsFromTheServer(t *testing.T) {
+	svc := newTestModelConfigService(t)
+	ctx := context.Background()
+	created, err := svc.Create(ctx, CreateModelConfigRequest{
+		Alias: "stale-file-key", Provider: "openai", ModelName: "gpt-4", APIBase: "https://llm.example.com/v1",
+		AuthConfig: map[string]any{"type": "apikey", "api_key": "sk-saved"},
+	}, "testuser")
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	mc, err := svc.repo.GetByID(ctx, created.ID)
+	if err != nil || mc == nil {
+		t.Fatalf("load the saved model: %v", err)
+	}
+	mc.ModelAuthConfig = `{"type":"apikey","api_key":"sk-saved","api_key_file":"/etc/secrets/openai"}`
+	mc.ModelParams = `{"temperature":0.2,"endpoint":"env.SAM_TEST_STALE_ENDPOINT"}`
+	if err = svc.repo.Update(ctx, mc); err != nil {
+		t.Fatalf("plant the stale settings: %v", err)
+	}
+
+	description := "edited"
+	_, err = svc.Update(ctx, created.ID, UpdateModelConfigRequest{Description: &description,
+		ModelParams: map[string]any{"temperature": 0.2, "endpoint": "env.SAM_TEST_STALE_ENDPOINT"}}, "testuser")
+
+	if err != nil {
+		t.Fatalf("an update that sends back the saved settings was refused: %v", err)
+	}
+	saved, err := svc.repo.GetByID(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if left := ModelHostReadPaths(decodeSettings(saved.ModelAuthConfig), decodeSettings(saved.ModelParams)); len(left) > 0 {
+		t.Errorf("the update kept %v", left)
+	}
+	if auth := decodeSettings(saved.ModelAuthConfig); auth["api_key"] != "sk-saved" {
+		t.Errorf("the update lost the saved key: %v", auth)
+	}
+	_, err = svc.Update(ctx, created.ID, UpdateModelConfigRequest{ModelParams: map[string]any{"endpoint": "env.SAM_TEST_OTHER_ENDPOINT"}}, "testuser")
+	if _, refused := errors.AsType[*ValidationError](err); !refused {
+		t.Errorf("err = %v, want a new setting that reads from the server refused", err)
+	}
+}
+
 func TestModelConfigService_Update_RejectsCRLFHeader(t *testing.T) {
 	svc := newTestModelConfigService(t)
 	ctx := context.Background()

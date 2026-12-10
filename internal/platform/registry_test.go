@@ -8,6 +8,7 @@ package platform
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -503,5 +504,33 @@ func TestAgentRegistry_RuntimeProblems_UnionAcrossInstances(t *testing.T) {
 	}
 	if got := r.RuntimeProblems("agent_missing"); got != nil {
 		t.Errorf("RuntimeProblems(unknown) = %v, want nil", got)
+	}
+}
+
+func TestAgentRegistry_LinkAgentRuntimeProblems(t *testing.T) {
+	t.Parallel()
+	const name = "agent_0190a1b2_c3d4_7e5f_8a9b_0c1d2e3f4a5b"
+	card := a2a.AgentCard{Name: name, URL: "solace:" + name}
+	for label, tc := range map[string]struct {
+		publishers []string
+		wantInUse  bool
+	}{
+		"published by its entrypoint":                {publishers: []string{a2a.LinkAgentInstanceID(name)}},
+		"not published at all":                       {},
+		"published only by another agent":            {publishers: []string{"native-7f9c"}, wantInUse: true},
+		"published by its entrypoint and by another": {publishers: []string{a2a.LinkAgentInstanceID(name), "native-7f9c"}},
+	} {
+		t.Run(label, func(t *testing.T) {
+			t.Parallel()
+			r := NewAgentRegistry()
+			for _, id := range tc.publishers {
+				r.AddOrUpdateInstance(card, id)
+			}
+			problems := r.LinkAgentRuntimeProblems(name)
+			inUse := slices.ContainsFunc(problems, func(p Problem) bool { return p.ID == LinkAgentNameInUseProblemID })
+			if inUse != tc.wantInUse {
+				t.Fatalf("name-in-use problem reported = %v, want %v: %+v", inUse, tc.wantInUse, problems)
+			}
+		})
 	}
 }

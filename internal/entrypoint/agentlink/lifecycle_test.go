@@ -56,6 +56,7 @@ func promptAndPeerCallEnd(t *testing.T, c *client) {
 }
 
 func TestATaskThatExpiresLetsGoOfItsPeerCallsPromptsAndSequence(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	requests, peerID := openWork(t, r, c)
@@ -75,6 +76,7 @@ func TestATaskThatExpiresLetsGoOfItsPeerCallsPromptsAndSequence(t *testing.T) {
 }
 
 func TestACancelledTaskCancelsItsPeerCallsAndPromptsAtOnceAndTheAgentMayStillAnswer(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	requests, peerID := openWork(t, r, c)
@@ -99,6 +101,7 @@ func TestACancelledTaskCancelsItsPeerCallsAndPromptsAtOnceAndTheAgentMayStillAns
 }
 
 func TestAStalledStatusPublishDoesNotHoldTheConnection(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.adapter.publishWait = 200 * time.Millisecond
 	r.taskOn(c, "T1", nil)
@@ -109,6 +112,7 @@ func TestAStalledStatusPublishDoesNotHoldTheConnection(t *testing.T) {
 }
 
 func TestACancelWhileTheStoppedAgentHasNoConnectionReleasesTheTaskAndReachesItsNextConnection(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	requests, peerID := openWork(t, r, c)
@@ -133,6 +137,7 @@ func TestACancelWhileTheStoppedAgentHasNoConnectionReleasesTheTaskAndReachesItsN
 }
 
 func TestACancelForAnAgentWithNoConsumingConnectionIsAppliedAtOnce(t *testing.T) {
+	t.Parallel()
 	for name, newRig := range map[string]func(*testing.T) *rig{
 		"queue kept bound":     func(t *testing.T) *rig { return newRig(t, nil, nil) },
 		"queue let go of idle": newRigReleasing,
@@ -216,6 +221,7 @@ func TestATaskCancelledWhileNoConnectionHeldItIsAnsweredCancelledAndNeverDeliver
 }
 
 func TestATaskTakenOnANewConnectionBeforeItsCancelArrivesIsCancelledThere(t *testing.T) {
+	t.Parallel()
 	bothRigs(t, func(t *testing.T, r *rig) {
 		c := r.connect()
 		r.consume(c)
@@ -229,6 +235,7 @@ func TestATaskTakenOnANewConnectionBeforeItsCancelArrivesIsCancelledThere(t *tes
 }
 
 func TestTheQueuesCopyOfACancelAlreadyAppliedFromTheRequestTopicIsNotSentAgain(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	for _, taskID := range []string{"T1", "T2"} {
 		r.submit(taskID, "tok:alice:"+taskID, nil)
@@ -254,6 +261,7 @@ func TestTheQueuesCopyOfACancelAlreadyAppliedFromTheRequestTopicIsNotSentAgain(t
 }
 
 func TestACancelNamesItsTaskInParamsIDAsANativeAgentReadsIt(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	body, _ := json.Marshal(a2a.NewRequest("cancel-request-1", methodCancel, map[string]any{"id": "T1"}))
@@ -303,6 +311,7 @@ func waitingTask(t *testing.T, r *rig, c *client, taskID string) {
 }
 
 func TestATaskWaitingForAConnectionWhenSAMStopsTheAgentIsRefusedAsStopped(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	answers := r.listen(responseTopic("T1"))
 	waitingTask(t, r, c, "T1")
@@ -323,6 +332,7 @@ func TestATaskWaitingForAConnectionWhenSAMStopsTheAgentIsRefusedAsStopped(t *tes
 }
 
 func TestATaskCancelledWhileItWaitsForAConnectionIsAnsweredCancelledAndNeverSent(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	c1 := r.connect()
 	r.consume(c1)
@@ -353,6 +363,7 @@ func TestATaskCancelledWhileItWaitsForAConnectionIsAnsweredCancelledAndNeverSent
 }
 
 func TestATaskThatWaitedIsCheckedAgainstTheDescriptionCurrentWhenItIsDelivered(t *testing.T) {
+	t.Parallel()
 	t.Run("required scopes", func(t *testing.T) {
 		r := newRig(t, nil, scopeAuthorizer{})
 		c := r.connect()
@@ -377,6 +388,7 @@ func TestATaskThatWaitedIsCheckedAgainstTheDescriptionCurrentWhenItIsDelivered(t
 }
 
 func TestATaskDeliveredAgainAfterItsResultWasPublishedIsAcknowledgedAndNotSent(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	answers := r.listen(responseTopic("T1"))
 	r.taskOn(c, "T1", nil)
@@ -389,6 +401,7 @@ func TestATaskDeliveredAgainAfterItsResultWasPublishedIsAcknowledgedAndNotSent(t
 }
 
 func TestARequestDrivenAgentIsWokenAgainForATaskHeldWhileItsLastConnectionLeft(t *testing.T) {
+	t.Parallel()
 	r, wakes := wakeRig(t)
 	c := r.connect()
 	r.consume(c)
@@ -403,6 +416,7 @@ func TestARequestDrivenAgentIsWokenAgainForATaskHeldWhileItsLastConnectionLeft(t
 }
 
 func TestACancelForATaskOnAConnectionIsAppliedWhileAnotherTaskWaits(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	r.taskOn(c, "T1", nil)
 	waitingTask(t, r, c, "T2")
@@ -413,6 +427,7 @@ func TestACancelForATaskOnAConnectionIsAppliedWhileAnotherTaskWaits(t *testing.T
 }
 
 func TestATaskBoundBeforeAStopReachesTheAgentBeforeTheStopsControl(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	s := r.adapter.agent(agentName)
 	var once sync.Once
@@ -454,6 +469,7 @@ func TestACancelledTaskWaitingForAConnectionIsAnsweredCancelledAtOnce(t *testing
 }
 
 func TestAStoppedAgentsTaskDeliveredAgainAfterItsResultIsAcknowledgedWithoutARefusal(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	answers := r.listen(responseTopic("T1"))
 	r.taskOn(c, "T1", nil)
@@ -480,6 +496,7 @@ func (a countingScopes) AuthorizeAgentScopes(ctx context.Context, identity *auth
 }
 
 func TestAnIdenticalDescribeWhileATaskIsDeliveredDoesNotAuthorizeItAgain(t *testing.T) {
+	t.Parallel()
 	var c *client
 	checks := &atomic.Int32{}
 	described := map[string]any{"type": typeDescribe, "agent": map[string]any{"requiredScopes": []any{"agent:claims:use"}}}
@@ -498,6 +515,7 @@ func TestAnIdenticalDescribeWhileATaskIsDeliveredDoesNotAuthorizeItAgain(t *test
 }
 
 func TestAStoppedLinkRefusesToStartAgainInPlace(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, nil, nil)
 	if err := r.core.Stop(t.Context()); err != nil {
 		t.Fatal(err)
@@ -508,6 +526,7 @@ func TestAStoppedLinkRefusesToStartAgainInPlace(t *testing.T) {
 }
 
 func TestALinkStoppedBeforeItStartedRefusesToStart(t *testing.T) {
+	t.Parallel()
 	adapter, err := New(map[string]any{"agents": []any{map[string]any{"name": agentName, "token_sha256": digest(token)}}})
 	if err != nil {
 		t.Fatal(err)

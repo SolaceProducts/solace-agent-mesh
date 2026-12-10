@@ -349,7 +349,7 @@ func (r *ApplyResult) Results() []ApplyOpResult {
 	}
 	if o := r.SystemUsers; o != nil {
 		out = outcomeView[systemUserOpResult]{o.Kind, o.Created, o.Updated, o.Deleted, o.Skipped, o.Failures,
-			func(x systemUserOpResult) (string, string, error) { return x.Op.Name, "", x.Err }}.appendTo(out)
+			func(x systemUserOpResult) (string, string, error) { return x.Op.Name, x.Verb, x.Err }}.appendTo(out)
 	}
 	return appendPlatformResults(out, r)
 }

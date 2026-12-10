@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -51,9 +52,12 @@ type SharedLinkResponse struct {
 	RequireAuthentication bool     `json:"requireAuthentication"`
 	AllowedDomains        []string `json:"allowedDomains"`
 	AccessType            string   `json:"accessType"`
+	GeneralAccess         string   `json:"generalAccess"`
 	CreatedTime           string   `json:"createdAt"`
 	SnapshotTime          string   `json:"snapshotTime"`
 	ShareURL              string   `json:"shareUrl"`
+
+	HasUnsharedMessages *bool `json:"hasUnsharedMessages,omitempty"`
 }
 
 type ShareLinkItem struct {
@@ -64,6 +68,7 @@ type ShareLinkItem struct {
 	RequireAuthentication bool     `json:"requireAuthentication"`
 	AllowedDomains        []string `json:"allowedDomains"`
 	AccessType            string   `json:"accessType"`
+	GeneralAccess         string   `json:"generalAccess"`
 	CreatedTime           string   `json:"createdAt"`
 	MessageCount          int      `json:"messageCount"`
 }
@@ -71,11 +76,13 @@ type ShareLinkItem struct {
 type CreateShareLinkRequest struct {
 	RequireAuthentication bool     `json:"requireAuthentication"`
 	AllowedDomains        []string `json:"allowedDomains,omitempty"`
+	GeneralAccess         string   `json:"generalAccess,omitempty"`
 }
 
 type UpdateShareLinkRequest struct {
 	RequireAuthentication *bool     `json:"requireAuthentication"`
 	AllowedDomains        *[]string `json:"allowedDomains"`
+	GeneralAccess         *string   `json:"generalAccess"`
 }
 
 type ForkSharedChatResponse struct {
@@ -90,21 +97,27 @@ type AddShareUserRequest struct {
 }
 
 type BatchAddShareUsersRequest struct {
-	Shares []AddShareUserRequest `json:"shares"`
+	Shares        []AddShareUserRequest `json:"shares"`
+	GeneralAccess string                `json:"generalAccess,omitempty"`
 }
 
 type SharedLinkUserInfo struct {
+	ID                  string  `json:"id"`
 	UserEmail           string  `json:"userEmail"`
 	AccessLevel         string  `json:"accessLevel"`
 	AddedAt             string  `json:"addedAt"`
 	OriginalAccessLevel *string `json:"originalAccessLevel"`
 	OriginalAddedAt     *string `json:"originalAddedAt"`
+
+	HasUnsharedMessages *bool `json:"hasUnsharedMessages,omitempty"`
 }
 
 type ShareUsersResponse struct {
-	ID         string               `json:"id"`
-	OwnerEmail string               `json:"ownerEmail"`
-	Users      []SharedLinkUserInfo `json:"users"`
+	ID            string               `json:"id"`
+	OwnerEmail    string               `json:"ownerEmail"`
+	Users         []SharedLinkUserInfo `json:"users"`
+	GeneralAccess string               `json:"generalAccess"`
+	CanManage     bool                 `json:"canManage"`
 }
 
 type BatchAddShareUsersResponse struct {
@@ -160,27 +173,45 @@ type SharedArtifactInfo struct {
 }
 
 type SharedSessionView struct {
-	ID           string               `json:"id"`
-	Title        string               `json:"title"`
-	CreatedTime  string               `json:"createdAt"`
-	AccessType   string               `json:"accessType"`
-	Tasks        []map[string]any     `json:"tasks"`
-	Artifacts    []SharedArtifactInfo `json:"artifacts"`
-	TaskEvents   map[string]any       `json:"taskEvents"`
-	IsOwner      bool                 `json:"isOwner"`
-	SessionID    *string              `json:"sessionId"`
-	SnapshotTime *string              `json:"snapshotTime"`
+	ID            string               `json:"id"`
+	Title         string               `json:"title"`
+	OwnerEmail    string               `json:"ownerEmail"`
+	CreatedTime   string               `json:"createdAt"`
+	AccessType    string               `json:"accessType"`
+	GeneralAccess string               `json:"generalAccess"`
+	Tasks         []map[string]any     `json:"tasks"`
+	Artifacts     []SharedArtifactInfo `json:"artifacts"`
+	TaskEvents    map[string]any       `json:"taskEvents"`
+	IsOwner       bool                 `json:"isOwner"`
+	SessionID     *string              `json:"sessionId"`
+	SnapshotTime  *string              `json:"snapshotTime"`
+	RevocationID  string               `json:"revocationId"`
+
+	HasUnsharedMessages *bool                   `json:"hasUnsharedMessages,omitempty"`
+	PreviewOf           *SharedSessionPreviewOf `json:"previewOf,omitempty"`
+}
+
+type SharedSessionPreviewOf struct {
+	ID        string `json:"id"`
+	UserEmail string `json:"userEmail"`
 }
 
 const (
 	errShareLinkNotFound = "Share link not found"
 	errInternal          = "internal error"
 	errAccessDenied      = "Access denied"
+	errNoChatAccess      = "You don't have access to this chat"
+
+	errOnlyOwnerUpdatesSnapshot = "Only the owner can update the snapshot"
+	errUnknownChatAccessLevel   = "accessLevel must be \"resource_viewer\" or \"resource_editor\""
+	errBadGeneralAccess         = "generalAccess must be \"invited\" or \"organization\""
 
 	headerWWWAuthenticate = "WWW-Authenticate"
 	wwwAuthenticateBearer = "Bearer"
 
 	errShareUserNotFound = "Share user not found"
+
+	previewInviteeParam = "viewer"
 
 	notifySourceChatShare = "chat_share"
 
@@ -229,12 +260,12 @@ func (h *shareLinkHandler) enforceShareAccess(w http.ResponseWriter, r *http.Req
 	}
 	msg := errAccessDenied
 	switch reason {
-	case "domain_mismatch":
+	case accessReasonDomainMismatch:
 		msg = "Access restricted to authorized domains"
-	case "invalid_email":
+	case accessReasonInvalidEmail:
 		msg = "Invalid email format"
-	case "not_shared_with_user":
-		msg = errAccessDenied
+	case accessReasonNotShared:
+		msg = errNoChatAccess
 	}
 	writeError(w, http.StatusForbidden, msg)
 	return false
@@ -269,6 +300,10 @@ func recipientKeyFromContext(ctx context.Context) string {
 		return key
 	}
 	return normalizeEmail(userID)
+}
+
+func shareOwnerEmail(ownerUserID string) string {
+	return ownerUserID
 }
 
 func titleOrUntitled(t *string) string {
@@ -312,7 +347,7 @@ func linkSnapshotTime(s *store.SharedLink) int64 {
 	return s.SnapshotTime
 }
 
-func sharedLinkToResponse(s *store.SharedLink, hasSharedUsers bool, r *http.Request) SharedLinkResponse {
+func sharedLinkToResponse(s *store.SharedLink, r *http.Request) SharedLinkResponse {
 	return SharedLinkResponse{
 		ID:                    s.ShareID,
 		SessionID:             s.SessionID,
@@ -320,7 +355,8 @@ func sharedLinkToResponse(s *store.SharedLink, hasSharedUsers bool, r *http.Requ
 		IsPublic:              s.IsPublic,
 		RequireAuthentication: s.RequireAuthentication,
 		AllowedDomains:        s.GetAllowedDomainsList(),
-		AccessType:            s.GetAccessType(hasSharedUsers),
+		AccessType:            s.GetAccessType(),
+		GeneralAccess:         s.GeneralAccessOrDefault(),
 		CreatedTime:           epochMsToISO8601(s.CreatedTime),
 		SnapshotTime:          epochMsToISO8601(linkSnapshotTime(s)),
 		ShareURL:              buildShareURL(s.ShareID, r),
@@ -329,6 +365,7 @@ func sharedLinkToResponse(s *store.SharedLink, hasSharedUsers bool, r *http.Requ
 
 func sharedLinkUserToInfo(u *store.SharedLinkUser) SharedLinkUserInfo {
 	return SharedLinkUserInfo{
+		ID:                  u.ID,
 		UserEmail:           u.UserEmail,
 		AccessLevel:         u.AccessLevel,
 		AddedAt:             epochMsToISO8601(u.AddedAt),
@@ -418,23 +455,27 @@ func (h *shareLinkHandler) handleCreate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if existing != nil {
-		hasUsers, _ := h.linkUserRepo.HasAny(r.Context(), existing.ShareID)
-		writeJSON(w, http.StatusOK, sharedLinkToResponse(existing, hasUsers, r))
+		writeJSON(w, http.StatusOK, sharedLinkToResponse(existing, r))
 		return
 	}
 
 	var req CreateShareLinkRequest
 	if r.Body != nil {
-		if err := decodeJSON(r, &req); err != nil && err.Error() != "EOF" {
+		if decErr := decodeJSON(r, &req); decErr != nil && decErr.Error() != "EOF" {
 			writeError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
 	}
 	req.RequireAuthentication = true
+	generalAccess := req.GeneralAccess
+	if generalAccess != "" && !store.IsValidGeneralAccess(generalAccess) {
+		writeError(w, http.StatusBadRequest, errBadGeneralAccess)
+		return
+	}
 
 	if len(req.AllowedDomains) > 0 {
-		if err := validateDomainsList(req.AllowedDomains); err != nil {
-			writeError(w, http.StatusBadRequest, fmt.Sprintf("Invalid domains: %s", err.Error()))
+		if domErr := validateDomainsList(req.AllowedDomains); domErr != nil {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("Invalid domains: %s", domErr.Error()))
 			return
 		}
 	}
@@ -452,15 +493,22 @@ func (h *shareLinkHandler) handleCreate(w http.ResponseWriter, r *http.Request) 
 		IsPublic:              true,
 		RequireAuthentication: true,
 		AllowedDomains:        formatAllowedDomains(req.AllowedDomains),
+		GeneralAccess:         generalAccess,
 	}
 
-	if err := h.linkRepo.Create(r.Context(), link); err != nil {
-		h.logger.Error("create share link", "error", err)
+	if createErr := h.linkRepo.Create(r.Context(), link); createErr != nil {
+		h.logger.Error("create share link", "error", createErr)
+		writeError(w, http.StatusInternalServerError, errInternal)
+		return
+	}
+	created, err := h.linkRepo.GetByID(r.Context(), link.ShareID)
+	if err != nil || created == nil {
+		h.logger.Error("read created share link", "shareID", link.ShareID, "error", err)
 		writeError(w, http.StatusInternalServerError, errInternal)
 		return
 	}
 
-	writeJSON(w, http.StatusCreated, sharedLinkToResponse(link, false, r))
+	writeJSON(w, http.StatusCreated, sharedLinkToResponse(created, r))
 }
 
 func (h *shareLinkHandler) handleGetBySession(w http.ResponseWriter, r *http.Request) {
@@ -482,8 +530,10 @@ func (h *shareLinkHandler) handleGetBySession(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	hasUsers, _ := h.linkUserRepo.HasAny(r.Context(), link.ShareID)
-	writeJSON(w, http.StatusOK, sharedLinkToResponse(link, hasUsers, r))
+	resp := sharedLinkToResponse(link, r)
+	unshared := h.hasUnsharedMessages(r.Context(), link, linkSnapshotTime(link))
+	resp.HasUnsharedMessages = &unshared
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (h *shareLinkHandler) handleList(w http.ResponseWriter, r *http.Request) {
@@ -504,8 +554,7 @@ func (h *shareLinkHandler) handleList(w http.ResponseWriter, r *http.Request) {
 
 	links, err := h.linkRepo.ListByUser(r.Context(), userID, pageSize, offset)
 	if err != nil {
-		h.logger.Error("list shares", "error", err)
-		writeError(w, http.StatusInternalServerError, errInternal)
+		writeInternalError(w, h.logger, errInternal, "list shares", err)
 		return
 	}
 
@@ -513,7 +562,6 @@ func (h *shareLinkHandler) handleList(w http.ResponseWriter, r *http.Request) {
 
 	items := make([]ShareLinkItem, 0, len(links))
 	for _, l := range links {
-		hasUsers, _ := h.linkUserRepo.HasAny(r.Context(), l.ShareID)
 		msgCount := 0
 		if tasks, tErr := h.chatRepo.ListBySession(r.Context(), l.SessionID); tErr == nil {
 			for _, t := range tasks {
@@ -527,7 +575,8 @@ func (h *shareLinkHandler) handleList(w http.ResponseWriter, r *http.Request) {
 			IsPublic:              l.IsPublic,
 			RequireAuthentication: l.RequireAuthentication,
 			AllowedDomains:        l.GetAllowedDomainsList(),
-			AccessType:            l.GetAccessType(hasUsers),
+			AccessType:            l.GetAccessType(),
+			GeneralAccess:         l.GeneralAccessOrDefault(),
 			CreatedTime:           epochMsToISO8601(l.CreatedTime),
 			MessageCount:          msgCount,
 		})
@@ -565,14 +614,12 @@ func (h *shareLinkHandler) handleListSharedWithMe(w http.ResponseWriter, r *http
 		}
 		items, err := h.listSharedWithMeItems(r.Context(), email, pageSize, (page-1)*pageSize, r)
 		if err != nil {
-			h.logger.Error("list shared-with-me page", "error", err)
-			writeError(w, http.StatusInternalServerError, errInternal)
+			writeInternalError(w, h.logger, errInternal, "list shared-with-me page", err)
 			return
 		}
 		total, err := h.linkRepo.CountSharedWithUser(r.Context(), email)
 		if err != nil {
-			h.logger.Error("count shared-with-me", "error", err)
-			writeError(w, http.StatusInternalServerError, errInternal)
+			writeInternalError(w, h.logger, errInternal, "count shared-with-me", err)
 			return
 		}
 		writeJSON(w, http.StatusOK, PaginatedResponse[SharedWithMeItem]{
@@ -584,15 +631,13 @@ func (h *shareLinkHandler) handleListSharedWithMe(w http.ResponseWriter, r *http
 
 	items, err := h.listSharedWithMeItems(r.Context(), email, sharedWithMeDefaultLimit, 0, r)
 	if err != nil {
-		h.logger.Error("list shared-with-me", "error", err)
-		writeError(w, http.StatusInternalServerError, errInternal)
+		writeInternalError(w, h.logger, errInternal, "list shared-with-me", err)
 		return
 	}
 
 	total, err := h.linkRepo.CountSharedWithUser(r.Context(), email)
 	if err != nil {
-		h.logger.Error("count shared-with-me", "error", err)
-		writeError(w, http.StatusInternalServerError, errInternal)
+		writeInternalError(w, h.logger, errInternal, "count shared-with-me", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, PaginatedResponse[SharedWithMeItem]{
@@ -608,28 +653,31 @@ func (h *shareLinkHandler) listSharedWithMeItems(ctx context.Context, userEmail 
 	}
 	items := make([]SharedWithMeItem, 0, len(rows))
 	for _, row := range rows {
-		title := titleOrUntitled(row.Title)
-		var sessionID *string
-		if row.AccessLevel == accessLevelEditor {
-			sid := row.SessionID
-			sessionID = &sid
-			if sess, sErr := h.sessRepo.GetByID(ctx, row.SessionID); sErr == nil && sess != nil && sess.Name != nil && *sess.Name != "" {
-				title = *sess.Name
-			}
-		}
-
-		items = append(items, SharedWithMeItem{
+		item := SharedWithMeItem{
 			ID:          row.ShareID,
-			Title:       title,
-			OwnerEmail:  row.OwnerUserID,
+			Title:       titleOrUntitled(row.Title),
+			OwnerEmail:  shareOwnerEmail(row.OwnerUserID),
 			AccessLevel: row.AccessLevel,
 			SharedAt:    epochMsToISO8601(row.AddedAt),
 			ShareURL:    buildShareURL(row.ShareID, r),
-			SessionID:   sessionID,
 			ViewedAt:    optionalISO8601(row.ViewedAt),
-		})
+		}
+		if row.AccessLevel == accessLevelEditor {
+			item = h.withEditorSession(ctx, item, row.SessionID)
+		}
+		items = append(items, item)
 	}
 	return items, nil
+}
+
+func (h *shareLinkHandler) withEditorSession(ctx context.Context, item SharedWithMeItem, sessionID string) SharedWithMeItem {
+	out := item
+	sid := sessionID
+	out.SessionID = &sid
+	if sess, err := h.sessRepo.GetByID(ctx, sessionID); err == nil && sess != nil && sess.Name != nil && *sess.Name != "" {
+		out.Title = *sess.Name
+	}
+	return out
 }
 
 func (h *shareLinkHandler) handleView(w http.ResponseWriter, r *http.Request) {
@@ -638,73 +686,51 @@ func (h *shareLinkHandler) handleView(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	userID, userEmail := auth.UserIDFromContext(r.Context())
-
-	var snapshotTime *int64
-	var snapshotTimeISO *string
-	isEditor := false
-	if !isOwner && userEmail != "" {
-		user, _ := h.linkUserRepo.GetByShareAndEmail(r.Context(), shareID, userEmail)
-		if user != nil {
-			switch user.AccessLevel {
-			case accessLevelViewer:
-				t := user.AddedAt
-				snapshotTime = &t
-				iso := epochMsToISO8601(t)
-				snapshotTimeISO = &iso
-			case accessLevelEditor:
-				isEditor = true
-			}
-		}
+	userID, _ := auth.UserIDFromContext(r.Context())
+	reader, err := h.readerView(r, link, isOwner)
+	if err != nil {
+		h.writeReaderViewError(w, err, "read viewer cutoff for share")
+		return
 	}
-	if !isOwner && !isEditor && snapshotTime == nil {
-		t := linkSnapshotTime(link)
-		snapshotTime = &t
-		iso := epochMsToISO8601(t)
-		snapshotTimeISO = &iso
-	}
+	cutoff := reader.cutoff
 
 	tasks, err := h.chatRepo.ListBySession(r.Context(), link.SessionID)
 	if err != nil {
-		h.logger.Error("list chat tasks for share", "error", err)
-		writeError(w, http.StatusInternalServerError, errInternal)
+		writeInternalError(w, h.logger, errInternal, "list chat tasks for share", err)
 		return
 	}
-	filtered := make([]*store.ChatTask, 0, len(tasks))
-	for _, t := range tasks {
-		if !isOwner && !isEditor && t.UserID != link.UserID {
-			continue
-		}
-		if snapshotTime != nil && t.CreatedTime > *snapshotTime {
-			continue
-		}
-		filtered = append(filtered, t)
-	}
+	filtered := cutoff.visibleTasks(link, tasks)
 
 	anonymized := make([]map[string]any, 0, len(filtered))
 	for _, t := range filtered {
 		anonymized = append(anonymized, anonymizeChatTask(t))
 	}
 
-	artifacts := h.listSharedArtifacts(r.Context(), link, h.scopeFromLoadedTasks(userID, link, tasks))
-
-	hasUsers, _ := h.linkUserRepo.HasAny(r.Context(), shareID)
+	artifacts := h.listSharedArtifacts(r.Context(), link, h.scopeFromLoadedTasks(userID, link, filtered), cutoff)
 
 	resp := SharedSessionView{
-		ID:          link.ShareID,
-		Title:       titleOrUntitled(link.Title),
-		CreatedTime: epochMsToISO8601(link.CreatedTime),
-		AccessType:  link.GetAccessType(hasUsers),
-		Tasks:       anonymized,
-		Artifacts:   artifacts,
-		TaskEvents:  h.buildSharedTaskEvents(r.Context(), filtered),
-		IsOwner:     isOwner,
+		ID:            link.ShareID,
+		Title:         titleOrUntitled(link.Title),
+		CreatedTime:   epochMsToISO8601(link.CreatedTime),
+		AccessType:    link.GetAccessType(),
+		GeneralAccess: link.GeneralAccessOrDefault(),
+		RevocationID:  shareRevocationID(link.ShareID),
+		Tasks:         anonymized,
+		Artifacts:     artifacts,
+		TaskEvents:    h.buildSharedTaskEvents(r.Context(), filtered),
+		IsOwner:       isOwner,
+		OwnerEmail:    shareOwnerEmail(link.UserID),
 	}
 	if isOwner {
 		sid := link.SessionID
 		resp.SessionID = &sid
+		unshared := h.hasMessagesAfter(r.Context(), link, cutoff)
+		resp.HasUnsharedMessages = &unshared
+		if reader.previewOf != nil {
+			resp.PreviewOf = &SharedSessionPreviewOf{ID: reader.previewOf.ID, UserEmail: reader.previewOf.UserEmail}
+		}
 	}
-	resp.SnapshotTime = snapshotTimeISO
+	resp.SnapshotTime = cutoff.iso()
 
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -725,12 +751,12 @@ func (h *shareLinkHandler) handleSharedArtifactContent(w http.ResponseWriter, r 
 		return
 	}
 
-	link, scope, ok := h.resolveSharedArtifactAccess(w, r, shareID, filename)
+	link, scope, cutoff, ok := h.resolveSharedArtifactAccess(w, r, shareID, filename)
 	if !ok {
 		return
 	}
 
-	artifacts := h.listSharedArtifactsExcept(r.Context(), link, func(name string) bool { return name != filename })
+	artifacts := h.listSharedArtifactsExcept(r.Context(), link, func(name string) bool { return name != filename }, cutoff)
 	var artInfo *SharedArtifactInfo
 	for i := range artifacts {
 		if artifacts[i].Filename == filename {
@@ -748,7 +774,11 @@ func (h *shareLinkHandler) handleSharedArtifactContent(w http.ResponseWriter, r 
 	}
 
 	loc := h.artSvc.Resolve("", link.UserID, link.SessionID, filename)
-	content, mimeType, loadErr := h.artSvc.Inner.Load(r.Context(), loc, scope.pinnedVersion(filename))
+	version := scope.pinnedVersion(filename)
+	if version == nil && cutoff.appliesTo(filename) {
+		version = artInfo.Version
+	}
+	content, mimeType, loadErr := h.artSvc.Inner.Load(r.Context(), loc, version)
 	if loadErr != nil {
 		h.logger.Error("load shared artifact", "error", loadErr, "filename", filename)
 		writeError(w, http.StatusInternalServerError, artifactLoadFailedMsg)
@@ -788,18 +818,23 @@ func (h *shareLinkHandler) handleSharedArtifactContent(w http.ResponseWriter, r 
 	_, _ = w.Write(content)
 }
 
-func (h *shareLinkHandler) resolveSharedArtifactAccess(w http.ResponseWriter, r *http.Request, shareID, filename string) (*store.SharedLink, *shareArtifactScope, bool) {
-	link, _, ok := h.resolveShareForRead(w, r, shareID, "Authentication required to access this artifact")
+func (h *shareLinkHandler) resolveSharedArtifactAccess(w http.ResponseWriter, r *http.Request, shareID, filename string) (*store.SharedLink, *shareArtifactScope, shareCutoff, bool) {
+	link, isOwner, ok := h.resolveShareForRead(w, r, shareID, "Authentication required to access this artifact")
 	if !ok {
-		return nil, nil, false
+		return nil, nil, noShareCutoff, false
 	}
-	scope, ok := h.admitSharedArtifact(w, r, link, filename)
-	return link, scope, ok
+	reader, err := h.readerView(r, link, isOwner)
+	if err != nil {
+		h.writeReaderViewError(w, err, "read viewer cutoff for shared artifact")
+		return nil, nil, noShareCutoff, false
+	}
+	scope, ok := h.admitSharedArtifact(w, r, link, filename, reader.cutoff)
+	return link, scope, reader.cutoff, ok
 }
 
-func (h *shareLinkHandler) admitSharedArtifact(w http.ResponseWriter, r *http.Request, link *store.SharedLink, filename string) (*shareArtifactScope, bool) {
+func (h *shareLinkHandler) admitSharedArtifact(w http.ResponseWriter, r *http.Request, link *store.SharedLink, filename string, cutoff shareCutoff) (*shareArtifactScope, bool) {
 	userID, _ := auth.UserIDFromContext(r.Context())
-	scope := h.scopeFromStoredTasks(r.Context(), userID, link)
+	scope := h.scopeFromStoredTasks(r.Context(), userID, link, cutoff)
 	refused := scope.refuses(r.Context(), filename)
 	if failure := scope.unavailable(); failure != nil {
 		h.logger.Error("shared artifact: could not decide whether the shared session references the file",
@@ -895,8 +930,8 @@ func anonymizeSessionID(id string) string {
 	return fmt.Sprintf("session_%x", sum[:8])
 }
 
-func (h *shareLinkHandler) listSharedArtifacts(ctx context.Context, link *store.SharedLink, scope *shareArtifactScope) []SharedArtifactInfo {
-	out := h.listSharedArtifactsExcept(ctx, link, func(filename string) bool { return scope.refuses(ctx, filename) })
+func (h *shareLinkHandler) listSharedArtifacts(ctx context.Context, link *store.SharedLink, scope *shareArtifactScope, cutoff shareCutoff) []SharedArtifactInfo {
+	out := h.listSharedArtifactsExcept(ctx, link, func(filename string) bool { return scope.refuses(ctx, filename) }, cutoff)
 	if failure := scope.unavailable(); failure != nil {
 		h.logger.Warn("list shared artifacts: user-scoped files left out, could not decide whether the shared session references them",
 			"shareID", link.ShareID, "userID", scope.requester, "error", failure)
@@ -904,7 +939,7 @@ func (h *shareLinkHandler) listSharedArtifacts(ctx context.Context, link *store.
 	return out
 }
 
-func (h *shareLinkHandler) listSharedArtifactsExcept(ctx context.Context, link *store.SharedLink, leaveOut func(filename string) bool) []SharedArtifactInfo {
+func (h *shareLinkHandler) listSharedArtifactsExcept(ctx context.Context, link *store.SharedLink, leaveOut func(filename string) bool, cutoff shareCutoff) []SharedArtifactInfo {
 	userID, sessionID := link.UserID, link.SessionID
 	if h.artSvc == nil {
 		return []SharedArtifactInfo{}
@@ -931,7 +966,11 @@ func (h *shareLinkHandler) listSharedArtifactsExcept(ctx context.Context, link *
 		if info.MIMEType != nil {
 			shared.MIMEType = *info.MIMEType
 		}
-		out = append(out, shared)
+		visible, ok := h.sharedArtifactAtCutoff(ctx, link, cutoff, shared)
+		if !ok {
+			continue
+		}
+		out = append(out, visible)
 	}
 	return out
 }
@@ -1007,15 +1046,25 @@ func (h *shareLinkHandler) handleUpdate(w http.ResponseWriter, r *http.Request) 
 	if req.RequireAuthentication != nil {
 		link.RequireAuthentication = *req.RequireAuthentication
 	}
+	wasOpenToOrganization := openToOrganization(link)
+	if req.GeneralAccess != nil {
+		if !store.IsValidGeneralAccess(*req.GeneralAccess) {
+			writeError(w, http.StatusBadRequest, errBadGeneralAccess)
+			return
+		}
+		link.GeneralAccess = *req.GeneralAccess
+	}
 
-	if err := h.linkRepo.Update(r.Context(), link); err != nil {
+	if err := h.linkRepo.Update(r.Context(), link, req.GeneralAccess); err != nil {
 		h.logger.Error("update share", "error", err)
 		writeError(w, http.StatusInternalServerError, errInternal)
 		return
 	}
+	if wasOpenToOrganization && (!openToOrganization(link) || req.AllowedDomains != nil) {
+		h.pushOrganizationRevoked(link.ShareID)
+	}
 
-	hasUsers, _ := h.linkUserRepo.HasAny(r.Context(), link.ShareID)
-	writeJSON(w, http.StatusOK, sharedLinkToResponse(link, hasUsers, r))
+	writeJSON(w, http.StatusOK, sharedLinkToResponse(link, r))
 }
 
 func (h *shareLinkHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
@@ -1037,12 +1086,21 @@ func (h *shareLinkHandler) handleDelete(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	recipients, err := h.linkUserRepo.ListByShareID(r.Context(), shareID)
+	if err != nil {
+		h.logger.Warn("list share users before delete; recipients will not be told", "shareID", shareID, "error", err)
+	}
+
 	_ = h.artifactRepo.DeleteByShareID(r.Context(), shareID)
 
 	if err := h.linkRepo.SoftDelete(r.Context(), shareID); err != nil {
 		h.logger.Error("soft delete share", "error", err)
 		writeError(w, http.StatusInternalServerError, errInternal)
 		return
+	}
+	h.pushShareRevoked(link, recipientEmails(recipients))
+	if openToOrganization(link) {
+		h.pushOrganizationRevoked(link.ShareID)
 	}
 
 	writeJSON(w, http.StatusOK, SuccessResponse{Success: true, Message: "Share link deleted successfully"})
@@ -1077,18 +1135,23 @@ func (h *shareLinkHandler) handleFork(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	origTasks, err := h.chatRepo.ListBySession(r.Context(), link.SessionID)
+	allTasks, err := h.chatRepo.ListBySession(r.Context(), link.SessionID)
 	if err != nil {
-		h.logger.Error("list tasks for fork", "error", err)
-		writeError(w, http.StatusInternalServerError, errInternal)
+		writeInternalError(w, h.logger, errInternal, "list tasks for fork", err)
 		return
 	}
+	cutoff, err := h.viewerCutoff(r.Context(), link, userEmail)
+	if err != nil {
+		writeInternalError(w, h.logger, errInternal, "read viewer cutoff for fork", err)
+		return
+	}
+	origTasks := cutoff.visibleTasks(link, allTasks)
 	if len(origTasks) == 0 {
 		writeError(w, http.StatusNotFound, "No messages found in the shared session")
 		return
 	}
 
-	artifactKeys, pinned, err := h.planForkArtifacts(r.Context(), link, userID, origTasks)
+	artifactKeys, pinned, err := h.planForkArtifacts(r.Context(), link, userID, origTasks, cutoff)
 	if err != nil {
 		h.logger.Error("fork: could not decide which files of the shared session to copy", "shareID", shareID, "userID", userID, "error", err)
 		writeError(w, http.StatusInternalServerError, errInternal)
@@ -1138,7 +1201,7 @@ func (h *shareLinkHandler) handleFork(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (h *shareLinkHandler) planForkArtifacts(ctx context.Context, link *store.SharedLink, forker string, tasks []*store.ChatTask) ([]string, map[string]int, error) {
+func (h *shareLinkHandler) planForkArtifacts(ctx context.Context, link *store.SharedLink, forker string, tasks []*store.ChatTask, cutoff shareCutoff) ([]string, map[string]int, error) {
 	scope := h.scopeFromLoadedTasks(forker, link, tasks)
 	keys, leftOut, err := forkableArtifacts(ctx, h.artSvc, link.UserID, link.SessionID, func(filename string) bool {
 		return scope.refuses(ctx, filename)
@@ -1152,13 +1215,7 @@ func (h *shareLinkHandler) planForkArtifacts(ctx context.Context, link *store.Sh
 	if leftOut > 0 {
 		h.logger.Debug("fork left out user-scoped files the shared session does not reference", "shareID", link.ShareID, "userID", forker, "count", leftOut)
 	}
-	pinned := map[string]int{}
-	for _, key := range keys {
-		if version := scope.pinnedVersion(key); version != nil {
-			pinned[key] = *version
-		}
-	}
-	return keys, pinned, nil
+	return h.pinForkVersions(ctx, link, scope, keys, cutoff)
 }
 
 func forkedTaskMetadata(src *store.ChatTask, origSessionID, origOwnerID string) *string {
@@ -1194,7 +1251,7 @@ func forkedTaskMetadata(src *store.ChatTask, origSessionID, origOwnerID string) 
 
 func (h *shareLinkHandler) handleUpdateSnapshot(w http.ResponseWriter, r *http.Request) {
 	shareID := r.PathValue("id")
-	userID, userEmail := auth.UserIDFromContext(r.Context())
+	userID, _ := auth.UserIDFromContext(r.Context())
 
 	link, err := h.linkRepo.GetByID(r.Context(), shareID)
 	if err != nil {
@@ -1215,54 +1272,37 @@ func (h *shareLinkHandler) handleUpdateSnapshot(w http.ResponseWriter, r *http.R
 		}
 	}
 
-	if req.UserEmail == nil && userID != "" && link.UserID == userID {
-		newTime := time.Now().UnixMilli()
-		ok, updErr := h.linkRepo.UpdateLinkSnapshotTime(r.Context(), shareID, newTime)
-		if updErr != nil {
-			h.logger.Error("update link snapshot", "error", updErr, "shareID", shareID)
-			writeError(w, http.StatusInternalServerError, errInternal)
-			return
-		}
-		if !ok {
-			writeError(w, http.StatusNotFound, errShareLinkNotFound)
-			return
-		}
-		writeJSON(w, http.StatusOK, UpdateSnapshotResponse{SnapshotTime: epochMsToISO8601(newTime)})
+	if userID == "" || link.UserID != userID {
+		writeError(w, http.StatusForbidden, notOwnerSnapshotMessage(userID))
 		return
 	}
-
-	targetEmail := ""
 	if req.UserEmail != nil {
-		if link.UserID != userID {
-			writeError(w, http.StatusForbidden, "Only the owner can update another user's snapshot")
-			return
-		}
-		targetEmail = strings.ToLower(strings.TrimSpace(*req.UserEmail))
-	} else {
-		targetEmail = strings.ToLower(strings.TrimSpace(userEmail))
-		if targetEmail == "" {
-			writeEmailRequired(w, userID)
-			return
-		}
-		if link.UserID != userID {
-			has, _ := h.linkUserRepo.HasAccess(r.Context(), shareID, targetEmail)
-			if !has {
-				writeError(w, http.StatusForbidden, errAccessDenied)
-				return
-			}
-		}
-	}
-	if targetEmail == "" {
-		writeError(w, http.StatusBadRequest, "userEmail is required")
+		h.markRecipientUpdated(w, r, shareID, *req.UserEmail)
 		return
 	}
 
 	newTime := time.Now().UnixMilli()
-	advance := h.linkUserRepo.UpdateSnapshotTime
-	if targetEmail == normalizeEmail(userEmail) {
-		advance = h.linkUserRepo.RefreshOwnSnapshot
+	ok, updErr := h.linkRepo.UpdateLinkSnapshotTime(r.Context(), shareID, newTime)
+	if updErr != nil {
+		h.logger.Error("update link snapshot", "error", updErr, "shareID", shareID)
+		writeError(w, http.StatusInternalServerError, errInternal)
+		return
 	}
-	ok, err := advance(r.Context(), shareID, targetEmail, newTime)
+	if !ok {
+		writeError(w, http.StatusNotFound, errShareLinkNotFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, UpdateSnapshotResponse{SnapshotTime: epochMsToISO8601(newTime)})
+}
+
+func (h *shareLinkHandler) markRecipientUpdated(w http.ResponseWriter, r *http.Request, shareID, email string) {
+	targetEmail := normalizeEmail(email)
+	if targetEmail == "" {
+		writeError(w, http.StatusBadRequest, "userEmail is required")
+		return
+	}
+	newTime := time.Now().UnixMilli()
+	ok, err := h.linkUserRepo.UpdateSnapshotTime(r.Context(), shareID, targetEmail, newTime)
 	if err != nil {
 		h.logger.Error("update snapshot", "error", err)
 		writeError(w, http.StatusInternalServerError, errInternal)
@@ -1272,7 +1312,6 @@ func (h *shareLinkHandler) handleUpdateSnapshot(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusNotFound, errShareUserNotFound)
 		return
 	}
-
 	writeJSON(w, http.StatusOK, UpdateSnapshotResponse{SnapshotTime: epochMsToISO8601(newTime)})
 }
 
@@ -1304,19 +1343,22 @@ func (h *shareLinkHandler) handleListUsers(w http.ResponseWriter, r *http.Reques
 	userID, _ := auth.UserIDFromContext(r.Context())
 
 	link, err := h.linkRepo.GetByID(r.Context(), shareID)
-	if err != nil || link == nil {
+	if err != nil {
+		writeInternalError(w, h.logger, errInternal, "get share link", err)
+		return
+	}
+	if link == nil {
 		writeError(w, http.StatusNotFound, errShareLinkNotFound)
 		return
 	}
-	if link.UserID != userID {
+	if userID == "" || link.UserID != userID {
 		writeError(w, http.StatusForbidden, "Not authorized to view share users")
 		return
 	}
 
 	users, err := h.linkUserRepo.ListByShareID(r.Context(), shareID)
 	if err != nil {
-		h.logger.Error("list share users", "error", err)
-		writeError(w, http.StatusInternalServerError, errInternal)
+		writeInternalError(w, h.logger, errInternal, "list share users", err)
 		return
 	}
 
@@ -1327,13 +1369,18 @@ func (h *shareLinkHandler) handleListUsers(w http.ResponseWriter, r *http.Reques
 
 	infos := make([]SharedLinkUserInfo, 0, len(users))
 	for i := range users {
-		infos = append(infos, sharedLinkUserToInfo(&users[i]))
+		info := sharedLinkUserToInfo(&users[i])
+		unshared := h.hasMessagesAfter(r.Context(), link, inviteeCutoff(&users[i]))
+		info.HasUnsharedMessages = &unshared
+		infos = append(infos, info)
 	}
 
 	writeJSON(w, http.StatusOK, ShareUsersResponse{
-		ID:         shareID,
-		OwnerEmail: ownerEmail,
-		Users:      infos,
+		ID:            shareID,
+		OwnerEmail:    ownerEmail,
+		Users:         infos,
+		GeneralAccess: link.GeneralAccessOrDefault(),
+		CanManage:     true,
 	})
 }
 
@@ -1356,53 +1403,31 @@ func (h *shareLinkHandler) handleAddUsers(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
+	if req.GeneralAccess != "" && !store.IsValidGeneralAccess(req.GeneralAccess) {
+		writeError(w, http.StatusBadRequest, errBadGeneralAccess)
+		return
+	}
+	if !knownChatAccessLevels(req.Shares) {
+		writeError(w, http.StatusBadRequest, errUnknownChatAccessLevel)
+		return
+	}
+	if req.GeneralAccess != "" {
+		if err := h.linkRepo.SetGeneralAccessIfUnset(r.Context(), shareID, req.GeneralAccess); err != nil {
+			h.logger.Error("keep general access before adding share users", "shareID", shareID, "error", err)
+			writeError(w, http.StatusInternalServerError, errInternal)
+			return
+		}
+	}
 
 	added := make([]SharedLinkUserInfo, 0, len(req.Shares))
 	for _, s := range req.Shares {
 		email := strings.ToLower(strings.TrimSpace(s.UserEmail))
-		if email == "" {
+		if email == "" || store.IsReservedInviteeEmail(email) {
 			continue
 		}
-		level := s.AccessLevel
-		if level == "" {
-			level = accessLevelViewer
+		if info, ok := h.addOrChangeShareUser(r, link, email, chatAccessLevel(s.AccessLevel), userID); ok {
+			added = append(added, info)
 		}
-
-		existing, getErr := h.linkUserRepo.GetByShareAndEmail(r.Context(), shareID, email)
-		if getErr != nil {
-			h.logger.Error("lookup existing share user", "error", getErr)
-			continue
-		}
-		if existing != nil {
-			if existing.AccessLevel == level {
-				continue
-			}
-			updated, uErr := h.linkUserRepo.UpdateAccessLevel(r.Context(), shareID, email, level)
-			if uErr != nil {
-				h.logger.Error("update share user access", "error", uErr)
-				continue
-			}
-			if updated != nil {
-				added = append(added, sharedLinkUserToInfo(updated))
-				h.pushShareEvent(link, email, level, shareReasonAccessChanged, updated.AddedAt)
-			}
-			continue
-		}
-
-		u := &store.SharedLinkUser{
-			ShareID:       shareID,
-			UserEmail:     email,
-			AccessLevel:   level,
-			AddedByUserID: userID,
-		}
-		if _, addErr := h.linkUserRepo.Add(r.Context(), u); addErr != nil {
-			h.logger.Error("add share user", "error", addErr)
-			continue
-		}
-		added = append(added, sharedLinkUserToInfo(u))
-
-		h.notifyShared(r.Context(), link, email, level, userID, r)
-		h.pushShareEvent(link, email, level, shareReasonShared, u.AddedAt)
 	}
 
 	writeJSON(w, http.StatusOK, BatchAddShareUsersResponse{
@@ -1413,19 +1438,80 @@ func (h *shareLinkHandler) handleAddUsers(w http.ResponseWriter, r *http.Request
 
 const shareEventChatShared = "chat_shared"
 
-const (
-	shareReasonShared        = "shared"
-	shareReasonAccessChanged = "access_changed"
-)
+const shareReasonShared = "shared"
+
+const shareReasonRevoked = "revoked"
+
+const shareReasonAccessChanged = "access_changed"
+
+func chatAccessLevel(requested string) string {
+	if requested == "" {
+		return accessLevelViewer
+	}
+	return requested
+}
+
+func knownChatAccessLevels(shares []AddShareUserRequest) bool {
+	for _, s := range shares {
+		switch chatAccessLevel(s.AccessLevel) {
+		case accessLevelViewer, accessLevelEditor:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func (h *shareLinkHandler) addOrChangeShareUser(r *http.Request, link *store.SharedLink, email, level, ownerUserID string) (SharedLinkUserInfo, bool) {
+	existing, err := h.linkUserRepo.GetByShareAndEmail(r.Context(), link.ShareID, email)
+	if err != nil {
+		h.logger.Error("lookup existing share user", "error", err)
+		return SharedLinkUserInfo{}, false
+	}
+	if existing != nil {
+		return h.changeShareUserLevel(r.Context(), link, existing, level)
+	}
+
+	u := &store.SharedLinkUser{
+		ShareID:       link.ShareID,
+		UserEmail:     email,
+		AccessLevel:   level,
+		AddedByUserID: ownerUserID,
+	}
+	if _, addErr := h.linkUserRepo.Add(r.Context(), u); addErr != nil {
+		h.logger.Error("add share user", "error", addErr)
+		return SharedLinkUserInfo{}, false
+	}
+	h.notifyShared(r.Context(), link, email, level, ownerUserID, r)
+	h.pushShareEvent(link, email, level, shareReasonShared, u.AddedAt)
+	return sharedLinkUserToInfo(u), true
+}
+
+func (h *shareLinkHandler) changeShareUserLevel(ctx context.Context, link *store.SharedLink, existing *store.SharedLinkUser, level string) (SharedLinkUserInfo, bool) {
+	if existing.AccessLevel == level {
+		return SharedLinkUserInfo{}, false
+	}
+	updated, err := h.linkUserRepo.UpdateAccessLevel(ctx, link.ShareID, existing.UserEmail, level)
+	if err != nil {
+		h.logger.Error("update share user access", "error", err)
+		return SharedLinkUserInfo{}, false
+	}
+	if updated == nil {
+		return SharedLinkUserInfo{}, false
+	}
+	h.pushShareEvent(link, existing.UserEmail, level, shareReasonAccessChanged, updated.AddedAt)
+	return sharedLinkUserToInfo(updated), true
+}
 
 type chatSharedEvent struct {
-	ShareID     string  `json:"shareId"`
-	Title       string  `json:"title"`
-	OwnerEmail  string  `json:"ownerEmail"`
-	AccessLevel string  `json:"accessLevel"`
-	SessionID   *string `json:"sessionId"`
-	SharedAt    string  `json:"sharedAt"`
-	Reason      string  `json:"reason"`
+	ShareID      string  `json:"shareId,omitempty"`
+	RevocationID string  `json:"revocationId,omitempty"`
+	Title        string  `json:"title,omitempty"`
+	OwnerEmail   string  `json:"ownerEmail,omitempty"`
+	AccessLevel  string  `json:"accessLevel,omitempty"`
+	SessionID    *string `json:"sessionId,omitempty"`
+	SharedAt     string  `json:"sharedAt,omitempty"`
+	Reason       string  `json:"reason"`
 }
 
 func (h *shareLinkHandler) notifyShared(ctx context.Context, link *store.SharedLink, recipientEmail, accessLevel, ownerUserID string, r *http.Request) {
@@ -1476,23 +1562,68 @@ func (h *shareLinkHandler) pushShareEvent(link *store.SharedLink, recipientEmail
 	if recipientEmail == normalizeEmail(link.UserID) {
 		return
 	}
-	var sessionID *string
-	if accessLevel == accessLevelEditor {
-		sid := link.SessionID
-		sessionID = &sid
-	}
 	evt := chatSharedEvent{
 		ShareID:     link.ShareID,
 		Title:       titleOrUntitled(link.Title),
 		OwnerEmail:  link.UserID,
 		AccessLevel: accessLevel,
-		SessionID:   sessionID,
-		SharedAt:    epochMsToISO8601(addedAt),
 		Reason:      reason,
+	}
+	if accessLevel == accessLevelEditor {
+		sid := link.SessionID
+		evt.SessionID = &sid
+	}
+	if addedAt > 0 {
+		evt.SharedAt = epochMsToISO8601(addedAt)
 	}
 	if err := h.userNotifier.SendUserNotification(recipientEmail, shareEventChatShared, evt); err != nil {
 		h.logger.Warn("push chat_shared event failed", "shareID", link.ShareID, "error", err)
 	}
+}
+
+func invitedAmong(invitees []store.SharedLinkUser, emails []string) []string {
+	invited := make(map[string]bool, len(invitees))
+	for _, u := range invitees {
+		invited[normalizeEmail(u.UserEmail)] = true
+	}
+	out := make([]string, 0, len(emails))
+	for _, email := range emails {
+		if e := normalizeEmail(email); invited[e] {
+			invited[e] = false
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func (h *shareLinkHandler) pushShareRevoked(link *store.SharedLink, recipientEmails []string) {
+	for _, email := range recipientEmails {
+		h.pushShareEvent(link, normalizeEmail(email), "", shareReasonRevoked, 0)
+	}
+}
+
+type shareRevocationBroadcaster interface {
+	broadcastShareRevocation(eventType string, data any) error
+}
+
+func shareRevocationID(shareID string) string {
+	sum := sha256.Sum256([]byte("share-revocation:" + shareID))
+	return hex.EncodeToString(sum[:])
+}
+
+func (h *shareLinkHandler) pushOrganizationRevoked(shareID string) {
+	broadcaster, ok := h.userNotifier.(shareRevocationBroadcaster)
+	if !ok {
+		return
+	}
+	evt := chatSharedEvent{RevocationID: shareRevocationID(shareID), Reason: shareReasonRevoked}
+	if err := broadcaster.broadcastShareRevocation(shareEventChatShared, evt); err != nil {
+		h.logger.Warn("push organization-wide revoke failed", "shareID", shareID, "error", err)
+	}
+}
+
+func openToOrganization(link *store.SharedLink) bool {
+	return link.GeneralAccessOrDefault() == store.GeneralAccessOrganization
 }
 
 func (h *shareLinkHandler) handleRemoveUsers(w http.ResponseWriter, r *http.Request) {
@@ -1515,12 +1646,24 @@ func (h *shareLinkHandler) handleRemoveUsers(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	if pinErr := h.linkRepo.PinGeneralAccess(r.Context(), shareID); pinErr != nil {
+		h.logger.Error("pin general access before removing share users", "shareID", shareID, "error", pinErr)
+		writeError(w, http.StatusInternalServerError, errInternal)
+		return
+	}
+	invitees, err := h.linkUserRepo.ListByShareID(r.Context(), shareID)
+	if err != nil {
+		h.logger.Error("list share users before removing them", "shareID", shareID, "error", err)
+		writeError(w, http.StatusInternalServerError, errInternal)
+		return
+	}
 	n, err := h.linkUserRepo.BatchRemove(r.Context(), shareID, req.UserEmails)
 	if err != nil {
 		h.logger.Error("remove share users", "error", err)
 		writeError(w, http.StatusInternalServerError, errInternal)
 		return
 	}
+	h.pushShareRevoked(link, invitedAmong(invitees, req.UserEmails))
 
 	writeJSON(w, http.StatusOK, BatchDeleteShareUsersResponse{DeletedCount: n})
 }
@@ -1552,40 +1695,6 @@ func handleAuthMe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func (h *shareLinkHandler) checkAccess(ctx context.Context, link *store.SharedLink, userID, userEmail string) (bool, string) {
-	if userID == "" {
-		return false, "authentication_required"
-	}
-
-	sharedUsers, err := h.linkUserRepo.ListByShareID(ctx, link.ShareID)
-	if err != nil {
-		return false, "error"
-	}
-	if len(sharedUsers) > 0 {
-		lower := strings.ToLower(userEmail)
-		for _, u := range sharedUsers {
-			if strings.EqualFold(u.UserEmail, lower) {
-				return true, "user_specific"
-			}
-		}
-		return false, "not_shared_with_user"
-	}
-
-	if link.AllowedDomains == nil || *link.AllowedDomains == "" {
-		return true, "authenticated"
-	}
-	if userEmail == "" || !strings.Contains(userEmail, "@") {
-		return false, "invalid_email"
-	}
-	userDomain := emailToDomain(userEmail)
-	for _, d := range link.GetAllowedDomainsList() {
-		if strings.EqualFold(strings.TrimSpace(d), userDomain) {
-			return true, "domain_match"
-		}
-	}
-	return false, "domain_mismatch"
-}
-
 func generateShareID() string {
 	const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-"
 	const size = 21
@@ -1597,4 +1706,12 @@ func generateShareID() string {
 		b[i] = alphabet[b[i]%byte(len(alphabet))]
 	}
 	return string(b)
+}
+
+func recipientEmails(users []store.SharedLinkUser) []string {
+	emails := make([]string, 0, len(users))
+	for _, u := range users {
+		emails = append(emails, u.UserEmail)
+	}
+	return emails
 }

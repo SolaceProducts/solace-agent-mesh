@@ -85,5 +85,8 @@ func (w *workspace) refuseHostOutput(abs, path string) error {
 	if within(filepath.Join(stateDir(w.root), hostOutputDir), abs) {
 		return fmt.Errorf("%s is saved host tool output: read or grep it, but do not change it", path)
 	}
+	if within(filepath.Join(stateDir(w.root), shellSpillDir), abs) {
+		return fmt.Errorf("%s is saved command output: read or grep it, but do not change it", path)
+	}
 	return nil
 }

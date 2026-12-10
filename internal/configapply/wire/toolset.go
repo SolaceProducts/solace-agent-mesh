@@ -31,6 +31,7 @@ type ToolsetResponse struct {
 	Bundle          *apiv2.ToolsetBundle `json:"bundle" cfgapply:"read-only"`
 	Tools           []apiv2.ToolsetTool  `json:"tools" cfgapply:"read-only"`
 	Agents          []apiv2.ToolsetAgent `json:"agents" cfgapply:"read-only"`
+	LiveAgentCount  int                  `json:"liveAgentCount" cfgapply:"read-only"`
 	ConfigSummary   *apiv2.ConfigSummary `json:"configSummary" cfgapply:"read-only"`
 	Capabilities    map[string]any       `json:"capabilities" cfgapply:"read-only"`
 	Default         bool                 `json:"default" cfgapply:"read-only"`

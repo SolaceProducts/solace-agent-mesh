@@ -29,6 +29,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/eval"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/eval/storage"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/eventcatalog"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/runas"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/usage"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/rbac"
@@ -117,6 +118,8 @@ type RouteDeps struct {
 	IsRBACAuthority bool
 
 	RBACComposer *rbac.Composer
+
+	RunAsAuthority *runas.Authority
 
 	AuthzLookupHandler *AuthzLookupHandler
 
@@ -207,14 +210,7 @@ func registerAllRoutes(mux *http.ServeMux, core *platpkg.PlatformCore, db *store
 	workflowRepo := store.NewWorkflowRepo(db)
 	workflowDeploymentRepo := store.NewWorkflowDeploymentRepo(db)
 
-	var controlClient *control.Client
-	if svc := core.Services(); svc != nil {
-		if brk := svc.Broker(); brk != nil {
-			controlClient = control.NewClient(brk, core.Config().Namespace, control.WithTimeout(60*time.Second))
-		} else {
-			logger.Warn("broker not available — deployment endpoints will not be functional")
-		}
-	}
+	controlClient := newControlClient(core, logger)
 
 	var deploySvc *DeploymentService
 	var workflowDeploySvc *WorkflowDeploymentService
@@ -266,17 +262,13 @@ func registerAllRoutes(mux *http.ServeMux, core *platpkg.PlatformCore, db *store
 	skillSvc.SetFeatureRegistry(deps.FeatureRegistry)
 	skillSvc.SetMaxZipCompressed(cfg.MaxUploadBytes)
 	core.SetSkillFiles(skillFileReader{skillSvc})
+	skillSvc.SetToolRepo(toolRepo)
 	toolSvc := NewToolService(toolRepo, logger)
 
-	if err := reconcileBuiltinSkills(context.Background(), skillStore.RuntimeStore(), cfg.Namespace, logger); err != nil {
-		logger.Warn("reconcile builtin skills failed at startup", "error", err)
-	}
-
-	if err := reconcileBundledAgentSkills(context.Background(), skillStore.RuntimeStore(), cfg.Namespace, logger); err != nil {
-		logger.Warn("reconcile bundled agent skills failed at startup", "error", err)
-	}
-
-	pruneOrphanedBundledSkills(context.Background(), skillStore.RuntimeStore(), cfg.Namespace, logger)
+	strState := NewSTRReconcileHandler(getBroker(core), toolPackageRepo, skillRepo, cfg.Namespace, logger)
+	strState.SetToolRepo(toolRepo)
+	deps.LeaderJobs = append(deps.LeaderJobs,
+		builtinSkillsLeaderJob(skillStore.RuntimeStore(), cfg.Namespace, strState.PublishState, logger))
 
 	agentSvc.WithSkillRepo(skillRepo)
 
@@ -321,6 +313,21 @@ func registerAllRoutes(mux *http.ServeMux, core *platpkg.PlatformCore, db *store
 	toolsetSvc := NewToolsetService(db, toolPackageRepo, toolsetStorage, outboxRepo, cfg.Namespace, logger)
 	toolsetSvc.SetFeatureRegistry(deps.FeatureRegistry)
 	toolsetSvc.SetMaxZipCompressed(cfg.MaxUploadBytes)
+	toolsetSvc.SetToolRepo(toolRepo)
+	toolsetSvc.SetRuntimeStatePublisher(strState.PublishState)
+
+	toolsetZips := objectStoreOrNil(toolsetStore)
+	skillZips := skillStore.RuntimeStore()
+	zipCopier := newRuntimeZipCopier(cfg.Namespace, toolsetZips, skillZips, toolPackageRepo, skillRepo)
+	zipCopier.SetStatePublisher(strState.PublishState)
+	toolsetSvc.SetRuntimeZipCopier(zipCopier)
+	skillSvc.SetRuntimeZipCopier(zipCopier)
+	deps.LeaderJobs = append(deps.LeaderJobs, zipCopier.LeaderJob())
+	runtimeZips := &runtimeZipDeleter{toolsetStore: toolsetZips, skillStore: skillZips, toolsets: toolPackageRepo, skills: skillRepo, namespace: cfg.Namespace, logger: logger}
+	deps.LeaderJobs = append(deps.LeaderJobs, (&runtimeBundleSweep{
+		toolsetStore: toolsetZips, skillStore: skillZips, toolsets: toolPackageRepo, skills: skillRepo, tools: toolRepo,
+		namespace: cfg.Namespace, logger: withLoggerName(logger, "runtime-bundle-sweep"), now: time.Now,
+	}).LeaderJob())
 
 	chunkedMgr := NewChunkedUploadManager(toolsetStore, cfg.Namespace, 0, cfg.MaxUploadBytes, logger)
 	deps.LeaderJobs = append(deps.LeaderJobs, chunkedMgr.CleanupJob())
@@ -340,16 +347,20 @@ func registerAllRoutes(mux *http.ServeMux, core *platpkg.PlatformCore, db *store
 	budgetSvc := NewBudgetService(budgetsRepo, budgetsChanged, logger)
 	budgetAssignmentSvc := NewBudgetAssignmentService(
 		store.NewBudgetAssignmentsRepo(db), budgetsRepo, store.NewUsersRepo(db), store.NewBudgetTopUpsRepo(db), budgetsChanged, logger)
+	budgetSvc.managers = managedBudgets(db)
+	budgetAssignmentSvc.managers = budgetSvc.managers
 	budgetTopUpSvc := NewBudgetTopUpService(store.NewBudgetTopUpsRepo(db), budgetsChanged, logger)
 	usageLogger := withLoggerName(logger, "platform-usage")
 	usageSvc := &usage.Service{
 		Usage:     store.NewSpendUsageRepo(db, rbac.UserListingHiddenIDs()),
 		Budgets:   usage.Budgets{Assignments: store.NewBudgetAssignmentsRepo(db), Budgets: budgetsRepo, TopUps: store.NewBudgetTopUpsRepo(db)},
 		Workflows: store.NewWorkflowRepo(db),
+		Ledger:    store.NewSpendLedgerRepo(db),
 		Logger:    usageLogger,
 		Now:       time.Now,
 	}
 	deps.BudgetSvc, deps.BudgetAssignmentSvc, deps.BudgetTopUpSvc, deps.UsageSvc = budgetSvc, budgetAssignmentSvc, budgetTopUpSvc, usageSvc
+	registerTaskCostRoute(mux, usageSvc, usageLogger)
 	for _, build := range withheldServices {
 		build(core, db, deps, logger)
 	}
@@ -382,6 +393,8 @@ func registerAllRoutes(mux *http.ServeMux, core *platpkg.PlatformCore, db *store
 		logInitialRebuildFailure(logger, getBroker(core) != nil, err)
 	}
 	registerBudgetAdmins(core, deps, store.NewUsersRepo(db), composer, logger)
+	deps.RunAsAuthority = runas.NewAuthority(composer, store.NewUsersRepo(db), logger)
+	gatewaySvc.SetRunAsAuthority(deps.RunAsAuthority)
 	var authzWriters []func(*store.OutboxRepo, platpkg.OutboxNotifier)
 	if !deps.IsRBACAuthority {
 		logger.Info("non-authoritative platform: authz lookup handler skipped (RBAC is served by another pod)")
@@ -426,9 +439,11 @@ func registerAllRoutes(mux *http.ServeMux, core *platpkg.PlatformCore, db *store
 	rbacSvc.SetUsersRepo(store.NewUsersRepo(db))
 	authzWriters = append(authzWriters, rbacSvc.WithAuthzOutbox)
 	rbacSvc.SetAPIKeysRepo(store.NewAPIKeysRepo(db))
+	rbacSvc.SetSystemUserDependents(store.NewGatewayRepo(db), store.NewGatewayDeploymentRepo(db), store.NewEvalExperimentRepo(db))
 	rbacSvc.SetBudgetsChanged(budgetsChanged)
 	resolvers := rbacResourceResolvers(agentSvc, workflowSvc)
 	deps.RBACSvc = rbacSvc
+	registerRunAsAccountsRoutes(mux, rbacSvc, deps.RunAsAuthority)
 	if deps.featureEnabled("rbac") {
 		deps.RBACScopeResolvers = resolvers
 	}
@@ -467,6 +482,7 @@ func registerAllRoutes(mux *http.ServeMux, core *platpkg.PlatformCore, db *store
 	modelListSvc := NewModelListService(core.Services().HTTPClient(), logger)
 	deps.ModelConfigSvc = modelConfigSvc
 	deps.ModelListSvc = modelListSvc
+	registerBundledModelCatalogRoute(mux, logger)
 	agentSvc.modelConfigSvc = modelConfigSvc
 
 	aiSvc := NewAIAssistantService(modelConfigSvc, agentRepo, connectorRepo, logger, cfg.AgentInstructionMaxChars)
@@ -521,7 +537,7 @@ func registerAllRoutes(mux *http.ServeMux, core *platpkg.PlatformCore, db *store
 		}
 		reconciler := NewReconciler(agentRepo, agentDeploymentRepo, connectorRepo, workflowRepo, gatewayRepo, gwDeploymentRepo, yamlSvc, modelConfigSvc, controlClient, reconcilerBroker, cfg.Namespace, logger)
 		reconciler.SetDeployerRegistry(deployerRegistry)
-		reconciler.SetSTRReconcileHandler(NewSTRReconcileHandler(reconcilerBroker, toolPackageRepo, skillRepo, cfg.Namespace, logger))
+		reconciler.SetSTRReconcileHandler(strState)
 		reconciler.SetSkillRepo(skillRepo)
 		reconciler.SetToolPackageRepo(toolPackageRepo)
 		reconciler.SetResourceStore(resourceStore)
@@ -538,6 +554,7 @@ func registerAllRoutes(mux *http.ServeMux, core *platpkg.PlatformCore, db *store
 	deps.STRRuntimeRegistry = strRuntimeRegistry
 	if brk := getBroker(core); brk != nil {
 		eventHandler := NewDBResourceEventHandler(skillSvc, toolSvc, toolsetSvc, logger)
+		eventHandler.SetRuntimeStatePublisher(strState.PublishState)
 		tracker := platpkg.NewResourceTracker(brk, cfg.Namespace, eventHandler, logger)
 		deps.BackgroundServices = append(deps.BackgroundServices, tracker,
 			NewSTRRuntimeListener(strRuntimeRegistry, brk, cfg.Namespace, logger))
@@ -547,12 +564,16 @@ func registerAllRoutes(mux *http.ServeMux, core *platpkg.PlatformCore, db *store
 	if brk := getBroker(core); brk != nil {
 		syncPub = NewToolSyncPublisher(brk, cfg.Namespace, logger)
 	}
-	redeployPub := redeployPublisherFor(deploySvc, agentRepo, workflowDeploySvc, workflowRepo, logger)
+	redeployPub := redeployPublisherFor(deploySvc, agentRepo, workflowDeploySvc, workflowRepo, toolPackageRepo, skillRepo, logger)
 	modelPub := modelChangePublisherFor(modelConfigSvc, modelConfigPub)
 	authzPub := authzChangePublisherFor(getBroker(core), cfg.Namespace)
 	webuiSettingsPub := webuiSettingsChangePublisherFor(getBroker(core), cfg.Namespace)
 	outboxRoutes := buildOutboxRoutes(syncPub, redeployPub, modelPub, authzPub, webuiSettingsPub)
 	outboxRoutes = append(outboxRoutes, evalFilesOutboxRoutes(deps.evalFileDeletes)...)
+	outboxRoutes = append(outboxRoutes, runtimeZipOutboxRoutes(runtimeZips)...)
+	for _, routes := range withheldOutboxRoutes {
+		outboxRoutes = append(outboxRoutes, routes(core, deps)...)
+	}
 	if len(outboxRoutes) > 0 {
 		composite := platpkg.NewCompositeOutboxPublisher(outboxRoutes, logger)
 		poller := platpkg.NewOutboxPoller(outboxRepo, composite, platpkg.DefaultOutboxPollerConfig(), logger)
@@ -565,14 +586,19 @@ func registerAllRoutes(mux *http.ServeMux, core *platpkg.PlatformCore, db *store
 		enableWebuiSettingsOutbox(deps.WebuiSettingsSvc, webuiSettingsPub, outboxRepo, poller)
 	}
 
+	wired := withheldWiringDeps{core: core, db: db, deps: deps, rbac: rbacSvc, agents: agentSvc, ai: aiSvc, connectors: connectorRepo, logger: logger}
+	for _, wire := range withheldWiring {
+		wire(wired)
+	}
+
 	logger.Info("platform routes registered")
 }
 
-func redeployPublisherFor(deploySvc *DeploymentService, agentRepo *store.AgentRepo, workflowDeploySvc *WorkflowDeploymentService, workflowRepo *store.WorkflowRepo, logger *slog.Logger) platpkg.OutboxPublisher {
+func redeployPublisherFor(deploySvc *DeploymentService, agentRepo *store.AgentRepo, workflowDeploySvc *WorkflowDeploymentService, workflowRepo *store.WorkflowRepo, toolsets *store.ToolPackageRepo, skills *store.SkillRepo, logger *slog.Logger) platpkg.OutboxPublisher {
 	if deploySvc == nil {
 		return nil
 	}
-	return NewRedeployPublisher(deploySvc, agentRepo, logger).WithWorkflowRedeploy(workflowDeploySvc, workflowRepo)
+	return NewRedeployPublisher(deploySvc, agentRepo, logger).WithWorkflowRedeploy(workflowDeploySvc, workflowRepo).WithUploadCheck(toolsets, skills)
 }
 
 func modelChangePublisherFor(svc *ModelConfigService, pub *ModelConfigPublisher) platpkg.OutboxPublisher {
@@ -699,6 +725,7 @@ func registerEvalPlatform(mux *http.ServeMux, core *platpkg.PlatformCore, db *st
 		logger,
 	)
 	deps.EvalExperimentSvc.SetWorkflowTargetValidator(evalWorkflowTargets)
+	deps.EvalExperimentSvc.SetRunAsAuthorizer(deps.RunAsAuthority)
 
 	var (
 		evalTrigger      *eval.TriggerPublisher
@@ -745,6 +772,8 @@ func registerEvalPlatform(mux *http.ServeMux, core *platpkg.PlatformCore, db *st
 			AgentRegistry:     core.AgentRegistry(),
 			TargetLookup:      TargetLookup(func() *store.DB { return db }, logger),
 			Artifacts:         evalArtifacts,
+			FileDeletes:       evalFileDeletes,
+			Outbox:            store.NewOutboxRepo(db),
 			Logger:            logger,
 			Config:            eval.LoadExecutionConfigFromEnv(logger),
 		})
@@ -854,6 +883,9 @@ func buildOutboxRoutes(syncPub, redeployPub, modelPub, authzPub, webuiSettingsPu
 			platpkg.OutboxRoute{Prefix: "tool.", Publisher: redeployPub},
 			platpkg.OutboxRoute{Prefix: "skill.", Publisher: redeployPub},
 		)
+		for _, route := range withheldRedeployRoutes {
+			routes = append(routes, route(redeployPub))
+		}
 	}
 	if modelPub != nil {
 		routes = append(routes, platpkg.OutboxRoute{Prefix: modelOutboxPrefix, Publisher: modelPub})
@@ -886,6 +918,26 @@ func logInitialRebuildFailure(logger *slog.Logger, listenerRetries bool, err err
 		return
 	}
 	logger.Error("rbac composer initial rebuild failed; serving empty resolver until a successful rebuild", "error", err)
+}
+
+func newControlClient(core *platpkg.PlatformCore, logger *slog.Logger) *control.Client {
+	svc := core.Services()
+	if svc == nil {
+		return nil
+	}
+	brk := svc.Broker()
+	if brk == nil {
+		logger.Warn("broker not available — deployment endpoints will not be functional")
+		return nil
+	}
+	return control.NewClient(brk, core.Config().Namespace, control.WithTimeout(60*time.Second))
+}
+
+func objectStoreOrNil(st *objectstore.Store) ResourceStore {
+	if st == nil {
+		return nil
+	}
+	return st
 }
 
 func getBroker(core *platpkg.PlatformCore) broker.Broker {

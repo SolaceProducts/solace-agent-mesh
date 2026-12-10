@@ -10,14 +10,20 @@ import type {
     ClaimMappingOrigin,
     CreateClaimMappingRequest,
     CreateRoleRequest,
+    CreateSystemUserRequest,
     DefaultRolesOrigin,
     DefaultRolesResponse,
     RBACRole,
     RoleOrigin,
+    ScopeCatalogEntry,
+    ServiceAccountDependents,
     SystemUser,
+    SystemUserOrigin,
     UpdateClaimMappingRequest,
     UpdateRoleRequest,
+    UpdateSystemUserRequest,
     User,
+    UserProvisionedVia,
     UserRoleSource,
 } from "@/types";
 
@@ -76,7 +82,8 @@ interface UserV2 {
     issuer: string | null;
     sub: string | null;
     oidcProvider: string | null;
-    provisionedVia: string;
+    provisionedVia: UserProvisionedVia;
+    origin: SystemUserOrigin | null;
     active: boolean;
     groups: string[];
     roles: { roleId: string; source: UserRoleSource; manageable: boolean }[];
@@ -96,6 +103,12 @@ interface SystemUserV2 {
     sub: string;
     displayName: string | null;
     roleIds: string[];
+    dependents: ServiceAccountDependentsV2 | null;
+}
+
+interface ServiceAccountDependentsV2 {
+    entrypoints: { id: string; name: string; entrypointType: string; saved: boolean; deployed: boolean }[];
+    evaluationExperiments: { id: string; name: string }[];
 }
 
 interface ClaimMappingV2 {
@@ -137,6 +150,7 @@ function toUser(u: UserV2, expandBudget: boolean): User {
         sub: u.sub ?? undefined,
         oidcProvider: u.oidcProvider ?? undefined,
         provisionedVia: u.provisionedVia,
+        origin: u.origin ?? undefined,
         active: u.active,
         groups: u.groups,
         roles: u.roles.map(({ roleId, source }) => ({ roleId, source })),
@@ -152,6 +166,14 @@ function toUser(u: UserV2, expandBudget: boolean): User {
         user.effectiveBudgetAmount = u.effectiveBudgetAmount;
     }
     return user;
+}
+
+function toServiceAccountDependents(r: ServiceAccountDependentsV2 | null): ServiceAccountDependents {
+    if (!r) throw new Error("The platform did not return the service account's dependents.");
+    return {
+        entrypoints: (r.entrypoints ?? []).map(({ id, name, entrypointType, saved, deployed }) => ({ id, name, entrypointType, saved, deployed })),
+        evaluationExperiments: (r.evaluationExperiments ?? []).map(({ id, name }) => ({ id, name })),
+    };
 }
 
 function toSystemUser(u: SystemUserV2): SystemUser {
@@ -176,15 +198,31 @@ function toClaimMapping(m: ClaimMappingV2): ClaimMapping {
 
 const toPage = <W, T>(page: PaginatedResponse<W>, to: (w: W) => T): PaginatedResponse<T> => ({ ...page, data: page.data.map(to) });
 
-function listQuery(params: { pageNumber: number; pageSize: number; search?: string; roleId?: string; budgetId?: string; sort?: string; expandBudget?: boolean }): string {
+function listQuery(params: { pageNumber: number; pageSize: number; search?: string; roleId?: string; provisionedVia?: readonly UserProvisionedVia[]; budgetId?: string; sort?: string; expandBudget?: boolean }): string {
     const query = new URLSearchParams(pageQuery(params));
     const search = params.search?.trim();
     if (search) query.set("search", search);
     if (params.roleId) query.set("roleId", params.roleId);
+    if (params.provisionedVia?.length) query.set("provisionedVia", params.provisionedVia.join(","));
     if (params.budgetId) query.set("budgetId", params.budgetId);
     if (params.sort) query.set("sort", params.sort);
     if (params.expandBudget) query.set("expand", "budget");
     return query.toString();
+}
+
+interface ScopeCatalogEntryV2 {
+    scope: string;
+    name: string;
+    description: string | null;
+    resourceName: string | null;
+    sensitive: boolean;
+    elevated: boolean;
+    featureEnabled: boolean;
+}
+
+export async function listScopeCatalogV2(): Promise<ScopeCatalogEntry[]> {
+    const all = await fetchAllPages(params => platformV2.list<ScopeCatalogEntryV2>(`/rbac/scopes?${pageQuery(params)}`));
+    return all.map(({ scope, name, description, sensitive, elevated, featureEnabled }) => ({ scope, name, description: description ?? "", sensitive, elevated, featureEnabled }));
 }
 
 const ROLES = "/rbac/roles";
@@ -243,8 +281,37 @@ export async function setUserRoleGrantsV2(userId: string, roleIds: string[]): Pr
     return (await platformV2.put<RoleIdsV2>(`${user(userId)}/roleGrants`, { roleIds })).roleIds;
 }
 
+const SYSTEM_USERS = "/rbac/serviceAccounts";
+const systemUser = (id: string) => `${SYSTEM_USERS}/${encodeURIComponent(id)}`;
+
 export async function listSystemUsersV2(): Promise<PaginatedResponse<SystemUser>> {
-    return toPage(await platformV2.list<SystemUserV2>("/rbac/serviceAccounts?pageSize=100"), toSystemUser);
+    return toPage(await platformV2.list<SystemUserV2>(`${SYSTEM_USERS}?pageSize=100`), toSystemUser);
+}
+
+export async function getSystemUserV2(id: string): Promise<SystemUser> {
+    return toSystemUser(await platformV2.get<SystemUserV2>(systemUser(id)));
+}
+
+export async function getServiceAccountDependentsV2(id: string): Promise<ServiceAccountDependents> {
+    return toServiceAccountDependents((await platformV2.get<SystemUserV2>(`${systemUser(id)}?expand=dependents`)).dependents);
+}
+
+export async function createSystemUserV2(req: CreateSystemUserRequest): Promise<SystemUser> {
+    return toSystemUser(
+        await platformV2.post<SystemUserV2>(SYSTEM_USERS, {
+            name: req.name,
+            ...(req.displayName ? { displayName: req.displayName } : {}),
+            roleIds: req.roleIds,
+        })
+    );
+}
+
+export async function updateSystemUserV2(id: string, req: UpdateSystemUserRequest): Promise<SystemUser> {
+    return toSystemUser(await platformV2.put<SystemUserV2>(systemUser(id), { displayName: req.displayName, roleIds: req.roleIds }));
+}
+
+export async function deleteSystemUserV2(id: string): Promise<void> {
+    await platformV2.delete(systemUser(id));
 }
 
 const CLAIM_MAPPINGS = "/rbac/claimMappings";

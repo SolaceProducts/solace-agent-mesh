@@ -154,6 +154,7 @@ func (m evaluationsToolAuthMesh) experiment(target, runAs string) (id, path stri
 	body := m.body(fmt.Sprintf("tool-auth-%d", evaluationsToolAuthExperiments.Add(1)), target)
 	if runAs != "" {
 		body["runAs"] = runAs
+		m.api.seedServiceAccount("system:" + runAs)
 	}
 	id = expectCreated[Experiment](m.api.t, m.api.call(http.MethodPost, experimentsPath, body), "evaluations/experiments").ID
 	return id, experimentsPath + "/" + id + "/toolAuth"

@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SolaceProducts/solace-agent-mesh/internal/llm"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/tool"
 )
 
@@ -397,7 +398,7 @@ func (t *TranscribeAudioTool) ResultSchema() *tool.JSONSchema {
 	)
 }
 
-func (t *TranscribeAudioTool) Execute(ctx context.Context, args map[string]any, _ *tool.Context) (*tool.Result, error) {
+func (t *TranscribeAudioTool) Execute(ctx context.Context, args map[string]any, toolCtx *tool.Context) (*tool.Result, error) {
 	art, ok := args["input_audio"].(*tool.Artifact)
 	if !ok || art == nil {
 		return tool.Error("input_audio artifact not found or could not be loaded"), nil
@@ -406,26 +407,18 @@ func (t *TranscribeAudioTool) Execute(ctx context.Context, args map[string]any, 
 	userDescription, _ := args["description"].(string)
 
 	modelName := configString(t.config, "model")
-	apiKey := configString(t.config, "api_key")
-	apiBase := configString(t.config, "api_base")
 	if modelName == "" {
 		return tool.Error("'model' configuration is missing in tool_config."), nil
 	}
-	if apiKey == "" {
-		return tool.Error("'api_key' configuration is missing in tool_config."), nil
-	}
-	if apiBase == "" {
-		return tool.Error("'api_base' configuration is missing in tool_config."), nil
-	}
-
 	if !isSupportedAudioFormat(art.Filename) {
 		return tool.Error("Unsupported audio format. Supported formats: .wav, .mp3"), nil
 	}
 
-	transcription, err := postTranscription(ctx, apiBase, apiKey, modelName, art)
-	if err != nil {
-		return tool.Error(err.Error()), nil
+	transcription, transcribedBy, failure := t.transcribe(ctx, toolCtx, modelName, art)
+	if failure != nil {
+		return failure, nil
 	}
+	modelName = transcribedBy
 	if transcription == "" {
 		return tool.Error("API response does not contain transcription text."), nil
 	}
@@ -492,6 +485,28 @@ func (t *TranscribeAudioTool) Execute(ctx context.Context, args map[string]any, 
 			Metadata:    metadata,
 		}),
 	), nil
+}
+
+func (t *TranscribeAudioTool) transcribe(ctx context.Context, toolCtx *tool.Context, modelName string, art *tool.Artifact) (text, transcribedBy string, failure *tool.Result) {
+	if toolCtx != nil && toolCtx.InternalTranscribe != nil {
+		res, err := toolCtx.InternalTranscribe(ctx, modelName, tool.TranscriptionRequest{Audio: art.Content, Filename: art.Filename})
+		if err == nil {
+			return res.Text, res.Model, nil
+		}
+		if !fallsBackToDirectAPI(toolCtx, t.Name(), modelName, err, configString(t.config, "api_key") != "") {
+			return "", "", tool.Error("API error: "+llm.SanitizeErrorText(err), llmErrorCode(err))
+		}
+	}
+	apiKey := configString(t.config, "api_key")
+	apiBase := configString(t.config, "api_base")
+	if refused := directAPIRefusal(toolCtx, directCredential{"api_key", apiKey}, directCredential{"api_base", apiBase}); refused != nil {
+		return "", "", refused
+	}
+	text, err := postTranscription(ctx, apiBase, apiKey, modelName, art)
+	if err != nil {
+		return "", "", tool.Error(err.Error())
+	}
+	return text, modelName, nil
 }
 
 func postTranscription(ctx context.Context, apiBase, apiKey, modelName string, art *tool.Artifact) (string, error) {

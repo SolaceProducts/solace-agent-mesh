@@ -62,7 +62,7 @@ func TestApplyEval_SingleApplyCreatesExperimentWithDatasetAndEvaluator(t *testin
 	if err != nil {
 		t.Fatalf("planDatasets: %v", err)
 	}
-	evPlan, err := planEvaluators([]resolve.ResolvedResource{resolvedEvaluator("new-judge", evaluatorFixture(nil))}, nil)
+	evPlan, err := planEvaluators([]resolve.ResolvedResource{resolvedEvaluator("new-judge", evaluatorFixture(nil))}, nil, nil)
 	if err != nil {
 		t.Fatalf("planEvaluators: %v", err)
 	}

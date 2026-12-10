@@ -469,8 +469,8 @@ func TestExecutionServiceDecisionEvaluatorFlagOffAtRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get run: %v", err)
 	}
-	if row.Status != StatusCompletedWithWarnings {
-		t.Fatalf("status = %q, want completed_with_warnings (err=%v)", row.Status, derefOrEmpty(row.ErrorMessage))
+	if row.Status != StatusFailed {
+		t.Fatalf("status = %q, want failed: the only evaluator was off, so nothing was graded (err=%v)", row.Status, derefOrEmpty(row.ErrorMessage))
 	}
 	score := scoreDetailsByPrompt(t, fx)["ping"]
 	if score == nil || score.Reasoning == nil || !strings.Contains(*score.Reasoning, "SAM_FEATURE_EVAL_DECISION_EVALUATOR") {
@@ -491,8 +491,8 @@ func TestExecutionServiceDecisionEvaluatorRejectedKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get run: %v", err)
 	}
-	if row.Status != StatusCompletedWithWarnings {
-		t.Fatalf("status = %q, want completed_with_warnings", row.Status)
+	if row.Status != StatusFailed {
+		t.Fatalf("status = %q, want failed: the only evaluator's key was rejected, so nothing was graded", row.Status)
 	}
 	if fx.judge.hits.Load() != 0 {
 		t.Fatal("an unauthorized decision model must not escalate")

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/auth"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/idgen"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/tool"
@@ -293,6 +294,31 @@ func approvalRefusalCode(nodeStatus string, answered bool) tool.ApprovalRefusal 
 	default:
 		return tool.RefusalUnexpected
 	}
+}
+
+func refusalOfClaim(claimStatus string) tool.ApprovalRefusal {
+	if claimStatus == pauseTimedOut {
+		return tool.RefusalTimedOut
+	}
+	return tool.RefusalRunEnded
+}
+
+func refusalOfDiscardedAnswer(routing persistedRouting, claimStatus string, answer *a2a.UserInputResponseData) tool.ApprovalRefusal {
+	if answer == nil || routing.Kind != PauseKindApproval {
+		return refusalOfClaim(claimStatus)
+	}
+	approved, answered := answer.Data["approved"].(bool)
+	if answer.Status == "answered" && approved {
+		return tool.RefusalRunEnded
+	}
+	return approvalRefusalCode(answer.Status, answered)
+}
+
+func (e *DAGExecutor) refusePausedCall(ctx context.Context, routing persistedRouting, refusal tool.ApprovalRefusal) {
+	if routing.Kind == PauseKindApproval {
+		e.auditApprovalRefusal(ctx, routing.ToolName, refusal)
+	}
+	e.settlePausedToolCall(routing.toolCall(), hilRefusalResult(refusal))
 }
 
 func approvalDenialError(toolName, nodeStatus string, answered bool) error {

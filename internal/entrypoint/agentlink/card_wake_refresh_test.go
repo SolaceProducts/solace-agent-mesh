@@ -44,6 +44,7 @@ func republished(cards <-chan *broker.Message) bool {
 }
 
 func TestAWokenAgentsCardIsRefreshedWithoutAConnection(t *testing.T) {
+	t.Parallel()
 	r, c, cards := wakeRefreshRig(t, wakeAgentConfig)
 	disconnect(t, r, c)
 	cardsFor(cards, 10*wakeRefreshInterval)
@@ -53,6 +54,7 @@ func TestAWokenAgentsCardIsRefreshedWithoutAConnection(t *testing.T) {
 }
 
 func TestAnAgentThatIsNotWokenHasItsCardLeftToExpireWithoutAConnection(t *testing.T) {
+	t.Parallel()
 	r, c, cards := wakeRefreshRig(t, nil)
 	disconnect(t, r, c)
 	waitFor(t, func() bool {
@@ -67,6 +69,7 @@ func TestAnAgentThatIsNotWokenHasItsCardLeftToExpireWithoutAConnection(t *testin
 }
 
 func TestAStoppedWokenAgentsCardIsNotRefreshedUntilItIsReleased(t *testing.T) {
+	t.Parallel()
 	r, c, cards := wakeRefreshRig(t, wakeAgentConfig)
 	disconnect(t, r, c)
 	r.stop()
@@ -102,6 +105,7 @@ func TestAStoppedWokenAgentsCardIsNotRefreshedUntilItIsReleased(t *testing.T) {
 }
 
 func TestARetiredWokenAgentsCardIsNotRefreshed(t *testing.T) {
+	t.Parallel()
 	r, c, cards := wakeRefreshRig(t, wakeAgentConfig)
 	c.send(map[string]any{"type": typeRetire})
 	waitFor(t, func() bool {

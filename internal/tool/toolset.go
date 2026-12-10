@@ -158,10 +158,25 @@ func (ts *Set) ListTools() []Tool {
 	return out
 }
 
+const unknownToolPrefix = "unknown tool: "
+
+const unknownToolHint = " No tool has that name, so nothing ran."
+
+const AgentUnknownToolHint = " Call only the tools in your tool list, by their exact names, " +
+	"and never call a tool to stand in for a step. A status_update, artifact_return or save_artifact embed is written in your reply text, not called."
+
+func unknownToolMessage(name string) string {
+	return unknownToolPrefix + name + "." + unknownToolHint
+}
+
+func IsUnknownToolResult(r *Result) bool {
+	return r != nil && r.Status == StatusError && strings.HasPrefix(r.Message, unknownToolPrefix)
+}
+
 func (ts *Set) Dispatch(ctx context.Context, call Call, toolCtx *Context) (dispatched *Result, err error) {
 	t := ts.GetTool(call.Name)
 	if t == nil {
-		return Error(fmt.Sprintf("unknown tool: %s", call.Name)), nil
+		return Error(unknownToolMessage(call.Name)), nil
 	}
 
 	if ts.authorizer != nil && toolCtx != nil && toolCtx.Identity != nil {
@@ -202,10 +217,10 @@ func (ts *Set) Dispatch(ctx context.Context, call Call, toolCtx *Context) (dispa
 		switch reason := toolCtx.approvalReason(); reason {
 		case ApprovalHuman:
 		case ApprovalEnforcementDisabled:
-			ts.log().Debug("dispatching a gated tool without a human approval",
+			ts.log().DebugContext(ctx, "dispatching a gated tool without a human approval",
 				"toolName", call.Name, "approvalReason", string(reason))
 		default:
-			ts.log().Error("refused a gated tool call that reached dispatch without clearing its approval gate; the calling path has a bug",
+			ts.log().ErrorContext(ctx, "refused a gated tool call that reached dispatch without clearing its approval gate; the calling path has a bug",
 				"toolName", call.Name, "approvalReason", string(reason), "toolCtxPresent", toolCtx != nil)
 			refused := Error(fmt.Sprintf("Tool %q requires human approval and was dispatched without one; refused.", call.Name))
 			refused.ApprovalRefusal = RefusalBackstop
@@ -222,7 +237,7 @@ func (ts *Set) Dispatch(ctx context.Context, call Call, toolCtx *Context) (dispa
 		if dispatched == nil || dispatched.ApprovalRefusal == "" {
 			return
 		}
-		ts.log().Error("a tool returned an approval-refusal label on its own result; only the dispatch gate may set one, so it was discarded",
+		ts.log().ErrorContext(ctx, "a tool returned an approval-refusal label on its own result; only the dispatch gate may set one, so it was discarded",
 			"toolName", call.Name, "discardedRefusal", string(dispatched.ApprovalRefusal))
 		dispatched.ApprovalRefusal = ""
 	}()

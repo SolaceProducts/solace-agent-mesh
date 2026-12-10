@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -184,7 +185,7 @@ func (c *BotClient) doJSON(ctx context.Context, method, url string, body any, re
 	backoff := retry.WithMaxRetries(4, retry.NewExponential(1*time.Second))
 	backoff = retry.WithCappedDuration(30*time.Second, backoff)
 
-	return retry.Do(ctx, backoff, func(ctx context.Context) error {
+	retryErr := retry.Do(ctx, backoff, func(ctx context.Context) error {
 		if body != nil {
 			data, _ := json.Marshal(body)
 			bodyReader = bytes.NewReader(data)
@@ -225,6 +226,20 @@ func (c *BotClient) doJSON(ctx context.Context, method, url string, body any, re
 			"httpStatus", resp.StatusCode, "url", redactedURL)
 		return retry.RetryableError(fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(respBody)))
 	})
+	return contextCauseWithoutRetryLastError(ctx, retryErr)
+}
+
+func contextCauseWithoutRetryLastError(ctx context.Context, err error) error {
+	cause := context.Cause(ctx)
+	if cause == nil {
+		return err
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		if errs := joined.Unwrap(); len(errs) > 0 && errors.Is(errs[0], cause) {
+			return cause
+		}
+	}
+	return err
 }
 
 func (c *BotClient) getToken(ctx context.Context) (string, error) {

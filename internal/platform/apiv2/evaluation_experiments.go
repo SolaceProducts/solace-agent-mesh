@@ -101,7 +101,8 @@ func experimentRoutes(h *evaluationHandler) []Route {
 		{Method: http.MethodPost, Path: experimentsPath, Scope: rbac.ScopeEvaluationCreate, AllowAPIKey: true, Published: true,
 			Stability: StabilityStable,
 			Doc: Doc{ID: "createExperiment", Summary: "Create an evaluation experiment",
-				Text: "Creates an experiment without running it. Start a run with PUT /evaluations/experiments/{experimentId}/trigger. If the name is taken, the request fails with 409.", Tag: experimentsTag},
+				Text: "Creates an experiment without running it. Start a run with PUT /evaluations/experiments/{experimentId}/trigger. If the name is taken, the request fails with 409. If the experiment would run as a service account holding scopes the caller does not hold, including the built-in evaluation service account when runAs is empty, the request fails with 403. If authorization state is unavailable, it fails with 503.", Tag: experimentsTag,
+				Errors: []int{http.StatusServiceUnavailable}},
 			Handler: Handle(h.createExperiment, "Unable to create experiment")},
 		{Method: http.MethodGet, Path: evaluationsPath + "/sampleExperiment", Scope: rbac.ScopeEvaluationRead,
 			Stability: StabilityDraft,
@@ -116,7 +117,8 @@ func experimentRoutes(h *evaluationHandler) []Route {
 		{Method: http.MethodPatch, Path: experimentPath, Scope: rbac.ScopeEvaluationUpdate, AllowAPIKey: true, Published: true,
 			Stability: StabilityStable,
 			Doc: Doc{ID: "updateExperiment", Summary: "Update an evaluation experiment",
-				Text: "Changes the fields the body includes and keeps the rest. Runs already started keep the settings they started with. If another experiment already has the name, the request fails with 409.", Tag: experimentsTag},
+				Text: "Changes the fields the body includes and keeps the rest. Runs already started keep the settings they started with. If another experiment already has the name, the request fails with 409. If the update changes runAs to a service account holding scopes the caller does not hold, the request fails with 403. If authorization state is unavailable, it fails with 503.", Tag: experimentsTag,
+				Errors: []int{http.StatusServiceUnavailable}},
 			Handler: Handle(h.updateExperiment, "Unable to update experiment")},
 		{Method: http.MethodDelete, Path: experimentPath, Scope: rbac.ScopeEvaluationDelete, AllowAPIKey: true, Published: true,
 			Stability: StabilityStable,
@@ -150,7 +152,7 @@ func (h *evaluationHandler) listExperiments(ctx context.Context, req listExperim
 }
 
 func (h *evaluationHandler) createExperiment(ctx context.Context, req CreateExperimentRequest) (Experiment, error) {
-	resp, err := h.experiments.Create(ctx, eval.CreateExperimentRequest{
+	resp, err := h.experiments.CreateAs(ctx, eval.CreateExperimentRequest{
 		Name:               req.Name,
 		Description:        NullIfZero(req.Description),
 		DatasetID:          req.DatasetID,
@@ -162,9 +164,9 @@ func (h *evaluationHandler) createExperiment(ctx context.Context, req CreateExpe
 		EvaluatorIDs:       req.EvaluatorIDs,
 		PrimaryEvaluatorID: req.PrimaryEvaluatorID,
 		RunAs:              req.RunAs,
-	}, entplatform.UserIDFromContext(ctx))
+	}, entplatform.RunAsCallerFromContext(ctx))
 	if err != nil {
-		return Experiment{}, evaluationError(err)
+		return Experiment{}, runAsRefusal(evaluationError(err))
 	}
 	h.analytics.EvalCreated(ctx, resp.TargetType)
 	return toExperiment(resp), nil
@@ -191,9 +193,9 @@ func (h *evaluationHandler) updateExperiment(ctx context.Context, req UpdateExpe
 	if err != nil {
 		return Experiment{}, err
 	}
-	resp, err := h.experiments.Update(ctx, req.ID, update, entplatform.UserIDFromContext(ctx))
+	resp, err := h.experiments.UpdateAs(ctx, req.ID, update, entplatform.RunAsCallerFromContext(ctx))
 	if err != nil {
-		return Experiment{}, evaluationError(err)
+		return Experiment{}, runAsRefusal(evaluationError(err))
 	}
 	return toExperiment(resp), nil
 }

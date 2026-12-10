@@ -30,12 +30,18 @@ import (
 
 func setupProjectCopyHarness(t *testing.T) (*entrypoint.GatewayCore, *store.SessionRepo, *store.ProjectRepo, *artifact.ScopedService) {
 	t.Helper()
+	return setupProjectCopyHarnessWithBroker(t, func(b broker.Broker) broker.Broker { return b }, testDBURL(t, "projcopy"))
+}
 
-	brk := broker.NewDevBroker()
-	if err := brk.Connect(context.Background()); err != nil {
+func setupProjectCopyHarnessWithBroker(t *testing.T, wrap func(broker.Broker) broker.Broker, dbURL string) (*entrypoint.GatewayCore, *store.SessionRepo, *store.ProjectRepo, *artifact.ScopedService) {
+	t.Helper()
+
+	devBrk := broker.NewDevBroker()
+	if err := devBrk.Connect(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = brk.Disconnect(context.Background()) })
+	t.Cleanup(func() { _ = devBrk.Disconnect(context.Background()) })
+	brk := wrap(devBrk)
 
 	adapter := NewHTTPSSEAdapter()
 	appConfig := map[string]any{
@@ -47,7 +53,7 @@ func setupProjectCopyHarness(t *testing.T) (*entrypoint.GatewayCore, *store.Sess
 		"default_user_identity": "sam_dev_user",
 		"session_service": map[string]any{
 			"type":         "sql",
-			"database_url": testDBURL(t, "projcopy"),
+			"database_url": dbURL,
 		},
 	}
 	core := entrypoint.NewGatewayCore(adapter, appConfig)

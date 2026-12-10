@@ -133,9 +133,9 @@ describe("processChatEvent", () => {
         });
 
         it("marks an RPC error replayed while a chat loads as replayed, so it is not treated as a new refusal", () => {
-            const output = processChatEvent(makeInput({ eventData: rpcError("The free model's allowance is used up. Add a model to replace it."), flags: { showThinkingContent: false, ragEnabled: true, isReplaying: true } }));
+            const output = processChatEvent(makeInput({ eventData: rpcError("The free model credits for the trial are used up. Add a model to continue."), flags: { showThinkingContent: false, ragEnabled: true, isReplaying: true } }));
 
-            expect(output.effects.at(-1)).toEqual({ type: "rpc-error", payload: { message: "The free model's allowance is used up. Add a model to replace it.", replayed: true } });
+            expect(output.effects.at(-1)).toEqual({ type: "rpc-error", payload: { message: "The free model credits for the trial are used up. Add a model to continue.", replayed: true } });
         });
 
         it("filters out status bubbles before adding error message", () => {
@@ -2670,12 +2670,37 @@ describe("processChatEvent", () => {
             expect(done.messages!.find(m => m.userInputRequest?.requestId === "req-T1")!.userInputRequest!.cancelled).toBeFalsy();
         });
 
-        it("supersede applies to a pending tool_approval prompt too (source-agnostic)", () => {
+        it("keeps an earlier question of the same task answerable when the task asks another", () => {
             const first = processChatEvent(makeInput({ eventData: statusUpdateEvent("task-1", [{ kind: "data", data: { type: "user_input_request", request_id: "req-appr", surface: "chat", source: "tool_approval" } }]) }));
             const second = processChatEvent(
                 makeInput({ eventData: statusUpdateEvent("task-1", [{ kind: "data", data: { type: "user_input_request", request_id: "req-next", surface: "chat", source: "ask_user_question" } }]), messages: first.messages })
             );
-            expect(second.messages!.find(m => m.userInputRequest?.requestId === "req-appr")!.userInputRequest!.cancelled).toBe(true);
+            expect(second.messages!.find(m => m.userInputRequest?.requestId === "req-appr")!.userInputRequest!.cancelled).toBeFalsy();
+            expect(second.messages!.find(m => m.userInputRequest?.requestId === "req-next")!.userInputRequest!.cancelled).toBeFalsy();
+        });
+
+        it("shows a question the agent closed as timed out as expired, not answered", () => {
+            const asked = processChatEvent(makeInput({ eventData: statusUpdateEvent("task-1", [{ kind: "data", data: { type: "user_input_request", request_id: "req-late", surface: "chat", source: "tool_approval" } }]) }));
+            const closed = processChatEvent(makeInput({ eventData: statusUpdateEvent("task-1", [{ kind: "data", data: { type: "user_input_response", request_id: "req-late", status: "timed_out" } }]), messages: asked.messages }));
+            const request = closed.messages!.find(m => m.userInputRequest?.requestId === "req-late")!.userInputRequest!;
+            expect(request.timedOut).toBe(true);
+            expect(request.responded).toBeFalsy();
+        });
+
+        it("shows a question closed as cancelled as cancelled, not answered", () => {
+            const asked = processChatEvent(makeInput({ eventData: statusUpdateEvent("task-1", [{ kind: "data", data: { type: "user_input_request", request_id: "req-sub", surface: "chat", source: "ask_user_question" } }]) }));
+            const closed = processChatEvent(makeInput({ eventData: statusUpdateEvent("task-1", [{ kind: "data", data: { type: "user_input_response", request_id: "req-sub", status: "cancelled" } }]), messages: asked.messages }));
+            const request = closed.messages!.find(m => m.userInputRequest?.requestId === "req-sub")!.userInputRequest!;
+            expect(request.cancelled).toBe(true);
+            expect(request.responded).toBeFalsy();
+        });
+
+        it("shows a question answered on another surface as answered", () => {
+            const asked = processChatEvent(makeInput({ eventData: statusUpdateEvent("task-1", [{ kind: "data", data: { type: "user_input_request", request_id: "req-elsewhere", surface: "chat", source: "tool_approval" } }]) }));
+            const closed = processChatEvent(makeInput({ eventData: statusUpdateEvent("task-1", [{ kind: "data", data: { type: "user_input_response", request_id: "req-elsewhere", status: "answered" } }]), messages: asked.messages }));
+            const request = closed.messages!.find(m => m.userInputRequest?.requestId === "req-elsewhere")!.userInputRequest!;
+            expect(request.responded).toBe(true);
+            expect(request.timedOut).toBeFalsy();
         });
 
         it("does not append a duplicate when a deserialized bubble already carries the requestId", () => {
@@ -2822,14 +2847,14 @@ describe("finalize carries the task outcome", () => {
     });
 
     it("marks a failure that arrives live as not replayed", () => {
-        const eventData = taskCompleteEvent("task-1", "failed", [{ kind: "text", text: "The free model's allowance is used up. Add a model to replace it." }]);
+        const eventData = taskCompleteEvent("task-1", "failed", [{ kind: "text", text: "The free model credits for the trial are used up. Add a model to continue." }]);
         const output = processChatEvent(makeInput({ eventData, messages: [agentMessage("task-1", [{ kind: "text", text: "" }])] }));
 
         expect(finalizeEffect(output)?.payload.replayed).toBe(false);
     });
 
     it("marks a failure replayed while a chat loads as replayed, so it is not treated as a new refusal", () => {
-        const eventData = taskCompleteEvent("task-1", "failed", [{ kind: "text", text: "The free model's allowance is used up. Add a model to replace it." }]);
+        const eventData = taskCompleteEvent("task-1", "failed", [{ kind: "text", text: "The free model credits for the trial are used up. Add a model to continue." }]);
         const output = processChatEvent(makeInput({ eventData, messages: [agentMessage("task-1", [{ kind: "text", text: "" }])], flags: { showThinkingContent: false, ragEnabled: true, isReplaying: true } }));
 
         expect(finalizeEffect(output)?.payload.replayed).toBe(true);

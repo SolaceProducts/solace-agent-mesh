@@ -73,14 +73,18 @@ type SpendLedgerDetail struct {
 	ResolvedEntrypointName *string
 	AttemptCount           *int
 	CacheWritesReported    *bool
+	InputImageTokens       *int64
+	InputAudioTokens       *int64
+	OutputImageTokens      *int64
+	OutputAudioTokens      *int64
 }
 
 const spendLedgerDetailColumns = `id, model_key, sent_model_name, tool_name, workflow_node_id,
 	parent_task_id, session_id, resolved_model_name, resolved_model_provider,
 	resolved_agent_name, resolved_workflow_name, resolved_root_name, resolved_entrypoint_name, attempt_count,
-	cache_writes_reported`
+	cache_writes_reported, input_image_tokens, input_audio_tokens, output_image_tokens, output_audio_tokens`
 
-const spendLedgerDetailColumnCount = 15
+const spendLedgerDetailColumnCount = 19
 
 const MaxSpendLedgerBatch = 500
 
@@ -189,7 +193,7 @@ func (r *SpendLedgerRepo) InsertDetails(ctx context.Context, details []SpendLedg
 			d.ID, d.ModelKey, d.SentModelName, d.ToolName, d.WorkflowNodeID,
 			d.ParentTaskID, d.SessionID, d.ResolvedModelName, d.ResolvedModelProvider,
 			d.ResolvedAgentName, d.ResolvedWorkflowName, d.ResolvedRootName, d.ResolvedEntrypointName, d.AttemptCount,
-			d.CacheWritesReported,
+			d.CacheWritesReported, d.InputImageTokens, d.InputAudioTokens, d.OutputImageTokens, d.OutputAudioTokens,
 		)
 	}
 	return r.insertDetailRows(ctx, len(details), args)
@@ -342,4 +346,52 @@ func (r *SpendLedgerRepo) costByTraceBatch(ctx context.Context, traceIDs []strin
 		out[row.TraceID] = row
 	}
 	return nil
+}
+
+type TaskCost struct {
+	TraceID  string `db:"trace_id"`
+	TaskID   string `db:"task_id"`
+	Cost     int64  `db:"cost"`
+	Calls    int64  `db:"calls"`
+	Unpriced int64  `db:"unpriced"`
+}
+
+type LedgerUser struct {
+	ID  string
+	Sub string
+}
+
+func (u LedgerUser) condition() (string, any) {
+	if u.ID != "" {
+		return "user_id = ?", u.ID
+	}
+	return "(user_id IS NULL AND user_sub = ?)", u.Sub
+}
+
+func (r *SpendLedgerRepo) CostByTraceTask(ctx context.Context, traceIDs []string, onlyUser *LedgerUser) ([]TaskCost, error) {
+	unique := slices.Compact(slices.Sorted(slices.Values(traceIDs)))
+	var out []TaskCost
+	for batch := range slices.Chunk(unique, dbutil.InClauseCap) {
+		tracePH, args, err := dbutil.InClause(batch)
+		if err != nil {
+			return nil, fmt.Errorf("SpendLedgerRepo.CostByTraceTask: %w", err)
+		}
+		where := "trace_id IN (" + tracePH + ") AND task_id IS NOT NULL"
+		if onlyUser != nil {
+			condition, arg := onlyUser.condition()
+			where += " AND " + condition
+			args = append(args, arg)
+		}
+		rows, err := dbutil.QueryRows[TaskCost](ctx, r.db,
+			`SELECT trace_id, task_id,
+			        CAST(COALESCE(SUM(total_cost), 0) AS BIGINT) AS cost,
+			        CAST(COUNT(*) AS BIGINT) AS calls,
+			        CAST(COUNT(*) - COUNT(total_cost) AS BIGINT) AS unpriced
+			 FROM token_spend_ledger WHERE `+where+` GROUP BY trace_id, task_id ORDER BY trace_id, task_id`, args...)
+		if err != nil {
+			return nil, fmt.Errorf("SpendLedgerRepo.CostByTraceTask: %w", err)
+		}
+		out = append(out, rows...)
+	}
+	return out, nil
 }

@@ -95,7 +95,7 @@ func TestB10_HTTPFeedbackIsImmutableOnceSubmitted(t *testing.T) {
 		})
 	}
 
-	rows, err := store.NewFeedbackRepo(env.adapter.core.Store()).Search(t.Context(), "*", 0, 0, taskID, "", "", 10, 0)
+	rows, err := store.NewFeedbackRepo(env.adapter.core.Store()).Search(t.Context(), store.FeedbackFilter{UserID: "*", TaskID: taskID}, 10, 0)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("search: %v rows=%d", err, len(rows))
 	}

@@ -8,22 +8,15 @@ package httpsse
 import (
 	"cmp"
 	"context"
-	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
-	"strings"
 	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
-	"github.com/SolaceProducts/solace-agent-mesh/internal/dbutil"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/entrypoint/store"
-	"github.com/SolaceProducts/solace-agent-mesh/internal/idgen"
-	"github.com/SolaceProducts/solace-agent-mesh/internal/scheduler"
 )
 
 const (
@@ -53,7 +46,7 @@ func requireRegisteredAgent(core *entrypoint.GatewayCore, name, targetType strin
 	if reg.FindByConfiguredName(name) != nil {
 		return nil
 	}
-	return badRequest(fmt.Sprintf("targetAgentName %q is not a registered agent", name))
+	return badField("targetAgentName", fmt.Sprintf("targetAgentName %q is not a registered agent", name))
 }
 
 func (h *scheduledTaskHandler) requireRegisteredAgentForUpdate(task *store.ScheduledTask, fields map[string]any) *scheduledTaskFieldError {
@@ -83,38 +76,12 @@ func (h *scheduledTaskHandler) loadOwnedTask(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, err.Error())
 		return nil, "", false
 	}
-	task, err := h.repo.GetByID(r.Context(), taskID)
-	if err != nil {
-		h.logger.Error("load scheduled task", "op", logCtx, "error", err)
-		writeError(w, http.StatusInternalServerError, errMsgTaskLoadFailed)
+	task, fail := h.ownedTask(r.Context(), taskID, logCtx)
+	if fail != nil {
+		fail.write(w)
 		return nil, "", false
 	}
-	if task == nil || task.DeletedAt != nil {
-		writeError(w, http.StatusNotFound, errMsgTaskNotFound)
-		return nil, "", false
-	}
-	if h.refuseForeignNamespace(w, r, task, logCtx, errMsgTaskNotFound) {
-		return nil, "", false
-	}
-	userID = resolveUserID(r, h.core)
-	if task.UserID != nil && *task.UserID != userID {
-		writeError(w, http.StatusNotFound, errMsgTaskNotFound)
-		return nil, "", false
-	}
-	return task, userID, true
-}
-
-func (h *scheduledTaskHandler) refuseForeignNamespace(w http.ResponseWriter, r *http.Request, task *store.ScheduledTask, logCtx, notFoundMsg string) bool {
-	if task.Namespace == h.core.Config().Namespace {
-		return false
-	}
-	h.logger.Warn("scheduled task access denied",
-		"op", logCtx,
-		"reason", "namespace mismatch",
-		"callerUser", resolveUserID(r, h.core),
-		"scheduledTaskID", task.ID)
-	writeError(w, http.StatusNotFound, notFoundMsg)
-	return true
+	return task, resolveUserID(r, h.core), true
 }
 
 type scheduledTaskResponse struct {
@@ -346,198 +313,11 @@ func (h *scheduledTaskHandler) handleCreate(w http.ResponseWriter, r *http.Reque
 		badRequestFromDecode(w, err)
 		return
 	}
-
-	req.Name = strings.TrimSpace(req.Name)
-	if req.Description != nil {
-		trimmed := strings.TrimSpace(*req.Description)
-		req.Description = &trimmed
-	}
-
-	if req.Name == "" {
-		writeError(w, http.StatusBadRequest, "name is required")
+	task, fail := h.createScheduledTask(r.Context(), req, resolveUserID(r, h.core))
+	if fail != nil {
+		fail.write(w)
 		return
 	}
-	if req.ScheduleType == "" {
-		writeError(w, http.StatusBadRequest, "scheduleType is required")
-		return
-	}
-	if req.ScheduleExpression == "" {
-		writeError(w, http.StatusBadRequest, "scheduleExpression is required")
-		return
-	}
-	if req.TargetAgentName == "" {
-		writeError(w, http.StatusBadRequest, "targetAgentName is required")
-		return
-	}
-	if req.TaskMessage == nil {
-		writeError(w, http.StatusBadRequest, "taskMessage is required")
-		return
-	}
-
-	switch req.ScheduleType {
-	case "cron", "interval", "one_time":
-	default:
-		writeError(w, http.StatusBadRequest, "scheduleType must be one of: cron, interval, one_time")
-		return
-	}
-
-	targetType := req.TargetType
-	if targetType == "" {
-		targetType = "agent"
-	}
-	if targetType != "agent" && targetType != "workflow" {
-		writeError(w, http.StatusBadRequest, "targetType must be one of: agent, workflow")
-		return
-	}
-
-	if vErr := requireRegisteredAgent(h.core, req.TargetAgentName, targetType); vErr != nil {
-		writeError(w, vErr.code, vErr.message)
-		return
-	}
-
-	tz := req.Timezone
-	if tz == "" {
-		tz = "UTC"
-	}
-	source := req.Source
-	if source == "" {
-		source = entrypoint.TaskSourceUI
-	}
-	if !entrypoint.IsAPISettableTaskSource(source) {
-		writeError(w, http.StatusBadRequest, "source must be one of: ui, chat")
-		return
-	}
-	enabled := true
-	if req.Enabled != nil {
-		enabled = *req.Enabled
-	}
-	maxRetries := 0
-	if req.MaxRetries != nil {
-		maxRetries = *req.MaxRetries
-	}
-	retryDelay := 60
-	if req.RetryDelaySeconds != nil {
-		retryDelay = *req.RetryDelaySeconds
-	}
-	timeout := 3600
-	if req.TimeoutSeconds != nil {
-		timeout = *req.TimeoutSeconds
-	}
-	for _, check := range []*scheduledTaskFieldError{
-		limitError(entrypoint.MaxRetriesLimit, maxRetries),
-		limitError(entrypoint.RetryDelaySecondsLimit, retryDelay),
-		limitError(entrypoint.TimeoutSecondsLimit, timeout),
-	} {
-		if check != nil {
-			writeError(w, check.code, check.message)
-			return
-		}
-	}
-
-	normalizedTZ, ok := entrypoint.NormalizeUserTimezone(tz)
-	if !ok {
-		writeError(w, http.StatusBadRequest, "invalid timezone: "+tz)
-		return
-	}
-	tz = normalizedTZ
-
-	if err := scheduler.ValidateExpression(
-		scheduler.ScheduleType(req.ScheduleType), req.ScheduleExpression, tz,
-	); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid schedule expression: "+err.Error())
-		return
-	}
-
-	taskMsgBytes, err := json.Marshal(req.TaskMessage)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid taskMessage")
-		return
-	}
-	if msgErr := validateTaskMessage(taskMsgBytes); msgErr != nil {
-		writeError(w, msgErr.code, msgErr.message)
-		return
-	}
-
-	var taskMetadata *string
-	if req.TaskMetadata != nil {
-		metaBytes, err := json.Marshal(req.TaskMetadata)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid taskMetadata")
-			return
-		}
-		if metaErr := validateTaskMetadata(metaBytes); metaErr != nil {
-			writeError(w, metaErr.code, metaErr.message)
-			return
-		}
-		s := string(metaBytes)
-		taskMetadata = &s
-	}
-
-	var notificationConfig *string
-	if req.NotificationConfig != nil {
-		ncBytes, err := json.Marshal(req.NotificationConfig)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid notificationConfig")
-			return
-		}
-		ncStr := string(ncBytes)
-		if err := entrypoint.ValidateNotificationConfig(ncStr); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid notificationConfig: "+err.Error())
-			return
-		}
-		notificationConfig = &ncStr
-	}
-
-	runAs, ok := h.createRunAs(w, r, req.RunAs)
-	if !ok {
-		return
-	}
-
-	userID := resolveUserID(r, h.core)
-
-	task := &store.ScheduledTask{
-		ID:                 idgen.New(),
-		Name:               req.Name,
-		Description:        req.Description,
-		Namespace:          h.core.Config().Namespace,
-		UserID:             &userID,
-		CreatedBy:          userID,
-		ScheduleType:       req.ScheduleType,
-		ScheduleExpression: req.ScheduleExpression,
-		Timezone:           tz,
-		TargetAgentName:    req.TargetAgentName,
-		TargetType:         targetType,
-		TaskMessage:        string(taskMsgBytes),
-		TaskMetadata:       taskMetadata,
-		NotificationConfig: notificationConfig,
-		Enabled:            enabled,
-		MaxRetries:         maxRetries,
-		RetryDelaySeconds:  retryDelay,
-		TimeoutSeconds:     timeout,
-		Source:             source,
-		RunAs:              runAs,
-	}
-
-	if enabled {
-		next, err := entrypoint.FirstRunAt(task, time.Now(), req.ScheduleType == "interval")
-		if err != nil {
-			h.logger.Error("first run time of scheduled task", "userID", userID, "error", err)
-			writeError(w, http.StatusInternalServerError, "failed to create scheduled task")
-			return
-		}
-		task.NextRunAt = next
-	}
-
-	if err := h.repo.Create(r.Context(), task); err != nil {
-		if dbutil.IsUniqueViolation(err) {
-			writeError(w, http.StatusConflict, fmt.Sprintf("a scheduled task named %q already exists", task.Name))
-			return
-		}
-		h.logger.Error("create scheduled task", "userID", userID, "error", err)
-		writeError(w, http.StatusInternalServerError, "failed to create scheduled task")
-		return
-	}
-
 	writeJSON(w, http.StatusCreated, taskToDTO(task))
 }
 
@@ -556,49 +336,19 @@ func (h *scheduledTaskHandler) handleList(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "ownership must be one of: mine, namespace, all")
 		return
 	}
-	includeNamespace := ownership != "mine"
-
-	userID := resolveUserID(r, h.core)
-	offset := (page - 1) * pageSize
-
-	listOwnership := "namespace"
-	if !includeNamespace {
-		listOwnership = "mine"
+	if ownership == "all" {
+		ownership = "namespace"
 	}
-	tasks, total, err := h.service.ListTasks(r.Context(), userID, listOwnership, enabledOnly, pageSize, offset)
-	if err != nil {
-		h.logger.Error("list scheduled tasks", "error", err)
-		writeError(w, http.StatusInternalServerError, "failed to list scheduled tasks")
+
+	views, total, fail := h.listScheduledTasks(r.Context(), resolveUserID(r, h.core), ownership, enabledOnly, pageSize, (page-1)*pageSize)
+	if fail != nil {
+		fail.write(w)
 		return
 	}
-
-	taskIDs := make([]string, len(tasks))
-	for i, t := range tasks {
-		taskIDs[i] = t.ID
+	dtos := make([]scheduledTaskResponse, len(views))
+	for i, v := range views {
+		dtos[i] = v.dto()
 	}
-	lastByTask, lastErr := h.repo.FindLastExecutionsByTasks(r.Context(), taskIDs)
-	if lastErr != nil {
-		h.logger.Warn("fetch last executions for task list", "error", lastErr)
-		lastByTask = nil
-	}
-	lastCompletedByTask, completedErr := h.repo.FindLastCompletedExecutionsByTasks(r.Context(), taskIDs)
-	if completedErr != nil {
-		h.logger.Warn("fetch last completed executions for task list", "error", completedErr)
-		lastCompletedByTask = nil
-	}
-
-	dtos := make([]scheduledTaskResponse, 0, len(tasks))
-	for _, t := range tasks {
-		dto := taskToDTO(t)
-		if last, ok := lastByTask[t.ID]; ok {
-			dto.LastExecution = executionToLastSummary(last)
-		}
-		if last, ok := lastCompletedByTask[t.ID]; ok {
-			dto.LastCompletedExecution = executionToLastSummary(last)
-		}
-		dtos = append(dtos, dto)
-	}
-
 	writeJSON(w, http.StatusOK, PaginatedResponse[scheduledTaskResponse]{
 		Data: dtos,
 		Meta: PaginationMeta{Pagination: newPaginationInfo(page, pageSize, total)},
@@ -610,22 +360,7 @@ func (h *scheduledTaskHandler) handleGet(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-
-	dto := taskToDTO(task)
-	if lastByTask, err := h.repo.FindLastExecutionsByTasks(r.Context(), []string{task.ID}); err == nil {
-		if last, ok := lastByTask[task.ID]; ok {
-			dto.LastExecution = executionToLastSummary(last)
-		}
-	} else {
-		h.logger.Warn("fetch last execution for task", "taskID", task.ID, "error", err)
-	}
-	if lastCompleted, err := h.repo.FindLastCompletedExecutionByTask(r.Context(), task.ID); err == nil {
-		dto.LastCompletedExecution = executionToLastSummary(lastCompleted)
-	} else {
-		h.logger.Warn("fetch last completed execution for task", "taskID", task.ID, "error", err)
-	}
-
-	writeJSON(w, http.StatusOK, dto)
+	writeJSON(w, http.StatusOK, h.viewTask(r.Context(), task).dto())
 }
 
 func (h *scheduledTaskHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
@@ -633,89 +368,16 @@ func (h *scheduledTaskHandler) handleUpdate(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	taskID := task.ID
-
 	var rawFields map[string]json.RawMessage
 	if decErr := decodeJSON(r, &rawFields); decErr != nil {
 		badRequestFromDecode(w, decErr)
 		return
 	}
-
-	if len(rawFields) == 0 {
-		writeError(w, http.StatusBadRequest, "no fields to update were supplied")
+	updated, fail := h.updateScheduledTask(r.Context(), task, rawFields)
+	if fail != nil {
+		fail.write(w)
 		return
 	}
-	dropUnchangedLimits(rawFields, task)
-	if len(rawFields) == 0 {
-		writeJSON(w, http.StatusOK, taskToDTO(task))
-		return
-	}
-
-	if task.Source == "config" {
-		for key := range rawFields {
-			if key != "enabled" {
-				writeError(w, http.StatusForbidden, "config-sourced tasks are read-only (enable/disable only)")
-				return
-			}
-		}
-	}
-
-	fields, scheduleChanged, vErr := buildScheduledTaskUpdateFields(rawFields)
-	if vErr != nil {
-		writeError(w, vErr.code, vErr.message)
-		return
-	}
-	if !h.applyRunAsUpdate(w, r, task, rawFields, fields) {
-		return
-	}
-
-	_, nameChanged := fields["target_agent_name"]
-	_, typeChanged := fields["target_type"]
-	if nameChanged || typeChanged {
-		if vErr := h.requireRegisteredAgentForUpdate(task, fields); vErr != nil {
-			writeError(w, vErr.code, vErr.message)
-			return
-		}
-	}
-
-	if scheduleChanged {
-		st := task.ScheduleType
-		if v, ok := fields["schedule_type"].(string); ok {
-			st = v
-		}
-		storedExpr := strings.TrimSpace(task.ScheduleExpression)
-		expr := storedExpr
-		if v, ok := fields["schedule_expression"].(string); ok {
-			expr = v
-		}
-		tz := task.Timezone
-		if v, ok := fields["timezone"].(string); ok {
-			tz = v
-		}
-		validate := scheduler.ValidateExpression
-		if st == task.ScheduleType && expr == storedExpr {
-			validate = scheduler.ValidateStoredExpression
-		}
-		if valErr := validate(scheduler.ScheduleType(st), expr, tz); valErr != nil {
-			writeError(w, http.StatusBadRequest, "invalid schedule expression: "+valErr.Error())
-			return
-		}
-		if expr != task.ScheduleExpression {
-			fields["schedule_expression"] = expr
-		}
-	}
-
-	updated, upErr := h.service.ApplyUpdate(r.Context(), taskID, fields, scheduleChanged)
-	if upErr != nil {
-		if errors.Is(upErr, entrypoint.ErrTaskNameConflict) {
-			writeError(w, http.StatusConflict, "a scheduled task with this name already exists")
-			return
-		}
-		h.logger.Error("update scheduled task", "error", upErr)
-		writeError(w, http.StatusInternalServerError, "failed to update scheduled task")
-		return
-	}
-
 	writeJSON(w, http.StatusOK, taskToDTO(updated))
 }
 
@@ -724,19 +386,10 @@ func (h *scheduledTaskHandler) handleDelete(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	taskID := task.ID
-
-	if task.Source == "config" {
-		writeError(w, http.StatusForbidden, "config-sourced tasks cannot be deleted")
+	if fail := h.deleteScheduledTask(r.Context(), task, userID); fail != nil {
+		fail.write(w)
 		return
 	}
-
-	if err := h.service.DeleteTask(r.Context(), taskID, userID); err != nil {
-		h.logger.Error("soft delete scheduled task", "error", err)
-		writeError(w, http.StatusInternalServerError, "failed to delete scheduled task")
-		return
-	}
-
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -745,25 +398,16 @@ func (h *scheduledTaskHandler) handleEnable(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	taskID := task.ID
-
-	updated, err := h.service.EnableTask(r.Context(), taskID)
-	if err != nil {
-		h.logger.Error("enable scheduled task", "error", err)
-		writeError(w, http.StatusInternalServerError, "failed to enable scheduled task")
+	updated, fail := h.enableScheduledTask(r.Context(), task.ID)
+	if fail != nil {
+		fail.write(w)
 		return
 	}
-
-	var nextRunAt *int64
-	if updated.NextRunAt != nil {
-		nextRunAt = updated.NextRunAt
-	}
-
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":   true,
 		"message":   "Task enabled successfully",
-		"taskId":    taskID,
-		"nextRunAt": nextRunAt,
+		"taskId":    task.ID,
+		"nextRunAt": updated.NextRunAt,
 	})
 }
 
@@ -772,18 +416,14 @@ func (h *scheduledTaskHandler) handleDisable(w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return
 	}
-	taskID := task.ID
-
-	if err := h.service.DisableTask(r.Context(), taskID); err != nil {
-		h.logger.Error("disable scheduled task", "error", err)
-		writeError(w, http.StatusInternalServerError, "failed to disable scheduled task")
+	if fail := h.disableScheduledTask(r.Context(), task.ID); fail != nil {
+		fail.write(w)
 		return
 	}
-
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
 		"message": "Task disabled successfully",
-		"taskId":  taskID,
+		"taskId":  task.ID,
 	})
 }
 
@@ -794,21 +434,9 @@ func (h *scheduledTaskHandler) handleTrigger(w http.ResponseWriter, r *http.Requ
 	}
 	taskID := task.ID
 
-	execID, err := h.service.ExecuteNow(r.Context(), taskID)
-	if refusal, spent := entrypoint.BudgetRefusal(err); spent {
-		writeError(w, http.StatusTooManyRequests, entrypoint.ScheduledRunRefusedText(refusal, task.ResolveOwnerUserID() == userID))
-		return
-	}
-	if err != nil {
-		switch {
-		case errors.Is(err, entrypoint.ErrTaskNotFound):
-			writeError(w, http.StatusNotFound, errMsgTaskNotFound)
-		case errors.Is(err, entrypoint.ErrTaskAlreadyRunning):
-			writeError(w, http.StatusConflict, msgTaskAlreadyExecuting)
-		default:
-			h.logger.Error("trigger scheduled task", "taskID", taskID, "error", err)
-			writeError(w, http.StatusInternalServerError, "failed to trigger scheduled task")
-		}
+	execID, fail := h.triggerScheduledTask(r.Context(), task, userID)
+	if fail != nil {
+		fail.write(w)
 		return
 	}
 
@@ -826,30 +454,14 @@ func (h *scheduledTaskHandler) handleRun(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	taskID := task.ID
-
-	_, err := h.service.TriggerTaskNow(r.Context(), taskID, userID)
-	if refusal, spent := entrypoint.BudgetRefusal(err); spent {
-		writeError(w, http.StatusTooManyRequests, entrypoint.ScheduledRunRefusedText(refusal, task.ResolveOwnerUserID() == userID))
+	if _, fail := h.runScheduledTask(r.Context(), task, userID); fail != nil {
+		fail.write(w)
 		return
 	}
-	if err != nil {
-		switch {
-		case errors.Is(err, entrypoint.ErrTaskNotFound):
-			writeError(w, http.StatusNotFound, errMsgTaskNotFound)
-		case errors.Is(err, entrypoint.ErrTaskAlreadyRunning):
-			writeError(w, http.StatusConflict, msgTaskAlreadyExecuting)
-		default:
-			h.logger.Error("run scheduled task", "taskID", taskID, "error", err)
-			writeError(w, http.StatusInternalServerError, "failed to run scheduled task")
-		}
-		return
-	}
-
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
 		"message": "Task triggered",
-		"taskId":  taskID,
+		"taskId":  task.ID,
 	})
 }
 
@@ -880,15 +492,13 @@ func (h *scheduledTaskHandler) handleListExecutions(w http.ResponseWriter, r *ht
 
 	execs, err := h.repo.FindExecutionsByTask(r.Context(), taskID, pageSize, offset, startDate, endDate)
 	if err != nil {
-		h.logger.Error("list executions", "error", err)
-		writeError(w, http.StatusInternalServerError, "failed to list executions")
+		writeInternalError(w, h.logger, "failed to list executions", "list executions", err)
 		return
 	}
 
 	total, err := h.repo.CountExecutionsByTask(r.Context(), taskID, startDate, endDate)
 	if err != nil {
-		h.logger.Error("count executions", "error", err)
-		writeError(w, http.StatusInternalServerError, "failed to count executions")
+		writeInternalError(w, h.logger, "failed to count executions", "count executions", err)
 		return
 	}
 
@@ -924,8 +534,7 @@ func (h *scheduledTaskHandler) handleRecentExecutions(w http.ResponseWriter, r *
 
 	execs, err := h.repo.FindRecentExecutions(r.Context(), namespace, &userID, pageSize)
 	if err != nil {
-		h.logger.Error("list recent executions", "error", err)
-		writeError(w, http.StatusInternalServerError, "failed to list recent executions")
+		writeInternalError(w, h.logger, "failed to list recent executions", "list recent executions", err)
 		return
 	}
 
@@ -945,18 +554,11 @@ func (h *scheduledTaskHandler) handleRecentExecutions(w http.ResponseWriter, r *
 }
 
 func (h *scheduledTaskHandler) attachSessionIDs(ctx context.Context, dtos []*executionResponse) {
-	if h.sessKeyRepo == nil || len(dtos) == 0 {
-		return
-	}
 	execIDs := make([]string, 0, len(dtos))
 	for _, d := range dtos {
 		execIDs = append(execIDs, d.ID)
 	}
-	mapping, err := h.sessKeyRepo.GetByGatewayAndExternalKeys(ctx, store.GatewayTypeScheduled, execIDs)
-	if err != nil {
-		h.logger.Warn("attach session ids: mapping lookup failed", "error", err)
-		return
-	}
+	mapping := h.executionSessionIDs(ctx, execIDs)
 	for _, d := range dtos {
 		if sid, ok := mapping[d.ID]; ok {
 			s := sid
@@ -992,33 +594,18 @@ func (h *scheduledTaskHandler) handleExecutionByA2ATask(w http.ResponseWriter, r
 }
 
 func (h *scheduledTaskHandler) handleSchedulerStatus(w http.ResponseWriter, r *http.Request) {
-	namespace := h.core.Config().Namespace
-
-	activeCount, err := h.repo.CountByNamespace(r.Context(), namespace, nil, true)
-	if err != nil {
-		h.logger.Error("count active tasks", "error", err)
-		writeError(w, http.StatusInternalServerError, "failed to get scheduler status")
+	status, fail := h.schedulerStatus(r.Context())
+	if fail != nil {
+		fail.write(w)
 		return
 	}
-
-	runningCount, pendingCount, err := h.repo.CountOpenExecutions(r.Context(), namespace)
-	if err != nil {
-		h.logger.Error("count open executions", "error", err)
-		writeError(w, http.StatusInternalServerError, "failed to get scheduler status")
-		return
-	}
-	instanceID, hostErr := os.Hostname()
-	if hostErr != nil || instanceID == "" {
-		instanceID = h.core.Config().GatewayID
-	}
-
 	writeJSON(w, http.StatusOK, map[string]any{
-		"instanceId":             instanceID,
-		"namespace":              namespace,
-		"activeTasksCount":       activeCount,
-		"runningExecutionsCount": runningCount,
+		"instanceId":             status.instanceID,
+		"namespace":              status.namespace,
+		"activeTasksCount":       status.activeTasks,
+		"runningExecutionsCount": status.runningExecution,
 		"schedulerRunning":       true,
-		"pendingResultsCount":    pendingCount,
+		"pendingResultsCount":    status.pendingExecution,
 	})
 }
 
@@ -1028,59 +615,20 @@ func (h *scheduledTaskHandler) handlePreview(w http.ResponseWriter, r *http.Requ
 		badRequestFromDecode(w, err)
 		return
 	}
-
-	if req.ScheduleType == "" {
-		writeError(w, http.StatusBadRequest, "scheduleType is required")
+	preview, fail := previewSchedule(req)
+	if fail != nil {
+		fail.write(w)
 		return
 	}
-	switch req.ScheduleType {
-	case "cron", "interval", "one_time":
-	default:
-		writeError(w, http.StatusBadRequest, "scheduleType must be one of: cron, interval, one_time")
-		return
-	}
-	if req.ScheduleExpression == "" {
-		writeError(w, http.StatusBadRequest, "scheduleExpression is required")
-		return
-	}
-
-	tz := req.Timezone
-	if tz == "" {
-		tz = "UTC"
-	}
-	normalizedTZ, ok := entrypoint.NormalizeUserTimezone(tz)
-	if !ok {
-		writeError(w, http.StatusBadRequest, "invalid timezone: "+tz)
-		return
-	}
-	tz = normalizedTZ
-	count := min(req.Count, 50)
-	if count <= 0 {
-		count = 5
-	}
-
-	times, err := scheduler.PreviewNextTimes(
-		scheduler.ScheduleType(req.ScheduleType), req.ScheduleExpression, tz, count,
-	)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid schedule: "+err.Error())
-		return
-	}
-	if len(times) == 0 && req.ScheduleType == string(scheduler.ScheduleTypeCron) {
-		writeError(w, http.StatusBadRequest, "invalid schedule: the cron expression never fires")
-		return
-	}
-
-	formatted := make([]string, 0, len(times))
-	for _, t := range times {
+	formatted := make([]string, 0, len(preview.times))
+	for _, t := range preview.times {
 		formatted = append(formatted, t.Format(time.RFC3339))
 	}
-
 	writeJSON(w, http.StatusOK, map[string]any{
 		"nextTimes":          formatted,
 		"scheduleType":       req.ScheduleType,
 		"scheduleExpression": req.ScheduleExpression,
-		"timezone":           tz,
+		"timezone":           preview.timezone,
 	})
 }
 
@@ -1123,43 +671,17 @@ func (h *scheduledTaskHandler) loadOwnedExecution(w http.ResponseWriter, r *http
 		writeError(w, http.StatusBadRequest, err.Error())
 		return nil, false
 	}
-	exec, err := h.repo.GetExecutionByID(r.Context(), execID)
-	if err != nil {
-		h.logger.Error("load execution", "op", logCtx, "error", err)
-		writeError(w, http.StatusInternalServerError, "failed to get execution")
-		return nil, false
-	}
-	if exec == nil {
-		writeError(w, http.StatusNotFound, errMsgExecNotFound)
-		return nil, false
-	}
-	if !h.authorizeExecutionParent(w, r, exec, logCtx) {
+	exec, fail := h.ownedExecution(r.Context(), execID, logCtx)
+	if fail != nil {
+		fail.write(w)
 		return nil, false
 	}
 	return exec, true
 }
 
 func (h *scheduledTaskHandler) authorizeExecutionParent(w http.ResponseWriter, r *http.Request, exec *store.ScheduledTaskExecution, logCtx string) bool {
-	task, err := h.repo.GetByID(r.Context(), exec.ScheduledTaskID)
-	if err != nil {
-		h.logger.Error("load parent task", "op", logCtx, "error", err)
-		writeError(w, http.StatusInternalServerError, errMsgTaskLoadFailed)
-		return false
-	}
-	if task == nil || task.DeletedAt != nil {
-		writeError(w, http.StatusNotFound, errMsgExecNotFound)
-		return false
-	}
-	if h.refuseForeignNamespace(w, r, task, logCtx, errMsgExecNotFound) {
-		return false
-	}
-	if callerUserID := resolveUserID(r, h.core); task.UserID != nil && *task.UserID != callerUserID {
-		h.logger.Warn("scheduled execution access denied",
-			"op", logCtx,
-			"reason", "not the parent task owner",
-			"callerUser", callerUserID,
-			"scheduledTaskID", exec.ScheduledTaskID)
-		writeError(w, http.StatusNotFound, errMsgExecNotFound)
+	if fail := h.executionParentFailure(r.Context(), exec, logCtx); fail != nil {
+		fail.write(w)
 		return false
 	}
 	return true
@@ -1180,17 +702,8 @@ func (h *scheduledTaskHandler) handleDeleteExecution(w http.ResponseWriter, r *h
 	if !ok {
 		return
 	}
-	if isUnfinishedExecution(exec) {
-		writeError(w, http.StatusConflict, "an execution that is still running or finishing cannot be deleted")
-		return
-	}
-	if err := h.repo.DeleteExecution(r.Context(), exec.ID); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			writeError(w, http.StatusNotFound, errMsgExecNotFound)
-			return
-		}
-		h.logger.Error("delete execution", "executionID", exec.ID, "error", err)
-		writeError(w, http.StatusInternalServerError, "failed to delete execution")
+	if fail := h.deleteExecution(r.Context(), exec); fail != nil {
+		fail.write(w)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

@@ -8,6 +8,10 @@ import type { MessageBubble, TaskMetadata } from "./storage";
 
 export type ShareAccessType = "public" | "authenticated" | "domain_restricted" | "user_specific";
 
+export type ShareGeneralAccess = "invited" | "organization";
+
+export type ShareScope = "private" | "invited" | "organization";
+
 export interface ShareLink {
     id: string;
     sessionId: string;
@@ -16,9 +20,11 @@ export interface ShareLink {
     requireAuthentication: boolean;
     allowedDomains: string[];
     accessType: ShareAccessType;
+    generalAccess: ShareGeneralAccess;
     createdAt: string;
     snapshotTime: string;
     shareUrl: string;
+    hasUnsharedMessages?: boolean;
 }
 
 export interface ShareLinkItem {
@@ -29,6 +35,7 @@ export interface ShareLinkItem {
     requireAuthentication: boolean;
     allowedDomains: string[];
     accessType: ShareAccessType;
+    generalAccess: ShareGeneralAccess;
     createdAt: string;
     messageCount: number;
 }
@@ -36,11 +43,13 @@ export interface ShareLinkItem {
 export interface CreateShareLinkRequest {
     requireAuthentication?: boolean;
     allowedDomains?: string[];
+    generalAccess?: ShareGeneralAccess;
 }
 
 export interface UpdateShareLinkRequest {
     requireAuthentication?: boolean;
     allowedDomains?: string[];
+    generalAccess?: ShareGeneralAccess;
 }
 
 export interface SharedTaskEvents {
@@ -52,14 +61,19 @@ export interface SharedTaskEvents {
 export interface SharedSessionView {
     id: string;
     title: string;
+    ownerEmail: string;
     createdAt: string;
     accessType: ShareAccessType;
+    generalAccess: ShareGeneralAccess;
     tasks: SharedTask[];
     artifacts: SharedArtifact[];
     taskEvents?: Record<string, SharedTaskEvents> | null;
     isOwner?: boolean;
     sessionId?: string | null;
     snapshotTime?: string | null;
+    revocationId?: string;
+    hasUnsharedMessages?: boolean;
+    previewOf?: { id: string; userEmail: string } | null;
 }
 
 export interface SharedTask {
@@ -98,9 +112,11 @@ export interface ShareLinksListResponse {
 }
 
 export interface SharedLinkUserInfo {
+    id: string;
     userEmail: string;
     accessLevel: string;
     addedAt: string;
+    hasUnsharedMessages?: boolean;
     originalAccessLevel?: string | null;
     originalAddedAt?: string | null;
 }
@@ -109,6 +125,8 @@ export interface ShareUsersResponse {
     id: string;
     ownerEmail: string;
     users: SharedLinkUserInfo[];
+    generalAccess: ShareGeneralAccess;
+    canManage: boolean;
 }
 
 export interface AddShareUserRequest {
@@ -118,6 +136,7 @@ export interface AddShareUserRequest {
 
 export interface BatchAddShareUsersRequest {
     shares: AddShareUserRequest[];
+    generalAccess?: ShareGeneralAccess;
 }
 
 export interface BatchAddShareUsersResponse {

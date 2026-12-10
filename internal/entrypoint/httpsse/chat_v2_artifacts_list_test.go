@@ -45,7 +45,7 @@ func newV2ArtifactLists(t *testing.T) *v2Artifacts {
 	h.allCache = newArtifactCache(time.Minute, 200)
 	routes := h.chatV2Routes()
 	mux := http.NewServeMux()
-	apicontract.Mount(mux, chatv2.Prefix, routes, chatV2Guard, nil)
+	apicontract.Mount(mux, chatv2.Prefix, routes, chatV2Guard(originPolicy{}), nil)
 	return &v2Artifacts{t: t, h: h, svc: svc, sess: sess, mux: mux, routes: routes}
 }
 

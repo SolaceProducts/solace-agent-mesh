@@ -13,6 +13,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	gosync "sync"
 	"time"
@@ -170,6 +172,7 @@ func (c *cloudMirror) syncPrefix(ctx context.Context, prefix string, pruneMissin
 
 	remoteKeys := make(map[string]bool, len(objects))
 	var downloaded, deleted int
+	failed := &BundleFetchError{Bundles: map[string]error{}}
 
 	for _, obj := range objects {
 		relKey := strings.TrimPrefix(obj.key, c.prefix)
@@ -185,6 +188,7 @@ func (c *cloudMirror) syncPrefix(ctx context.Context, prefix string, pruneMissin
 		data, dlErr := c.downloadObject(ctx, obj.key)
 		if dlErr != nil {
 			c.logger.Error("download failed", "key", obj.key, "error", dlErr)
+			failed.add(relKey, fmt.Errorf("download %s: %w", obj.key, dlErr))
 			continue
 		}
 
@@ -196,6 +200,7 @@ func (c *cloudMirror) syncPrefix(ctx context.Context, prefix string, pruneMissin
 		}
 		if err := writeAtomic(cleanPath, data); err != nil {
 			c.logger.Error("write failed", "path", localPath, "error", err)
+			failed.add(relKey, fmt.Errorf("write %s: %w", relKey, err))
 			continue
 		}
 
@@ -228,7 +233,49 @@ func (c *cloudMirror) syncPrefix(ctx context.Context, prefix string, pruneMissin
 	if downloaded > 0 || deleted > 0 {
 		c.logger.Info("mirror sync complete", "prefix", prefix, "downloaded", downloaded, "deleted", deleted)
 	}
+	if len(failed.Bundles) > 0 {
+		return failed
+	}
 	return nil
+}
+
+type BundleFetchError struct {
+	Bundles map[string]error
+}
+
+func (e *BundleFetchError) add(relKey string, err error) {
+	bundle, _, _ := strings.Cut(relKey, "/")
+	e.Bundles[bundle] = errors.Join(e.Bundles[bundle], err)
+}
+
+func (e *BundleFetchError) Error() string {
+	names := e.names()
+	return fmt.Sprintf("mirror: %d bundle(s) not downloaded: %s", len(names), strings.Join(names, ", "))
+}
+
+func (e *BundleFetchError) Unwrap() []error {
+	errs := make([]error, 0, len(e.Bundles))
+	for _, name := range e.names() {
+		errs = append(errs, e.Bundles[name])
+	}
+	return errs
+}
+
+func (e *BundleFetchError) names() []string {
+	names := make([]string, 0, len(e.Bundles))
+	for name := range e.Bundles {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+func FailedBundles(err error) []string {
+	var fetchErr *BundleFetchError
+	if !errors.As(err, &fetchErr) {
+		return nil
+	}
+	return fetchErr.names()
 }
 
 func (c *cloudMirror) listObjects(ctx context.Context, prefix string) ([]objectMeta, error) {
@@ -386,6 +433,8 @@ func downloadAzure(ctx context.Context, c *container.Client, key string) ([]byte
 	return data, nil
 }
 
+var filesystemTempName = regexp.MustCompile(`(?s)^\..+\.tmp\.[0-9]+` + regexp.QuoteMeta(fsMetadataSuffix) + `$`)
+
 func listFilesystem(basePath, prefix string) ([]objectMeta, error) {
 	dir := filepath.Join(basePath, filepath.FromSlash(prefix))
 	var objects []objectMeta
@@ -396,7 +445,7 @@ func listFilesystem(basePath, prefix string) ([]objectMeta, error) {
 			}
 			return walkErr
 		}
-		if d.IsDir() {
+		if d.IsDir() || filesystemTempName.MatchString(d.Name()) {
 			return nil
 		}
 		info, err := d.Info()

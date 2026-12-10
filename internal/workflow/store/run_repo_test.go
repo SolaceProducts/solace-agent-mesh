@@ -829,3 +829,47 @@ func TestRunRepo_FenceOfARunWithNoRowHolds(t *testing.T) {
 		t.Fatalf("Fence of a run with no row = %v, %v; want held", holds, err)
 	}
 }
+
+func TestRunRepo_AcceptsWritesFailsOnAPostgresConnectionThatIsReadOnly(t *testing.T) {
+	t.Parallel()
+	tmpl, err := getTestTemplate()
+	if err != nil {
+		t.Fatalf("dbtest template: %v", err)
+	}
+	cloneURL := tmpl.Clone(t)
+	writable, err := Open(cloneURL, nil)
+	if err != nil {
+		t.Fatalf("open test db: %v", err)
+	}
+	t.Cleanup(func() { _ = writable.Close() })
+	if writable.Dialect() != "postgres" {
+		t.Skip("exercises the read-only setting a Postgres standby reports")
+	}
+	readOnly, err := Open(cloneURL+"&default_transaction_read_only=on", nil)
+	if err != nil {
+		t.Fatalf("open read-only test db: %v", err)
+	}
+	t.Cleanup(func() { _ = readOnly.Close() })
+
+	if err := NewRunRepo(writable).AcceptsWrites(t.Context()); err != nil {
+		t.Fatalf("a writable connection was reported as not taking writes: %v", err)
+	}
+	if err := NewRunRepo(readOnly).AcceptsWrites(t.Context()); !errors.Is(err, ErrReadOnly) {
+		t.Fatalf("a read-only connection reported %v, want ErrReadOnly", err)
+	}
+}
+
+func TestRunRepo_AcceptsWritesReportsWhetherTheStoreTakesWrites(t *testing.T) {
+	db := openTestDB(t)
+	runs := NewRunRepo(db)
+
+	if err := runs.AcceptsWrites(t.Context()); err != nil {
+		t.Fatalf("an open store was reported as not taking writes: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+	if err := runs.AcceptsWrites(t.Context()); err == nil {
+		t.Fatal("a closed store was reported as taking writes")
+	}
+}

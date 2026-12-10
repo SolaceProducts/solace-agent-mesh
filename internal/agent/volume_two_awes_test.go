@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SolaceProducts/solace-agent-mesh/internal/volumeslot"
+
 	"github.com/SolaceProducts/solace-agent-mesh/internal/volume"
 )
 
@@ -111,8 +113,8 @@ func TestASessionSlotReplacesItsExpiredVolumeWithAnEmptyOne(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create over an expired volume of the same slot: %v", err)
 	}
-	if got != id {
-		t.Fatalf("slot resolved to %s, want %s", got, id)
+	if got.id != id {
+		t.Fatalf("slot resolved to %s, want %s", got.id, id)
 	}
 	current, err := store.Get(ctx, id)
 	if err != nil || current.IsExpired() {
@@ -179,8 +181,8 @@ func TestAnAWEThatFindsItsSlotVolumeExpiredKeepsTheOneAnotherAWEAlreadyReplacedI
 	if err != nil {
 		t.Fatalf("resolve a slot whose expired volume another AWE replaced first: %v", err)
 	}
-	if got != id {
-		t.Fatalf("slot resolved to %s, want %s", got, id)
+	if got.id != id {
+		t.Fatalf("slot resolved to %s, want %s", got.id, id)
 	}
 	all, err := store.List(ctx, "alice", volume.ListFilter{})
 	if err != nil || len(all) != 1 || all[0].IsExpired() {
@@ -224,8 +226,8 @@ func TestASlotVolumeSweptBetweenARefusedCreateAndItsLookupIsCreatedAgain(t *test
 	slot.TTL = &day
 
 	got, err := createOrAdoptSlotVolume(ctx, &sweptBeforeTheRefusedCreateLooksItUp{Service: store}, slot)
-	if err != nil || got != id {
-		t.Fatalf("createOrAdoptSlotVolume = (%q, %v), want (%q, nil)", got, err, id)
+	if err != nil || got.id != id {
+		t.Fatalf("createOrAdoptSlotVolume = (%q, %v), want (%q, nil)", got.id, err, id)
 	}
 	if current, getErr := store.Get(ctx, id); getErr != nil || current.IsExpired() {
 		t.Fatalf("the slot's volume after the sweep: %+v, err=%v; want a live one", current, getErr)
@@ -249,7 +251,7 @@ func TestASlotDoesNotAdoptAVolumeListedUnderItsIDForAnotherUser(t *testing.T) {
 	slot.UserID = "alice"
 
 	if got, adoptErr := createOrAdoptSlotVolume(ctx, store, slot); adoptErr == nil {
-		t.Fatalf("alice's slot resolved to %s, a volume that belongs to bob", got)
+		t.Fatalf("alice's slot resolved to %s, a volume that belongs to bob", got.id)
 	}
 	if kept, getErr := store.Get(ctx, id); getErr != nil || kept.UserID != "bob" {
 		t.Fatalf("bob's volume after alice's slot was refused: %+v, err=%v", kept, getErr)
@@ -426,5 +428,48 @@ func TestSessionlessSlotsKeepRandomVolumeIDs(t *testing.T) {
 	t.Parallel()
 	if id := sessionSlotVolumeID("", "alice", "coder", "workspace"); id != "" {
 		t.Fatalf("a slot resolved outside a session got the fixed id %q", id)
+	}
+}
+
+func TestARunLifetimeSlotGivesEveryAgentOfOneRunOneVolume(t *testing.T) {
+	t.Parallel()
+	store, err := volume.NewFilesystemStore(t.TempDir(), nil)
+	if err != nil {
+		t.Fatalf("volume.NewFilesystemStore: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	agentNamed := func(name string) *Agent {
+		return volumeTestAgentWithVolumeSvc(AgentConfig{
+			Name:               name,
+			VolumeSlots:        []VolumeSlot{{Name: "workspace", Provision: "auto_create", TTL: "24h", Lifetime: volumeslot.LifetimeRun}},
+			ToolVolumeBindings: map[string]map[string]string{"bash": {"workdir": "workspace"}},
+		}, store)
+	}
+	agents := map[string]*Agent{"coder": agentNamed("coder"), "reviewer": agentNamed("reviewer")}
+	type call struct{ agent, user, session, run string }
+	resolve := func(t *testing.T, c call) string {
+		t.Helper()
+		bindings, err := agents[c.agent].resolveVolumeBindings("bash", &volumeResolveCtx{ctx: t.Context(), userID: c.user, sessionID: c.session, workflowRunID: c.run})
+		if err != nil || len(bindings) != 1 {
+			t.Fatalf("resolveVolumeBindings(%+v) = %v, %v; want one binding", c, bindings, err)
+		}
+		return bindings[0].VolumeID
+	}
+	for _, tc := range []struct {
+		name     string
+		a, b     call
+		wantSame bool
+	}{
+		{name: "two agents of one run", a: call{"coder", "alice", "chat-1", "run-1"}, b: call{"reviewer", "alice", "chat-1", "run-1"}, wantSame: true},
+		{name: "two runs in one chat", a: call{"coder", "alice", "chat-2", "run-2"}, b: call{"coder", "alice", "chat-2", "run-3"}},
+		{name: "two users in one run", a: call{"coder", "alice", "chat-3", "run-4"}, b: call{"coder", "bob", "chat-3", "run-4"}},
+		{name: "two agents of one chat outside a run", a: call{"coder", "alice", "chat-4", ""}, b: call{"reviewer", "alice", "chat-4", ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first, second := resolve(t, tc.a), resolve(t, tc.b)
+			if same := first == second; same != tc.wantSame {
+				t.Errorf("%+v got %s and %+v got %s; same volume = %v, want %v", tc.a, first, tc.b, second, same, tc.wantSame)
+			}
+		})
 	}
 }

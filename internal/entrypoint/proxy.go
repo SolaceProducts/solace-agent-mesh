@@ -226,6 +226,15 @@ func (p *GatewayProxy) SetStaticFS(fsys fs.FS) {
 	}
 }
 
+func (p *GatewayProxy) SetSinglePodStaticFS(fsys fs.FS) {
+	p.staticFS = fsys
+	if fsys != nil {
+		p.spaHandler = SinglePodSPAHandler(fsys)
+	} else {
+		p.spaHandler = nil
+	}
+}
+
 func (p *GatewayProxy) Handler() http.Handler {
 	return p.buildHandler()
 }

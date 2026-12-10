@@ -15,6 +15,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -157,6 +159,32 @@ func TestDockerfileBuildsEventMeshTool(t *testing.T) {
 	for line := range strings.SplitSeq(dockerfileContent, "\n") {
 		if strings.Contains(line, "tools/go/event-mesh") && strings.Contains(line, "nosolace") {
 			t.Errorf("event-mesh built with nosolace (panics on broker connect): %q", line)
+		}
+	}
+}
+
+func TestSTRImagePreCreatesTheMountPointOfEveryBuiltinToolVolume(t *testing.T) {
+	t.Parallel()
+	manifests, err := filepath.Glob("../../tools/*/*/manifest.yaml")
+	if err != nil || len(manifests) == 0 {
+		t.Fatalf("filepath.Glob(tools manifests) = %v, %v; want at least one manifest", manifests, err)
+	}
+	var created []string
+	for line := range strings.SplitSeq(dockerfileContent, "\n") {
+		if strings.Contains(line, "mkdir -p") && strings.Contains(line, "/skill") {
+			created = strings.Fields(line[strings.Index(line, "mkdir -p")+len("mkdir -p"):])
+		}
+	}
+	mountPath := regexp.MustCompile(`(?m)^\s*mount_path:\s*"?([^"\s]+)`)
+	for _, manifest := range manifests {
+		data, err := os.ReadFile(manifest)
+		if err != nil {
+			t.Fatalf("os.ReadFile(%s): %v", manifest, err)
+		}
+		for _, m := range mountPath.FindAllStringSubmatch(string(data), -1) {
+			if dest := m[1]; !strings.HasPrefix(dest, "/tmp/") && !slices.Contains(created, dest) {
+				t.Errorf("%s mounts a volume at %s, which the Dockerfile.str mkdir -p line %q does not create", manifest, dest, created)
+			}
 		}
 	}
 }

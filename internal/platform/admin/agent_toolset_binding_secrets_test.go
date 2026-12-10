@@ -363,7 +363,7 @@ func TestValidateToolsetConfigBindings_RejectsNonStringSecretBeforeWrite(t *test
 		ToolsetName:  toolsetName,
 		ConfigValues: map[string]any{"fetch": map[string]any{"api_key": 1234}},
 	}}
-	err := validateToolsetConfigBindings(ctx, bindings, []string{toolsetName}, nil, repo)
+	err := validateToolsetConfigBindings(ctx, bindings, []string{toolsetName}, nil, repo, nil)
 	if err == nil {
 		t.Fatal("expected a pre-write rejection for a non-string secret value")
 	}

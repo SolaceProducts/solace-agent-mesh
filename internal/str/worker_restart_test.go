@@ -130,8 +130,8 @@ func TestDataPathMissDoesNotUnsubscribe(t *testing.T) {
 	if err1 != nil {
 		t.Fatalf("first invoke got no response: %v", err1)
 	}
-	if code, _ := parseErrorResponse(t, resp1); code != remotetool.ErrToolNotFound {
-		t.Fatalf("first invoke: want ErrToolNotFound, got %q", code)
+	if code, _ := parseErrorResponse(t, resp1); code != remotetool.ErrToolNotAvailable {
+		t.Fatalf("first invoke(late_tool) error code = %q, want %q", code, remotetool.ErrToolNotAvailable)
 	}
 
 	if !isSubscribed(w, late) {
@@ -142,7 +142,7 @@ func TestDataPathMissDoesNotUnsubscribe(t *testing.T) {
 	if err2 != nil {
 		t.Fatalf("BUG-2: subscription torn down by the miss; second invoke was not routed: %v", err2)
 	}
-	if code, _ := parseErrorResponse(t, resp2); code != remotetool.ErrToolNotFound {
-		t.Fatalf("second invoke: want ErrToolNotFound, got %q", code)
+	if code, _ := parseErrorResponse(t, resp2); code != remotetool.ErrToolNotAvailable {
+		t.Fatalf("second invoke(late_tool) error code = %q, want %q", code, remotetool.ErrToolNotAvailable)
 	}
 }

@@ -28,8 +28,8 @@ checkout and test your agent when you move it.
 | Setting | Why |
 |---|---|
 | `tools.tool_search.enabled: off` | Hermes hides tools behind a search tool once many are enabled; the model, per-tool scopes and approvals must see the real tools. |
-| `approvals.mode: manual` | A person decides, through SAM. The default `smart` first asks a guardian model call. |
-| `plugins.hook_callback_timeout: 600` | SAM's approval is asked from a Hermes hook, which Hermes cuts off after 30 s by default (600 s at most); the approval prompt closes just before that, refusing the call. |
+| `approvals.mode: manual` | A person decides, through Solace Agent Mesh. The default `smart` first asks a guardian model call. |
+| `plugins.hook_callback_timeout: 600` | Agent Mesh's approval is asked from a Hermes hook, which Hermes cuts off after 30 s by default (600 s at most); the approval prompt closes just before that, refusing the call. |
 
 ## Minimal agent
 
@@ -37,7 +37,7 @@ checkout and test your agent when you move it.
 runs a turn on a blocking thread, which `run_agent` moves off the event loop). `agent_defaults(ctx)` are the `AIAgent`
 arguments a mesh task needs.
 
-This is the whole agent, `examples/minimal_hermes.py`. Set `OPENAI_API_KEY` (and `OPENAI_BASE_URL` for an OpenAI-compatible endpoint), and `HERMES_HOME` as in Install and the SAM variables from the [quick start](../../README.md#quick-start), then run it with `python minimal_hermes.py`:
+This is the whole agent, `examples/minimal_hermes.py`. Set `OPENAI_API_KEY` (and `OPENAI_BASE_URL` for an OpenAI-compatible endpoint), and `HERMES_HOME` as in Install and the Agent Mesh variables from the [quick start](../../README.md#quick-start), then run it with `python minimal_hermes.py`:
 
 ```python
 import asyncio
@@ -124,7 +124,7 @@ hook refuses a call to it anyway, reporting it as every adapter does
 id); there is no `step_reporter` to attach. `pre_api_request` / `post_api_request` give the model steps, with token
 usage (input, output, cache, reasoning) from the response, and `pre_tool_call` / `post_tool_call` the tool steps, paired
 by call id. Hermes builds that usage itself, each count it cannot find set to 0, so a provider that renamed its usage
-fields reaches the adapter as a usage of zeros: SAM records no usage for the call and no `token usage unread` warning
+fields reaches the adapter as a usage of zeros: Agent Mesh records no usage for the call and no `token usage unread` warning
 is logged ([behaviour.md](../behaviour.md)). A model call Hermes retries (a rate limit, say) is reported once. A turn that reaches `max_model_calls` (Hermes' `max_iterations`) fails the task
 with "Stopped: the agent reached its limit of N model calls (max_model_calls)." (Hermes asks the model once more for a
 summary, which is not used). A failed model call
@@ -146,10 +146,10 @@ failed, or when it is `{"error": ...}` and nothing else, the rule every adapter 
 |---|---|---|---|---|
 | Subagents, while the parent's turn lasts (in the background too) | refused (hook) | asked (`approval=`) | interrupted with the parent | reported |
 | A background subagent after the parent's turn ends | every tool call refused | every tool call refused | interrupted when the turn ends | not reported: the task has ended |
-| An agent a tool starts outside `delegate_task` | refused while any mesh run is open, then not SAM's (registry tools cannot carry a check) | the same | not reached | not reported |
+| An agent a tool starts outside `delegate_task` | refused while any mesh run is open, then not Agent Mesh's (registry tools cannot carry a check) | the same | not reached | not reported |
 
 - **Sessions:** each delivery of a task needs a session of its own, and `agent_defaults(ctx)` gives one (`sam-<task
-  id>-<suffix>`): a run given up whose tool has not returned yet keeps its session, and SAM may deliver the task again
+  id>-<suffix>`): a run given up whose tool has not returned yet keeps its session, and Agent Mesh may deliver the task again
   meanwhile. The turn's task id is that session too: Hermes keys its terminal, browser and file caches by it and tears
   them down when the turn ends, so a given-up run's late end leaves the redelivery's alone (the conversation is
   `memory=`'s, keyed by the task's chat, not by this id). `run_agent` refuses an agent whose session id another
@@ -179,11 +179,11 @@ the hook covers in a nested run is under Nested runs above.
 `with_approval(*, names=None, message="")` is a policy for `run_agent(..., approval=...)` (Hermes builds its tools
 inside the agent, so it takes none; `names` is keyword-only and must be a list of names, each a tool of the built agent
 or of `extra_tools=`, which `run_agent` checks, else a ValueError): the named tools ask the user
-through SAM before each call, from Hermes' `pre_tool_call` hook (hence the hook timeout above). The prompt closes 5 s
+through Agent Mesh before each call, from Hermes' `pre_tool_call` hook (hence the hook timeout above). The prompt closes 5 s
 before Hermes would abandon the hook, so the call is refused and reported as refused rather than left without a result
 (an abandoned hook also makes Hermes skip it for every tool call in the process for a minute). Hermes' own
-dangerous-command prompt (its `terminal` tool) uses the same SAM prompt. Hermes' `clarify` tool (enable its toolset)
-asks the user a question through SAM. A refused or timed-out prompt does not run the tool.
+dangerous-command prompt (its `terminal` tool) uses the same Agent Mesh prompt. Hermes' `clarify` tool (enable its toolset)
+asks the user a question through Agent Mesh. A refused or timed-out prompt does not run the tool.
 
 ## Peers
 
@@ -203,12 +203,12 @@ until the call arrives; the answer `run_agent` returns is Hermes' `final_respons
 
 ## Stop
 
-Mesh tasks stop on their own: cancelling a mesh task (a cancel, a limit, or SAM's stop) interrupts the agent
+Mesh tasks stop on their own: cancelling a mesh task (a cancel, a limit, or Agent Mesh's stop) interrupts the agent
 (`hard_interrupt`). It stops before its next model call, and a tool that waits ends if it checks
 `tools.interrupt.is_interrupted()`; a tool that is busy without checking runs to its end.
 
 A Hermes install does more than serve the mesh, so install the guard where the process starts, before the agents run:
-`guard = stop_guard(mesh_agent)` (a `StopGuard`), then `guard.watch(agent)` for each agent. While SAM has the
+`guard = stop_guard(mesh_agent)` (a `StopGuard`), then `guard.watch(agent)` for each agent. While Agent Mesh has the
 agent stopped it refuses every tool call in the process, drops inbound messages at Hermes' messaging gateway, and
 interrupts the watched agents that are in a turn. An idle agent is not interrupted: Hermes keeps an interrupt until a
 turn takes it, so the agent's first turn after the release would end at once without calling the model.
@@ -221,4 +221,4 @@ No adapter reads `ctx.files` or attaches files for you ([README](README.md#limit
 ## What is not supported
 
 - `step_reporter`: Hermes' hooks are process-wide; `run_agent` installs them.
-- `ask_user_tool`: use Hermes' own `clarify` tool, which `run_agent` routes to SAM's question prompt.
+- `ask_user_tool`: use Hermes' own `clarify` tool, which `run_agent` routes to Agent Mesh's question prompt.

@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/auth"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/logging"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/strutil"
 )
 
@@ -243,7 +244,7 @@ func TestLogAuth_CredentialIDOnlyWhenAKeySubmittedTheTask(t *testing.T) {
 }
 
 func TestLogToolExecution_ResultErrorLogsWarn(t *testing.T) {
-	for _, code := range []string{"tool_error", "TOOL_ERROR", "validation", "INVALID_REQUEST", "ARTIFACT_NOT_FOUND", "canceled", "auth_required", "backend_4xx"} {
+	for _, code := range []string{"tool_error", "TOOL_ERROR", "validation", "INVALID_REQUEST", "ARTIFACT_NOT_FOUND", "auth_required", "backend_4xx"} {
 		l, buf := testLogger()
 		l.LogToolExecution(context.Background(), auth.ToolExecutionEvent{
 			UserID:   "user1",
@@ -258,6 +259,23 @@ func TestLogToolExecution_ResultErrorLogsWarn(t *testing.T) {
 		if !strings.Contains(out, "level=WARN") || strings.Contains(out, "level=ERROR") {
 			t.Errorf("code %q: expected WARN level, got: %s", code, out)
 		}
+	}
+}
+
+func TestLogToolExecution_CanceledLogsInfo(t *testing.T) {
+	l, buf := testLogger()
+	l.LogToolExecution(context.Background(), auth.ToolExecutionEvent{
+		UserID:   "user1",
+		ToolName: "some_tool",
+		Success:  false,
+		Error:    "canceled",
+	})
+	out := buf.String()
+	if !strings.Contains(out, "tool execution failed") || !strings.Contains(out, "error=canceled") {
+		t.Errorf("expected a failed line naming the cancel, got: %s", out)
+	}
+	if !strings.Contains(out, "level=INFO") {
+		t.Errorf("expected INFO level, got: %s", out)
 	}
 }
 
@@ -362,6 +380,28 @@ func TestJSONHandlerInsideMarkerSkipsWarn(t *testing.T) {
 
 	if buf.Len() != 0 {
 		t.Errorf("expected no startup output for JSON-wrapper handler, got: %q", buf.String())
+	}
+}
+
+func TestLoggingNewHandlerJSONNoStartupWarn(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	handler := logging.NewHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}, "json")
+	_ = NewStructuredLogger(slog.New(handler).With("component", "gateway"))
+
+	if buf.Len() != 0 {
+		t.Errorf("expected no startup output for logging.NewHandler json, got: %q", buf.String())
+	}
+}
+
+func TestLoggingNewHandlerTextEmitsStartupWarn(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	handler := logging.NewHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}, "text")
+	_ = NewStructuredLogger(slog.New(handler).With("component", "gateway"))
+
+	if !strings.Contains(buf.String(), "non-JSON slog handler") {
+		t.Errorf("expected startup WARN for logging.NewHandler text, got: %q", buf.String())
 	}
 }
 
@@ -573,6 +613,48 @@ func TestLogActivationChange(t *testing.T) {
 	}
 	if _, ok := rec["seq"]; !ok {
 		t.Error("seq missing — activation events must be ordered with the rest of the audit stream")
+	}
+}
+
+func TestLogVolumeChange(t *testing.T) {
+	l, buf := testLoggerJSON()
+	l.LogVolumeChange(context.Background(), auth.VolumeChangeEvent{
+		Actor:       "coder",
+		VolumeID:    "vol-1",
+		Action:      auth.VolumeChangeCreate,
+		OwnerID:     "alice",
+		CreatorType: "agent",
+		CreatorName: "coder",
+	})
+
+	line := strings.TrimSpace(buf.String())
+	var rec map[string]any
+	if err := json.Unmarshal([]byte(line), &rec); err != nil {
+		t.Fatalf("decode: %v (line=%q)", err, line)
+	}
+	fields := map[string]any{
+		"msg":         "volume changed",
+		"level":       "INFO",
+		"actor":       "coder",
+		"volumeID":    "vol-1",
+		"action":      auth.VolumeChangeCreate,
+		"ownerID":     "alice",
+		"creatorType": "agent",
+		"creatorName": "coder",
+		"logger_name": "audit",
+		"seq":         float64(1),
+	}
+	for field, want := range fields {
+		if got := rec[field]; got != want {
+			t.Errorf("%s: got %v, want %v", field, got, want)
+		}
+	}
+	delete(rec, "time")
+	delete(rec, "processID")
+	for field := range rec {
+		if _, ok := fields[field]; !ok {
+			t.Errorf("LogVolumeChange() logged unexpected field %q", field)
+		}
 	}
 }
 

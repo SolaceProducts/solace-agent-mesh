@@ -1,6 +1,6 @@
 # Writing a handler
 
-A handler is `async def handle(ctx: TaskContext) -> str | TaskResult`. SAM calls it once per task. The framework
+A handler is `async def handle(ctx: TaskContext) -> str | TaskResult`. Solace Agent Mesh calls it once per task. The framework
 adapters build on `TaskContext`; a handler without a framework uses it directly. This page is what `ctx` offers.
 
 ## Input and answer
@@ -10,18 +10,18 @@ Three ids name a task, and only one is safe to key your own storage on:
 | Id | Means | Use it for |
 |---|---|---|
 | `ctx.task_id` | One request. | Logging. |
-| `ctx.context_id` | SAM's chat id. | Not for storage: anyone who knows it could reach another user's history. |
+| `ctx.context_id` | Agent Mesh's chat id. | Not for storage: anyone who knows it could reach another user's history. |
 | `ctx.session_id` | The user plus the chat. Empty for a peer call or a workflow node. | Per-conversation state. |
 
-- `ctx.text` is the user's message and `ctx.user_id` the user SAM verified.
-- `ctx.permitted_tools(tools)` keeps the tools SAM granted this user, and `ctx.check_tool(name)` answers for one tool and
+- `ctx.text` is the user's message and `ctx.user_id` the user Agent Mesh verified.
+- `ctx.permitted_tools(tools)` keeps the tools Agent Mesh granted this user, and `ctx.check_tool(name)` answers for one tool and
   audits a denial ([security.md](security.md#required-scopes-rbac)).
 - Return a string, or `TaskResult(text, state="failed")` to report a logical failure (`state` is `"completed"` or
   `"failed"`). Any other return value, `None` from a forgotten `return` included, fails the task and the agent logs a
   `TypeError`. A handler that raises ends the task with `internal error`; `data.token_usage` is attached when tokens
   were used.
 - `await ctx.progress("Triaging claim")` reports progress; `await ctx.emit_text(...)` streams text to the chat. If the
-  handler streamed no text, the answer is sent once as a status update and again in the final task. SAM's web UI drops
+  handler streamed no text, the answer is sent once as a status update and again in the final task. Agent Mesh's web UI drops
   the final text when text was streamed, so the user does not see the answer twice. `sam task send` prints only
   streamed text.
 - Every adapter's `run_agent` streams the model's text through `emit_text` as it is written. Pass `stream_text=False` to
@@ -29,14 +29,14 @@ Three ids name a task, and only one is safe to key your own storage on:
 
 ## Files
 
-- **In:** not usable yet. `ctx.files` is a list of `InputFile(name, content, *, mime_type, uri)`, but in the current SAM
+- **In:** not usable yet. `ctx.files` is a list of `InputFile(name, content, *, mime_type, uri)`, but in the current Agent Mesh
   an attachment arrives with `content` empty and `uri` set to an `artifact://` URI the agent cannot fetch.
 - **Out:** return `TaskResult(text, files=[File(name, content, mime_type=...)])`, or call `ctx.attach(name, content,
   mime_type)` from anywhere in the run. Each file reaches the user with the answer. It is not stored in the user's
-  session, so it is not in the Files panel. An empty file is left out, with a note in the answer, since SAM refuses one.
-- **Data SAM refuses:** `TaskResult.data` holding an object whose `type` is one SAM acts on (a signal such as a
-  redirect), or a `metadata` object naming SAM's own task keys (`trace_id`, `node_id`, `workflow_name` and the like),
-  is left out with a WARNING, so the answer still reaches SAM.
+  session, so it is not in the Files panel. An empty file is left out, with a note in the answer, since Agent Mesh refuses one.
+- **Data Agent Mesh refuses:** `TaskResult.data` holding an object whose `type` is one Agent Mesh acts on (a signal such as a
+  redirect), or a `metadata` object naming Agent Mesh's own task keys (`trace_id`, `node_id`, `workflow_name` and the like),
+  is left out with a WARNING, so the answer still reaches Agent Mesh.
 - **Size:** each direction carries at most about 7 MB of base64 file data (`max_inline_file_bytes`). Files over the
   budget are left out, and a note says so.
 - `examples/claims_intake.py`, a deterministic agent with no model, reports the files it receives and returns a report
@@ -47,7 +47,7 @@ Three ids name a task, and only one is safe to key your own storage on:
 The adapters report model and tool steps for you. Without one, report them with `await ctx.emit_event(...)`, which takes
 the step events of `sam_link_sdk.events` (`ModelStarted`, `ModelFinished`, `ModelFailed`, `ToolStarted`, `ToolFinished`,
 `Progress`; a `ModelFinished` lists the model's `ToolCall`s). Redact what you put in them
-(`sam_link_sdk.redact.redact_value`); SAM redacts and caps them again.
+(`sam_link_sdk.redact.redact_value`); Agent Mesh redacts and caps them again.
 
 Give a model call's tokens with its step, `ModelFinished(model, text, usage=Usage(...))`. `ctx.record_usage(model,
 Usage(...))` records tokens no step carries. `Usage`'s convention: `input_tokens` is every input token, the cache reads
@@ -64,8 +64,8 @@ A task can pause for the user.
 - `await ctx.ask_user("Which queue?")`, or `ctx.ask_user([Question("Which queue?", (Option("fast-track"),
   Option("standard")))])`, asks questions and returns a `UserAnswer`. Two or more questions are shown in tabs.
   `Question(..., multi_select=True)` lets the user pick several options.
-- **Timeout:** `timeout_seconds` of 0, a negative number or NaN means SAM's default (45 minutes); a larger value,
-  `math.inf` included, waits at most a year, and SAM's task TTL still applies.
+- **Timeout:** `timeout_seconds` of 0, a negative number or NaN means Agent Mesh's default (45 minutes); a larger value,
+  `math.inf` included, waits at most a year, and Agent Mesh's task TTL still applies.
 - **Limits:** at most 4 questions per prompt, 4 options per question and 64 approval arguments. Past these, `ask_user`
   and `request_approval` raise `PromptTooLarge` (a `ValueError`) and nothing is shown, because leaving something out
   would change what the user answers. Long texts are cut instead.
@@ -90,7 +90,7 @@ that matters. A turn that fails is not remembered. History holds the user's word
 ## Request context
 
 `ctx.request_context` carries more than the user's words: system purpose, desired response format, user profile,
-timezone, project id, and the per-turn conversation context such as a Slack thread. `ctx.metadata` is as SAM sent it.
+timezone, project id, and the per-turn conversation context such as a Slack thread. `ctx.metadata` is as Agent Mesh sent it.
 `ctx.request_context.context_prompt()` renders them as prompt sections, and every adapter's `run_agent(...,
 include_request_context=True)` adds them to the prompt. It is opt-in so existing prompts do not change. Conversation
 context arrives fenced as untrusted text, so keep it fenced and out of conversation history.

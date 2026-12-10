@@ -25,6 +25,8 @@ func TestInit_RefusesWhileFeatureFlagOff(t *testing.T) {
 	}
 	enabled := features.NewRegistry()
 	enabled.Register(features.Definition{Key: features.KeyGoogleChatGateway, Default: true})
+	disabled := features.NewRegistry()
+	disabled.Register(features.Definition{Key: features.KeyGoogleChatGateway, Default: false})
 
 	cases := []struct {
 		name         string
@@ -32,7 +34,8 @@ func TestInit_RefusesWhileFeatureFlagOff(t *testing.T) {
 		wantDisabled bool
 	}{
 		{name: "no registry", wantDisabled: true},
-		{name: "catalog default", opts: []runtime.Option{runtime.WithFeatureRegistry(catalog)}, wantDisabled: true},
+		{name: "flag off", opts: []runtime.Option{runtime.WithFeatureRegistry(disabled)}, wantDisabled: true},
+		{name: "catalog default is on", opts: []runtime.Option{runtime.WithFeatureRegistry(catalog)}},
 		{name: "flag on", opts: []runtime.Option{runtime.WithFeatureRegistry(enabled)}},
 	}
 	for _, tc := range cases {

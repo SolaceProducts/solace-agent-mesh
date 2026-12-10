@@ -5,6 +5,8 @@
 
 package remotetool
 
+import "strconv"
+
 const (
 	MethodInvoke          = "sam_remote_tool/invoke"
 	MethodStatus          = "sam_remote_tool/status"
@@ -25,7 +27,17 @@ type FailedDiscoveryParams struct {
 	RuntimeOS            string `json:"runtime_os,omitempty"`
 	RuntimeArch          string `json:"runtime_arch,omitempty"`
 	RuntimePythonVersion string `json:"runtime_python_version,omitempty"`
+	Kind                 string `json:"kind,omitempty"`
+	Bundle               string `json:"bundle,omitempty"`
+	ToolLevel            bool   `json:"tool_level,omitempty"`
+	ContentHash          string `json:"content_hash,omitempty"`
+	UploadNumber         int    `json:"upload_number,omitempty"`
 }
+
+const (
+	BundleKindToolset = "toolset"
+	BundleKindSkill   = "skill"
+)
 
 type InvokeParams struct {
 	TaskID             string                       `json:"task_id"`
@@ -48,6 +60,10 @@ type InvokeParams struct {
 	A2AUserConfig      string                       `json:"a2a_user_config,omitempty"`
 	Spend              *SpendAttribution            `json:"spend,omitempty"`
 	SearchTurn         *int                         `json:"search_turn,omitempty"`
+	ToolCallID         string                       `json:"tool_call_id,omitempty"`
+
+	VerifiedUserID string `json:"-"`
+	Redelivered    bool   `json:"-"`
 }
 
 type SpendAttribution struct {
@@ -78,6 +94,25 @@ type VolumeBinding struct {
 	MountPath string `json:"mount_path"`
 	ReadOnly  bool   `json:"read_only"`
 	AllowExec bool   `json:"allow_exec,omitempty"`
+
+	QuotaBytesLeft *int64 `json:"quota_bytes_left,omitempty"`
+	Generation     string `json:"generation,omitempty"`
+	OwnerUserID    string `json:"owner_user_id,omitempty"`
+}
+
+const (
+	VolumeSaved     = "saved"
+	VolumeUnchanged = "unchanged"
+	VolumeNotSaved  = "not_saved"
+)
+
+type VolumeOutcome struct {
+	VolumeID   string `json:"volume_id"`
+	MountPath  string `json:"mount_path"`
+	Status     string `json:"status"`
+	Manifest   int64  `json:"manifest,omitempty"`
+	TotalBytes int64  `json:"total_bytes,omitempty"`
+	Reason     string `json:"reason,omitempty"`
 }
 
 type NetworkBinding struct {
@@ -102,6 +137,7 @@ type InvokeResult struct {
 	ExecutionTimeMs  int64             `json:"execution_time_ms"`
 	TimedOut         bool              `json:"timed_out"`
 	CreatedArtifacts []CreatedArtifact `json:"created_artifacts,omitempty"`
+	Volumes          []VolumeOutcome   `json:"volumes,omitempty"`
 }
 
 type CreatedArtifact struct {
@@ -117,6 +153,8 @@ type InvokeError struct {
 	StderrTail string    `json:"stderr_tail,omitempty"`
 	StackTrace string    `json:"stack_trace,omitempty"`
 	Site       string    `json:"-"`
+
+	NotLoadedHere bool `json:"-"`
 }
 
 type StatusParams struct {
@@ -149,6 +187,7 @@ const (
 	ErrToolExecFailed  ErrorCode = "TOOL_EXEC_FAILED"
 
 	ErrToolMemoryExceeded ErrorCode = "TOOL_MEMORY_EXCEEDED"
+	ErrToolDiskExceeded   ErrorCode = "TOOL_DISK_EXCEEDED"
 
 	ErrSchemaFailed ErrorCode = "SCHEMA_FAILED"
 )
@@ -163,7 +202,7 @@ func AllErrorCodes() []ErrorCode {
 		ErrExecutionError, ErrToolError, ErrArtifactError, ErrArtifactNotFound, ErrInvalidRequest, ErrInternalError,
 		ErrAuthenticationFailed, ErrVolumeLocked, ErrVolumeError,
 		ErrToolExitNonzero, ErrToolTimeout, ErrToolSignaled, ErrToolExecFailed,
-		ErrToolMemoryExceeded, ErrSchemaFailed,
+		ErrToolMemoryExceeded, ErrToolDiskExceeded, ErrSchemaFailed,
 	}
 }
 
@@ -186,10 +225,19 @@ type InitParams struct {
 
 	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
 
+	Kind            string `json:"kind,omitempty"`
+	Bundle          string `json:"bundle,omitempty"`
+	ContentHash     string `json:"content_hash,omitempty"`
+	PackageComplete bool   `json:"package_complete,omitempty"`
+
 	Effect string `json:"effect,omitempty"`
 
 	InstanceID string `json:"instance_id,omitempty"`
+
+	VolumeSync int `json:"volume_sync,omitempty"`
 }
+
+const VolumeSyncVersion = 1
 
 const (
 	EffectReadOnly      = "read_only"
@@ -234,6 +282,14 @@ func (c ErrorCode) Retryable() bool {
 	return c == ErrToolNotAvailable
 }
 
+func (c ErrorCode) CallerFault() bool {
+	switch c {
+	case ErrArtifactNotFound, ErrInvalidRequest, ErrToolNotFound:
+		return true
+	}
+	return false
+}
+
 const (
 	PropReplyTo        = "replyTo"
 	PropStatusTo       = "statusTo"
@@ -256,6 +312,7 @@ type UserProperties struct {
 	A2AStatusTopic string `json:"a2aStatusTopic,omitempty"`
 	ContextID      string `json:"contextId,omitempty"`
 	TraceID        string `json:"traceId,omitempty"`
+	DeadlineUnixMs int64  `json:"deadlineUnixMs,omitempty"`
 }
 
 func (up *UserProperties) Encode() map[string]string {
@@ -280,11 +337,16 @@ func (up *UserProperties) Encode() map[string]string {
 	if up.TraceID != "" {
 		m[PropTraceID] = up.TraceID
 	}
+	if up.DeadlineUnixMs > 0 {
+		m[PropDeadlineUnixMs] = strconv.FormatInt(up.DeadlineUnixMs, 10)
+	}
 	return m
 }
 
 func DecodeUserProperties(m map[string]string) UserProperties {
+	deadlineUnixMs, _ := strconv.ParseInt(m[PropDeadlineUnixMs], 10, 64)
 	return UserProperties{
+		DeadlineUnixMs: deadlineUnixMs,
 		ReplyTo:        m[PropReplyTo],
 		StatusTo:       m[PropStatusTo],
 		ClientID:       m[PropClientID],

@@ -196,7 +196,11 @@ func (n *NotifyCore) stampPromptStates(ctx context.Context, rowOwner string, dat
 		if pr == nil {
 			continue
 		}
-		if pr.Approvers == nil || !n.approverSetListsOwner(ctx, pr, rowOwner) {
+		if pr.Approvers == nil {
+			data[i].PromptOutcome = outcomeOf(pr.Status, deref(pr.Decision))
+			continue
+		}
+		if !n.approverSetListsOwner(ctx, pr, rowOwner) {
 			continue
 		}
 		data[i].PromptOutcome = resolvedOutcome(pr).Outcome

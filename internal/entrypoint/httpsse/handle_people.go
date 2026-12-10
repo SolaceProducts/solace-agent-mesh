@@ -6,6 +6,7 @@
 package httpsse
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 
@@ -32,33 +33,30 @@ func (h *peopleHandler) handleSearch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	empty := unpagedResponse([]*identity.Profile{})
-
-	idSvc := h.core.IdentityService()
-	if idSvc == nil {
-		writeJSON(w, http.StatusOK, empty)
-		return
-	}
 	if q == "" || len(q) > h.maxQLen {
-		writeJSON(w, http.StatusOK, empty)
+		writeJSON(w, http.StatusOK, unpagedResponse([]*identity.Profile{}))
 		return
 	}
 	if limit < 1 {
 		limit = 1
 	}
-	if limit > h.maxLim {
-		limit = h.maxLim
-	}
+	writeJSON(w, http.StatusOK, unpagedResponse(h.search(r.Context(), q, limit)))
+}
 
-	results, err := idSvc.SearchUsers(r.Context(), q, limit)
+func (h *peopleHandler) search(ctx context.Context, q string, limit int) []*identity.Profile {
+	idSvc := h.core.IdentityService()
+	if idSvc == nil {
+		return []*identity.Profile{}
+	}
+	limit = min(limit, h.maxLim)
+	results, err := idSvc.SearchUsers(ctx, q, limit)
 	if err != nil {
 		h.core.Logger().Warn("people search: identity service error",
 			"queryLen", len(q), "error", err)
-		writeJSON(w, http.StatusOK, empty)
-		return
+		return []*identity.Profile{}
 	}
 	if results == nil {
-		results = []*identity.Profile{}
+		return []*identity.Profile{}
 	}
-	writeJSON(w, http.StatusOK, unpagedResponse(results))
+	return results
 }

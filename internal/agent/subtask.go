@@ -105,6 +105,40 @@ func subTaskContextMessage(callerName, depthLine, instruction string) string {
 	)
 }
 
+func subTaskSkills(args map[string]any) []string {
+	rawSkills, _ := args["skills"].([]any)
+	var skills []string
+	for _, s := range rawSkills {
+		if name, ok := s.(string); ok && name != "" {
+			skills = append(skills, name)
+		}
+	}
+	return skills
+}
+
+func (t *subTaskTool) subTaskUserProps(toolCtx *tool.Context, replyTo, statusTopic string) map[string]string {
+	userProps := map[string]string{
+		"replyTo": replyTo,
+		"userId":  toolCtx.UserID,
+	}
+	if statusTopic != "" {
+		userProps["a2aStatusTopic"] = statusTopic
+	}
+	if toolCtx.A2AUserConfig != "" {
+		userProps["a2aUserConfig"] = toolCtx.A2AUserConfig
+	}
+	if toolCtx.Identity != nil && toolCtx.Identity.AuthToken != "" {
+		userProps["authToken"] = toolCtx.Identity.AuthToken
+	}
+	userProps["delegating_agent_name"] = t.agent.cfg.Name
+	userProps["callDepth"] = strconv.Itoa(toolCtx.CallDepth + 1)
+	a2a.AddTraceID(userProps, toolCtx.TraceID)
+	a2a.AddTrigger(userProps, toolCtx.Trigger)
+	a2a.AddRoot(userProps, toolCtx.RootKind, toolCtx.RootID, toolCtx.RootNodeID)
+	a2a.AddOrigin(userProps, toolCtx.Origin)
+	return userProps
+}
+
 func (t *subTaskTool) Execute(ctx context.Context, args map[string]any, toolCtx *tool.Context) (*tool.Result, error) {
 	taskLogger := t.agent.logger.With(
 		"taskID", toolCtx.ParentTaskID, "traceID", toolCtx.TraceID, "userID", toolCtx.UserID)
@@ -144,14 +178,7 @@ func (t *subTaskTool) Execute(ctx context.Context, args map[string]any, toolCtx 
 			toolCtx.MaxSubTaskFanout)), nil
 	}
 
-	var skills []string
-	if rawSkills, ok := args["skills"].([]any); ok {
-		for _, s := range rawSkills {
-			if name, ok := s.(string); ok && name != "" {
-				skills = append(skills, name)
-			}
-		}
-	}
+	skills := subTaskSkills(args)
 
 	reqID := idgen.New()
 
@@ -183,7 +210,7 @@ func (t *subTaskTool) Execute(ctx context.Context, args map[string]any, toolCtx 
 
 	metadata := runBasedDelegationMetadata(toolCtx, t.agent.cfg.Name)
 
-	if vids := t.agent.resolvedVolumeIDsForSession(toolCtx.SessionID); len(vids) > 0 {
+	if vids := t.agent.resolvedVolumeIDsForSession(toolCtx.SessionID, toolCtx.UserID); len(vids) > 0 {
 		metadata["volume_context"] = vids
 	}
 
@@ -257,25 +284,7 @@ func (t *subTaskTool) Execute(ctx context.Context, args map[string]any, toolCtx 
 
 	subTaskStatusTopic := a2a.PeerStatusTopic(t.agent.cfg.Namespace, t.agent.cfg.Name, reqID)
 
-	userProps := map[string]string{
-		"replyTo": replyTo,
-		"userId":  toolCtx.UserID,
-	}
-	if subTaskStatusTopic != "" {
-		userProps["a2aStatusTopic"] = subTaskStatusTopic
-	}
-	if toolCtx.A2AUserConfig != "" {
-		userProps["a2aUserConfig"] = toolCtx.A2AUserConfig
-	}
-	if toolCtx.Identity != nil && toolCtx.Identity.AuthToken != "" {
-		userProps["authToken"] = toolCtx.Identity.AuthToken
-	}
-	userProps["delegating_agent_name"] = t.agent.cfg.Name
-	userProps["callDepth"] = strconv.Itoa(toolCtx.CallDepth + 1)
-	a2a.AddTraceID(userProps, toolCtx.TraceID)
-	a2a.AddTrigger(userProps, toolCtx.Trigger)
-	a2a.AddRoot(userProps, toolCtx.RootKind, toolCtx.RootID, toolCtx.RootNodeID)
-	a2a.AddOrigin(userProps, toolCtx.Origin)
+	userProps := t.subTaskUserProps(toolCtx, replyTo, subTaskStatusTopic)
 
 	if pubErr := t.agent.svc.Broker().PublishGuaranteed(ctx, selfTopic, &broker.Message{
 		Payload:        reqBytes,

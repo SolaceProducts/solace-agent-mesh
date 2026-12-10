@@ -434,7 +434,7 @@ func applyWorkflows(ctx context.Context, c *Client, plan *workflowKindPlan, opts
 			outcome.Skipped = append(outcome.Skipped, workflowOpResult{Op: op, Verb: "delete"})
 			continue
 		}
-		err := c.callResource(ctx, workflowsResource, http.MethodDelete, "/"+url.PathEscape(op.ID), nil, nil)
+		err := c.deleteOnDeployClient(ctx, workflowsResource, op.ID)
 		res := workflowOpResult{Op: op, Verb: "delete", Err: err}
 		if err != nil {
 			outcome.Failures = append(outcome.Failures, res)

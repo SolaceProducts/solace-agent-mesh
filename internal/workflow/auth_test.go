@@ -40,7 +40,9 @@ func (r *recordingAudit) LogShareLevelChange(_ context.Context, _ auth.ShareLeve
 func (r *recordingAudit) LogShareRevoke(_ context.Context, _ auth.ShareRevokeEvent)           {}
 func (r *recordingAudit) LogTemplateDeleted(_ context.Context, _ auth.TemplateDeletedEvent)   {}
 func (r *recordingAudit) LogActivationChange(_ context.Context, _ auth.ActivationChangeEvent) {}
-func (r *recordingAudit) LogConsentChange(_ context.Context, _ auth.ConsentChangeEvent)       {}
+
+func (*recordingAudit) LogVolumeChange(_ context.Context, _ auth.VolumeChangeEvent)     {}
+func (r *recordingAudit) LogConsentChange(_ context.Context, _ auth.ConsentChangeEvent) {}
 
 func newWorkflowInstanceForAuth(svc *stubServices) *WorkflowInstance {
 	return &WorkflowInstance{
@@ -51,6 +53,7 @@ func newWorkflowInstanceForAuth(svc *stubServices) *WorkflowInstance {
 }
 
 func TestAuthorizeWorkflowInvocation(t *testing.T) {
+	t.Parallel()
 	logger := slog.Default()
 	newInstance := func(authz auth.AgentAuthorizer) *WorkflowInstance {
 		return &WorkflowInstance{
@@ -95,6 +98,7 @@ func TestAuthorizeWorkflowInvocation(t *testing.T) {
 }
 
 func TestAuthenticateRequest_CommunityModeNoOp(t *testing.T) {
+	t.Parallel()
 	rec := &recordingAudit{}
 	w := newWorkflowInstanceForAuth(&stubServices{audit: rec})
 
@@ -111,6 +115,7 @@ func TestAuthenticateRequest_CommunityModeNoOp(t *testing.T) {
 }
 
 func TestAuthenticateRequest_EmptyTokenInEnterpriseRejects(t *testing.T) {
+	t.Parallel()
 	rec := &recordingAudit{}
 	w := newWorkflowInstanceForAuth(&stubServices{
 		authn: &fakeAuthn{identity: &auth.Identity{UserID: "u-1"}},
@@ -137,6 +142,7 @@ func TestAuthenticateRequest_EmptyTokenInEnterpriseRejects(t *testing.T) {
 }
 
 func TestAuthenticateRequest_EnterpriseSuccessAudits(t *testing.T) {
+	t.Parallel()
 	rec := &recordingAudit{}
 	w := newWorkflowInstanceForAuth(&stubServices{
 		authn: &fakeAuthn{identity: &auth.Identity{UserID: "alice"}},
@@ -163,6 +169,7 @@ func TestAuthenticateRequest_EnterpriseSuccessAudits(t *testing.T) {
 }
 
 func TestAuthenticateRequest_AuthFailureAudits(t *testing.T) {
+	t.Parallel()
 	rec := &recordingAudit{}
 	w := newWorkflowInstanceForAuth(&stubServices{
 		authn: &fakeAuthn{err: errors.New("signature invalid")},

@@ -14,9 +14,61 @@ import (
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/config"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/features"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/runtime"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/samapp"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/sandbox"
 )
+
+func TestEmbeddedSTRDesktopModeConfiguresSingleUserVolumes(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name              string
+		singleUserVolumes bool
+		wantDegraded      bool
+	}{
+		{"desktop is exempt", true, false},
+		{"embedded server requires isolation", false, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			inst := newTestInstance(Config{SingleUserVolumes: tt.singleUserVolumes})
+			brk := broker.NewDevBroker()
+			if err := brk.Connect(t.Context()); err != nil {
+				t.Fatalf("Connect: %v", err)
+			}
+			t.Cleanup(func() { _ = brk.Disconnect(context.Background()) })
+			reg := features.NewRegistry()
+			reg.Register(features.Definition{Key: features.KeyVolumes, Default: true})
+			inst.rt = runtime.NewRuntime(brk, nil, runtime.WithFeatureRegistry(reg))
+			volumeService := map[string]any{"type": "objectstore"}
+			entry := samapp.AppEntry{AppConfig: map[string]any{
+				"namespace":        "volume-embedded",
+				"sandbox":          map[string]any{"mode": "direct"},
+				"artifact_service": map[string]any{"type": "memory"},
+				"volume_service":   volumeService,
+			}}
+			worker, err := inst.newSTRWorker(entry)
+			if err != nil {
+				t.Fatalf("newSTRWorker: %v", err)
+			}
+			if got, ok := entry.AppConfig["volume_service"].(map[string]any); !ok || len(got) != 1 || len(volumeService) != 1 {
+				t.Errorf("newSTRWorker(entry) left AppConfig[volume_service] = %v, want the caller's map unchanged as map[type:objectstore]", entry.AppConfig["volume_service"])
+			}
+			if err = worker.Init(t.Context(), nil); err != nil {
+				t.Fatalf("Init: %v", err)
+			}
+			err = worker.Health()
+			if tt.wantDegraded {
+				if !errors.Is(err, runtime.ErrDegraded) || !strings.Contains(err.Error(), "fresh_proc") {
+					t.Errorf("Health() = %v, want degradation due to missing isolation", err)
+				}
+			} else if err != nil {
+				t.Errorf("Health() = %v, want healthy", err)
+			}
+		})
+	}
+}
 
 type fakeComponent struct {
 	stopped bool

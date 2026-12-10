@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/idgen"
@@ -114,33 +115,56 @@ func CORSMiddleware(allowedOrigins []string, originRegex *regexp.Regexp) func(ht
 }
 
 func CORSMiddlewareWithExposedHeaders(allowedOrigins []string, originRegex *regexp.Regexp, exposedHeaders []string) func(http.Handler) http.Handler {
-	allowAll := len(allowedOrigins) == 0
-	originSet := make(map[string]bool, len(allowedOrigins))
-	for _, o := range allowedOrigins {
-		if o == "*" {
-			allowAll = true
-		}
-		originSet[o] = true
-	}
+	return corsMiddleware(allowedOrigins, originRegex, exposedHeaders, true)
+}
 
-	opts := cors.Options{
+func WarnIfAllowsEveryOrigin(logger *slog.Logger, allowedOrigins []string) {
+	if slices.Contains(allowedOrigins, "*") {
+		logger.Warn("CORS allows every origin together with credentials, and where the same list guards cross-site form posts it lets every site send them; list the browser origins instead of \"*\"")
+	}
+}
+
+func CORSMiddlewareWithoutCredentials(allowedOrigins []string, originRegex *regexp.Regexp, exposedHeaders []string) func(http.Handler) http.Handler {
+	return corsMiddleware(allowedOrigins, originRegex, exposedHeaders, false)
+}
+
+func corsMiddleware(allowedOrigins []string, originRegex *regexp.Regexp, exposedHeaders []string, allowCredentials bool) func(http.Handler) http.Handler {
+	c := cors.New(cors.Options{
 		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
 		AllowedHeaders:   []string{"*"},
 		ExposedHeaders:   exposedHeaders,
-		AllowCredentials: true,
-	}
-
-	if allowAll {
-		opts.AllowOriginFunc = func(origin string) bool { return true }
-	} else {
-		opts.AllowOriginFunc = func(origin string) bool {
-			return originSet[origin] || (originRegex != nil && originRegex.MatchString(origin))
-		}
-	}
-
-	c := cors.New(opts)
+		AllowCredentials: allowCredentials,
+		AllowOriginFunc:  OriginMatcher(allowedOrigins, originRegex),
+	})
 	return func(next http.Handler) http.Handler {
 		return c.Handler(next)
+	}
+}
+
+func OriginMatcher(allowedOrigins []string, originRegex *regexp.Regexp) func(origin string) bool {
+	allowAll := slices.Contains(allowedOrigins, "*")
+	originSet := make(map[string]bool, len(allowedOrigins))
+	for _, o := range allowedOrigins {
+		originSet[o] = true
+	}
+	return func(origin string) bool {
+		return allowAll || originSet[origin] || (originRegex != nil && originRegex.MatchString(origin))
+	}
+}
+
+func CORSSplitByPrefix(prefix string, primaryAllows func(origin string) bool, primary, secondary func(http.Handler) http.Handler) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		primaryHandler := primary(next)
+		secondaryHandler := secondary(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			underPrefix := r.URL.Path == prefix || strings.HasPrefix(r.URL.Path, prefix+"/")
+			origin := r.Header.Get("Origin")
+			if underPrefix && origin != "" && !primaryAllows(origin) {
+				secondaryHandler.ServeHTTP(w, r)
+				return
+			}
+			primaryHandler.ServeHTTP(w, r)
+		})
 	}
 }
 

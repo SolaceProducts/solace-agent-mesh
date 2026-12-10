@@ -145,6 +145,16 @@ func TestParseTeamsConfig_RunAs(t *testing.T) {
 			t.Error("UseUserIdentityInChannels = false, want true")
 		}
 	})
+	t.Run("use_user_identity_in_channels as the string true also opts out of the swap", func(t *testing.T) {
+		raw := map[string]any{"app_id": "id", "app_password": "pw", "use_user_identity_in_channels": "true"}
+		cfg, err := ParseTeamsConfig(raw)
+		if err != nil {
+			t.Fatalf("ParseTeamsConfig(%v): unexpected error: %v", raw, err)
+		}
+		if !cfg.UseUserIdentityInChannels {
+			t.Errorf("ParseTeamsConfig(%v).UseUserIdentityInChannels = false, want true", raw)
+		}
+	})
 	t.Run("legacy run_as=channel-user maps to the default system user", func(t *testing.T) {
 		cfg, err := ParseTeamsConfig(map[string]any{"app_id": "id", "app_password": "pw", "run_as": "channel-user"})
 		if err != nil {

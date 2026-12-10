@@ -3,13 +3,12 @@
 // Use of this software is governed by the Business Source License (BUSL-1.1)
 // included in the LICENSE file.
 
-import { type ReactNode, useEffect, useMemo } from "react";
+import { type ReactNode, useMemo } from "react";
 
 import type { BackendConfig } from "@/api/config";
 import { useConfigQuery } from "@/api/config";
 
 import { ConfigContext, type ConfigContextValue } from "@/providers/contexts";
-import { useCsrfContext } from "@/providers/contexts";
 
 import { EmptyState } from "@/common/status/EmptyState";
 
@@ -58,16 +57,9 @@ function mapConfigToContext(data: BackendConfig): Omit<ConfigContextValue, "refe
 }
 
 export function ConfigProvider({ children }: Readonly<ConfigProviderProps>) {
-    const { fetchCsrfToken } = useCsrfContext();
     const { data: result, isLoading, isError, error, refetch } = useConfigQuery();
 
     const mappedConfig = useMemo(() => (result ? mapConfigToContext(result.data) : null), [result]);
-
-    useEffect(() => {
-        if (!mappedConfig?.configUseAuthorization) return;
-        console.log("Fetching CSRF token for config-related requests...");
-        fetchCsrfToken();
-    }, [mappedConfig?.configUseAuthorization, fetchCsrfToken]);
 
     const value = useMemo<ConfigContextValue | null>(
         () =>

@@ -119,6 +119,7 @@ func deferringMapWorkflow(items []any) (*WorkflowConfig, *DependencyGraph) {
 }
 
 func TestFailFastMapClosesEveryPausedSiblingCall(t *testing.T) {
+	t.Parallel()
 	cfg, dag := deferringMapWorkflow([]any{"a", "b", "c"})
 	e, brk := newHILExecutorFor(t, cfg, dag, perItemTool{schemaTool: &schemaTool{name: "ask"}, fail: "b"})
 
@@ -139,6 +140,7 @@ func TestFailFastMapClosesEveryPausedSiblingCall(t *testing.T) {
 }
 
 func TestWorkflowTimeoutClosesAPausedCall(t *testing.T) {
+	t.Parallel()
 	e, brk := newHILTelemetryExecutor(t, askTelemetryNode(), deferringTool(""))
 	pausedRequestID(t, e)
 
@@ -150,6 +152,7 @@ func TestWorkflowTimeoutClosesAPausedCall(t *testing.T) {
 }
 
 func TestApprovedCallPublishesUnderTheParkedIdentity(t *testing.T) {
+	t.Parallel()
 	e, brk := newHILTelemetryExecutor(t, gatedTelemetryNode(), scriptedTool{schemaTool: &schemaTool{name: "gated"}, result: tool.OK("ran")})
 	gateTool(e, "gated")
 	requestID := pausedRequestID(t, e)
@@ -164,6 +167,7 @@ func TestApprovedCallPublishesUnderTheParkedIdentity(t *testing.T) {
 }
 
 func TestRowWithoutAPersistedIdentityIsSettledWithTheWholePair(t *testing.T) {
+	t.Parallel()
 	legacy := persistedRouting{NodeID: "ask_node", SubTaskID: "sub-1", ToolNodeID: "ask_node", ToolName: "ask"}
 	if legacy.toolCall().announced {
 		t.Error("a row a pre-telemetry binary wrote never had its start published, so it must not be read as announced")
@@ -176,6 +180,7 @@ func TestRowWithoutAPersistedIdentityIsSettledWithTheWholePair(t *testing.T) {
 }
 
 func TestClosingAbandonedCallsStopsWhenTheBudgetIsSpent(t *testing.T) {
+	t.Parallel()
 	cfg, dag := singleToolNodeWorkflow(askTelemetryNode())
 	e, brk := newCapturingExecutor(t, cfg, dag, NewExecutionState("wf", "exec-1"))
 	var logged bytes.Buffer
@@ -200,6 +205,7 @@ func TestClosingAbandonedCallsStopsWhenTheBudgetIsSpent(t *testing.T) {
 }
 
 func TestAbandonedRowWithAnUnreadableContextIsReported(t *testing.T) {
+	t.Parallel()
 	cfg, dag := singleToolNodeWorkflow(askTelemetryNode())
 	e, _ := newCapturingExecutor(t, cfg, dag, NewExecutionState("wf", "exec-1"))
 	var logged bytes.Buffer
@@ -229,6 +235,7 @@ func (b blockingDeferral) Execute(context.Context, map[string]any, *tool.Context
 }
 
 func TestPendingResultAfterTheRunFinalizedClosesItsCall(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	e, brk := newHILTelemetryExecutor(t, askTelemetryNode(), blockingDeferral{&schemaTool{name: "ask"}, release})
 	if err := e.Advance(e.execCtx.Ctx, &EventStart{TaskID: "test-task", ContextID: "test-ctx"}); err != nil {
@@ -266,6 +273,7 @@ func TestPauseForANodeNoLongerPendingNamesWhatResolvedIt(t *testing.T) {
 }
 
 func TestSettledCallKeepsTheIdentityItsStartWasPublishedUnder(t *testing.T) {
+	t.Parallel()
 	e, brk := newHILTelemetryExecutor(t, askTelemetryNode(), deferringTool(""))
 	requestID := pausedRequestID(t, e)
 	rewriteParkedState(t, e.instance, "exec-hil", func(s *WorkflowExecutionState) { s.RetryCounts["ask_node"] = 1 })
@@ -283,6 +291,7 @@ func TestSettledCallKeepsTheIdentityItsStartWasPublishedUnder(t *testing.T) {
 }
 
 func TestResumeOnAnotherPodPublishesUnderThePausedIdentity(t *testing.T) {
+	t.Parallel()
 	e, brk := newHILTelemetryExecutor(t, askTelemetryNode(), deferringTool(""))
 	requestID := pausedRequestID(t, e)
 	rewriteParkedState(t, e.instance, "exec-hil", func(s *WorkflowExecutionState) { s.RetryCounts["ask_node"] = 1 })
@@ -303,6 +312,7 @@ func TestResumeOnAnotherPodPublishesUnderThePausedIdentity(t *testing.T) {
 }
 
 func TestInputResolutionFailurePublishesARefusedPair(t *testing.T) {
+	t.Parallel()
 	node := &NodeConfig{ID: "bad_input", Type: "tool", ToolName: "lookup",
 		Input: map[string]any{"q": map[string]any{"coalesce": "not-a-list"}}}
 	cfg, dag := singleToolNodeWorkflow(node)
@@ -319,6 +329,7 @@ func TestInputResolutionFailurePublishesARefusedPair(t *testing.T) {
 }
 
 func TestGateRefusalsPublishARefusedPair(t *testing.T) {
+	t.Parallel()
 	t.Run("no approval route", func(t *testing.T) {
 		cfg, dag := singleToolNodeWorkflow(gatedTelemetryNode())
 		e, brk := newCapturingExecutor(t, cfg, dag, NewExecutionState("wf", "exec-1"))
@@ -367,6 +378,7 @@ func TestGateRefusalsPublishARefusedPair(t *testing.T) {
 }
 
 func TestIterationDeferralsCloseUnderTheTemplateNode(t *testing.T) {
+	t.Parallel()
 	t.Run("map template", func(t *testing.T) {
 		cfg, dag := deferringMapWorkflow([]any{"a"})
 		e, brk := newHILExecutorFor(t, cfg, dag, perItemTool{schemaTool: &schemaTool{name: "ask"}})
@@ -402,6 +414,7 @@ func TestIterationDeferralsCloseUnderTheTemplateNode(t *testing.T) {
 }
 
 func TestLoopIterationsAreDistinctRetryGroups(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "again", Type: "loop", BodyNode: "step", Condition: "true", MaxIterations: 2},
 		{ID: "step", Type: "tool", ToolName: "lookup", Input: map[string]any{"q": "x"}, DependsOn: []string{"again"}},
@@ -438,6 +451,7 @@ func (f failsOnceTool) Execute(context.Context, map[string]any, *tool.Context) (
 }
 
 func TestRetriedMapKeepsItemGroupsAndCountsTheAttempt(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "each", Type: "map", TemplateNode: "step", ItemsExpression: []any{"x"},
 			Retry: &RetryStrategy{Limit: 1, RetryPolicy: "Always", Backoff: &BackoffStrategy{Duration: time.Millisecond, Factor: 1}}},
@@ -470,6 +484,7 @@ func TestRetriedMapKeepsItemGroupsAndCountsTheAttempt(t *testing.T) {
 }
 
 func TestProgressForwardingKeepsItsMetadataOffTheMessage(t *testing.T) {
+	t.Parallel()
 	cfg, dag := singleToolNodeWorkflow(askTelemetryNode())
 	e, brk := newCapturingExecutor(t, cfg, dag, NewExecutionState("wf", "exec-1"))
 	if err := e.toolStatusForwarder("ask_node", "sub-1")("working on it"); err != nil {
@@ -499,6 +514,7 @@ func TestProgressForwardingKeepsItsMetadataOffTheMessage(t *testing.T) {
 }
 
 func TestOutcomeResultNeverContradictsTheNode(t *testing.T) {
+	t.Parallel()
 	ok := tool.OK("fine")
 	failed := tool.Error("tool said no", tool.WithErrorCode("RATE_LIMITED"))
 	pending := &tool.Result{Status: tool.StatusPending}
@@ -532,6 +548,7 @@ func TestOutcomeResultNeverContradictsTheNode(t *testing.T) {
 }
 
 func TestPendingResultWithoutHILPublishesAFailure(t *testing.T) {
+	t.Parallel()
 	cfg, dag := singleToolNodeWorkflow(askTelemetryNode())
 	e, brk := newCapturingExecutor(t, cfg, dag, NewExecutionState("wf", "exec-1"))
 	e.instance.tools = toolSetWith(t, deferringTool(""))
@@ -549,6 +566,7 @@ func TestPendingResultWithoutHILPublishesAFailure(t *testing.T) {
 }
 
 func TestCallAnsweredOnAnotherPodIsNotClosedAgainWhenTheResidentCopyEnds(t *testing.T) {
+	t.Parallel()
 	e, brk := newHILTelemetryExecutor(t, askTelemetryNode(), deferringTool(""))
 	requestID := pausedRequestID(t, e)
 	delete(e.instance.executions, e.execCtx.TaskID)
@@ -568,6 +586,7 @@ func TestCallAnsweredOnAnotherPodIsNotClosedAgainWhenTheResidentCopyEnds(t *test
 }
 
 func TestPauseWhoseRowStaysAnswerableLeavesTheCloseToTheRow(t *testing.T) {
+	t.Parallel()
 	e, brk := newHILTelemetryExecutor(t, askTelemetryNode(), deferringTool(""))
 	claimed := false
 	brk.publishHook = func(topic string) error {
@@ -591,6 +610,7 @@ func TestPauseWhoseRowStaysAnswerableLeavesTheCloseToTheRow(t *testing.T) {
 }
 
 func TestToolIterationInputFailurePublishesARefusedPair(t *testing.T) {
+	t.Parallel()
 	t.Run("map template", func(t *testing.T) {
 		nodes := []*NodeConfig{
 			{ID: "each", Type: "map", TemplateNode: "step", ItemsExpression: []any{"x"}},
@@ -626,6 +646,7 @@ func TestToolIterationInputFailurePublishesARefusedPair(t *testing.T) {
 }
 
 func TestApprovalForANodeAlreadyResolvedPublishesARefusedPair(t *testing.T) {
+	t.Parallel()
 	e, brk := newHILTelemetryExecutor(t, gatedTelemetryNode(), scriptedTool{schemaTool: &schemaTool{name: "gated"}, result: tool.OK("ran")})
 	gateTool(e, "gated")
 	requestID := pausedRequestID(t, e)
@@ -640,6 +661,7 @@ func TestApprovalForANodeAlreadyResolvedPublishesARefusedPair(t *testing.T) {
 }
 
 func TestMapItemsWhoseInputWillNotResolveAreEachLaunchedOnce(t *testing.T) {
+	t.Parallel()
 	for _, concurrency := range []int{1, 2, 3} {
 		t.Run(fmt.Sprintf("concurrency %d", concurrency), func(t *testing.T) {
 			items := []any{"a", "b", "c", "d", "e"}
@@ -681,6 +703,7 @@ func TestMapItemsWhoseInputWillNotResolveAreEachLaunchedOnce(t *testing.T) {
 }
 
 func TestMapInitialBatchDoesNotRelaunchAnItemARefillTook(t *testing.T) {
+	t.Parallel()
 	for _, concurrency := range []int{2, 3} {
 		t.Run(fmt.Sprintf("concurrency %d", concurrency), func(t *testing.T) {
 			items := []any{"a", "b", "c", "d", "e", "f"}
@@ -732,6 +755,7 @@ func nodeTimerFor(state *WorkflowExecutionState, subTaskID string) bool {
 }
 
 func TestMapDropsASupersededCompletionAndItsTimer(t *testing.T) {
+	t.Parallel()
 	cfg, dag := singleToolNodeWorkflow(askTelemetryNode())
 	state := NewExecutionState("wf", "e1")
 	state.Metadata["m_results"] = []any{nil, nil}
@@ -778,6 +802,7 @@ func (b blocksFirstAttemptTool) Execute(context.Context, map[string]any, *tool.C
 }
 
 func TestRetriedMapIsNotStalledByTheFailedAttemptsTimers(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "each", Type: "map", TemplateNode: "step", ItemsExpression: []any{"a", "b", "c"}, ConcurrencyLimit: 3,
 			Retry: &RetryStrategy{Limit: 1, RetryPolicy: "Always", Backoff: &BackoffStrategy{Duration: 300 * time.Millisecond, Factor: 1}}},
@@ -824,6 +849,7 @@ func (f failsFirstCallTool) Execute(context.Context, map[string]any, *tool.Conte
 }
 
 func TestRetriedMapRelaunchesEveryItem(t *testing.T) {
+	t.Parallel()
 	for _, concurrency := range []int{0, 1} {
 		t.Run(fmt.Sprintf("concurrency limit %d", concurrency), func(t *testing.T) {
 			items := []any{"a", "b", "c"}
@@ -869,6 +895,7 @@ func TestRetriedMapRelaunchesEveryItem(t *testing.T) {
 }
 
 func TestRefusalsShareOnePublishBudgetPerAdvance(t *testing.T) {
+	t.Parallel()
 	cfg, dag := singleToolNodeWorkflow(askTelemetryNode())
 	e, brk := newCapturingExecutor(t, cfg, dag, NewExecutionState("wf", "exec-1"))
 	var logged bytes.Buffer
@@ -913,6 +940,7 @@ func TestRefusalsShareOnePublishBudgetPerAdvance(t *testing.T) {
 }
 
 func TestAdvanceEndsItsRefusalBudget(t *testing.T) {
+	t.Parallel()
 	node := &NodeConfig{ID: "broken_node", Type: "tool", ToolName: "never_registered", Input: map[string]any{"q": "1"}}
 	cfg, dag := singleToolNodeWorkflow(node)
 	e, brk := newCapturingExecutor(t, cfg, dag, NewExecutionState("wf", "exec-1"))
@@ -940,6 +968,7 @@ func failFirstTelemetryPublish(brk *capturingBroker) {
 }
 
 func TestResultIsNotPublishedForAStartThatDidNotGoOut(t *testing.T) {
+	t.Parallel()
 	cfg, dag := singleToolNodeWorkflow(&NodeConfig{ID: "lookup_node", Type: "tool", ToolName: "lookup", Input: map[string]any{"q": "1"}})
 	e, brk := newCapturingExecutor(t, cfg, dag, NewExecutionState("wf", "exec-1"))
 	e.instance.tools = toolSetWith(t, scriptedTool{schemaTool: &schemaTool{name: "lookup"}, result: tool.OK("ok")})
@@ -956,6 +985,7 @@ func TestResultIsNotPublishedForAStartThatDidNotGoOut(t *testing.T) {
 }
 
 func TestPausedCallWhoseStartFailedIsSettledWithTheWholePair(t *testing.T) {
+	t.Parallel()
 	e, brk := newHILTelemetryExecutor(t, askTelemetryNode(), deferringTool(""))
 	failFirstTelemetryPublish(brk)
 	requestID := pausedRequestID(t, e)
@@ -971,6 +1001,7 @@ func TestPausedCallWhoseStartFailedIsSettledWithTheWholePair(t *testing.T) {
 }
 
 func TestApprovalForAToolNodeThatLeftTheWorkflowPublishesARefusedPair(t *testing.T) {
+	t.Parallel()
 	e, brk := newHILTelemetryExecutor(t, gatedTelemetryNode(), scriptedTool{schemaTool: &schemaTool{name: "gated"}, result: tool.OK("ran")})
 	gateTool(e, "gated")
 	requestID := pausedRequestID(t, e)
@@ -987,6 +1018,7 @@ func TestApprovalForAToolNodeThatLeftTheWorkflowPublishesARefusedPair(t *testing
 }
 
 func TestRetirementReportsTheCallsItCouldNotClose(t *testing.T) {
+	t.Parallel()
 	cfg, dag := singleToolNodeWorkflow(askTelemetryNode())
 	e, brk := newCapturingExecutor(t, cfg, dag, NewExecutionState("wf", "exec-1"))
 	var logged bytes.Buffer

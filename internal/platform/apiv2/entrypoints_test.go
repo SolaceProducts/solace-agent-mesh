@@ -30,6 +30,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/features"
 	platpkg "github.com/SolaceProducts/solace-agent-mesh/internal/platform"
 	entplatform "github.com/SolaceProducts/solace-agent-mesh/internal/platform/admin"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/runas"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/rbac"
 
@@ -730,7 +731,7 @@ func TestEntrypoints_SecretsDiffWritesTheAuditLine(t *testing.T) {
 	created, err := deps.GatewaySvc.Create(t.Context(), entplatform.CreateGatewayRequest{
 		Name: "audited-slack", Description: "Slack entrypoint the test audits.", Type: "slack",
 		Values: map[string]any{"bot_token": slackBotToken, "app_token": "xapp-app-token"},
-	}, "user1")
+	}, runas.PlatformCaller("user1"))
 	if err != nil {
 		t.Fatal(err)
 	}

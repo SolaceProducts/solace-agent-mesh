@@ -175,6 +175,12 @@ func validateSkillToolsBlock(tools []map[string]any) map[string][]string {
 			if err := mcppkg.ValidateToolsetConfig(entry); err != nil {
 				details[key] = append(details[key], err.Error())
 			}
+			if mcppkg.UsesAWSSigV4(entry) {
+				details[key] = append(details[key], "connection_params.auth type aws_sigv4 is not allowed in a skill, because it would sign with the agent's own AWS identity; declare the MCP entry on the agent instead")
+			}
+			if mcppkg.DeclaresFixedArguments(entry) {
+				details[key] = append(details[key], "fixed_arguments is set only by a connector and is not allowed in a skill")
+			}
 		case "openapi":
 			if _, err := openapipkg.ParseToolsetConfig(entry); err != nil {
 				details[key] = append(details[key], err.Error())

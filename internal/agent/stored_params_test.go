@@ -42,7 +42,7 @@ func TestCompaction_SummaryCallLeavesOutTheModelsStoredParams(t *testing.T) {
 		{Role: "assistant", Content: "Third answer"},
 	}}
 
-	if _, err := a.performCompaction(t.Context(), sess, CompactionConfig{Enabled: true, CompactionPercentage: 0.5}, nil); err != nil {
+	if _, err := a.performCompaction(t.Context(), sess, CompactionConfig{Enabled: true, CompactionPercentage: 0.5}, nil, nil); err != nil {
 		t.Fatalf("performCompaction: %v", err)
 	}
 

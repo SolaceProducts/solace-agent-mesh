@@ -19,6 +19,14 @@ scope, so grant the * form. An entry from expand=resourceScopes names one instan
 			"Description": {Doc: "Description says what holding the scope allows. Null when there is none."},
 			"ResourceName": {Doc: `ResourceName is the name of the agent or workflow that an expand=resourceScopes entry is for.
 Null on every other entry.`},
+			"Sensitive": {Doc: `Sensitive is true when holding the scope lets the holder read every user's conversations,
+activity or spend. An expand=resourceScopes entry takes the value of the * scope it names one
+instance of.`},
+			"Elevated": {Doc: `Elevated is true when holding the scope lets the holder change configuration or settings that
+apply to every user, such as entrypoints, web UI settings and LLM spend limits. An
+expand=resourceScopes entry takes the value of the * scope it names one instance of.`},
+			"FeatureEnabled": {Doc: `FeatureEnabled is false when the scope belongs to a feature that is turned off. Such a scope
+gates nothing until the feature is turned on, so do not offer it when building a role.`},
 		},
 	}
 }

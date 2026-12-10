@@ -16,6 +16,8 @@ import { PageLayout } from "@/common/layout/PageLayout";
 
 import { Button } from "@/ui/button";
 
+import { useFreeModel } from "@/features/activation";
+
 import { useDebounce, useIsUserBudgetsSupported, usePageNumber, useUsageDashboardEnabled } from "@/hooks";
 
 import { budgetUsageRoute } from "../routes";
@@ -35,6 +37,7 @@ export function BudgetsPageContainer() {
     const navigate = useNavigate();
     const canViewUsage = useUsageDashboardEnabled();
     const userBudgetsSupported = useIsUserBudgetsSupported();
+    const { anyOnFreeModel } = useFreeModel();
     const permissions = useMemo<BudgetPermissions>(
         () => ({
             canCreate: userHasCapability(CAPABILITIES.createBudgets),
@@ -117,6 +120,7 @@ export function BudgetsPageContainer() {
                     onManageAssignments={setManageBudget}
                     onViewUsage={canViewUsage ? budget => navigate(budgetUsageRoute(budget.id)) : undefined}
                     userBudgetsSupported={userBudgetsSupported}
+                    freeModelsInUse={anyOnFreeModel}
                 />
                 {userBudgetsSupported && (
                     <>

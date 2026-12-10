@@ -6,15 +6,18 @@
 package str
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a/remotetool"
@@ -768,12 +771,23 @@ func TestExtractDeclaredMeta(t *testing.T) {
 }
 
 func TestCollectOutputArtifacts_PersistsTags(t *testing.T) {
+	t.Parallel()
 	store := memstore.New()
 	scoped := &artifact.ScopedService{Inner: store, Scope: "namespace", Namespace: "test-app"}
-	runner := NewSandboxRunner(SandboxConfig{}, slog.Default())
+	logger := slog.New(slog.DiscardHandler)
+	runner := &SandboxRunner{logger: logger}
 	ctx := context.Background()
 
-	outputDir := t.TempDir()
+	workDirPath := t.TempDir()
+	workDir, err := os.Open(workDirPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = workDir.Close() }()
+	outputDir := filepath.Join(workDirPath, "output")
+	if err := os.Mkdir(outputDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	specName := "deck-spec.yaml"
 	if err := os.WriteFile(filepath.Join(outputDir, specName), []byte("- layout: title"), 0o600); err != nil {
 		t.Fatal(err)
@@ -784,10 +798,7 @@ func TestCollectOutputArtifacts_PersistsTags(t *testing.T) {
 		specName: {MIMEType: "application/yaml", Tags: []string{a2a.ArtifactTagWorking}},
 	}
 
-	created, failed, err := runner.collectOutputArtifacts(ctx, params, scoped, outputDir, declaredMeta, slog.Default())
-	if err != nil {
-		t.Fatalf("collectOutputArtifacts: %v", err)
-	}
+	created, failed := runner.collectOutputArtifacts(ctx, params, scoped, workDir, declaredMeta, logger)
 	if len(failed) != 0 {
 		t.Fatalf("unexpected failures: %+v", failed)
 	}
@@ -805,8 +816,108 @@ func TestCollectOutputArtifacts_PersistsTags(t *testing.T) {
 	}
 }
 
+func TestCollectOutputArtifacts_CapsFileSize(t *testing.T) {
+	t.Parallel()
+	store := memstore.New()
+	scoped := &artifact.ScopedService{Inner: store, Scope: "namespace", Namespace: "test-app"}
+	logger := slog.New(slog.DiscardHandler)
+	runner := &SandboxRunner{logger: logger}
+	ctx := context.Background()
+
+	workDirPath := t.TempDir()
+	workDir, err := os.Open(workDirPath)
+	if err != nil {
+		t.Fatalf("opening work dir: %v", err)
+	}
+	defer func() { _ = workDir.Close() }()
+	outputDir := filepath.Join(workDirPath, "output")
+	if err = os.Mkdir(outputDir, 0o700); err != nil {
+		t.Fatalf("creating output dir: %v", err)
+	}
+	small := []byte("small payload")
+	if err = os.WriteFile(filepath.Join(outputDir, "a-small.bin"), small, 0o600); err != nil {
+		t.Fatalf("writing small file: %v", err)
+	}
+	atCap := filepath.Join(outputDir, "b-at-cap.bin")
+	if err = os.WriteFile(atCap, nil, 0o600); err != nil {
+		t.Fatalf("writing at-cap file: %v", err)
+	}
+	if err = os.Truncate(atCap, maxOutputArtifactBytes); err != nil {
+		t.Fatalf("truncating at-cap file: %v", err)
+	}
+	over := filepath.Join(outputDir, "c-over-cap.bin")
+	if err = os.WriteFile(over, nil, 0o600); err != nil {
+		t.Fatalf("writing over-cap file: %v", err)
+	}
+	if err = os.Truncate(over, maxOutputArtifactBytes+1); err != nil {
+		t.Fatalf("truncating over-cap file: %v", err)
+	}
+	if err = os.WriteFile(filepath.Join(outputDir, "d-after.bin"), small, 0o600); err != nil {
+		t.Fatalf("writing trailing file: %v", err)
+	}
+
+	params := &remotetool.InvokeParams{AppName: "test-app", UserID: "user1", SessionID: "sess1"}
+	created, failed := runner.collectOutputArtifacts(ctx, params, scoped, workDir, nil, logger)
+
+	var createdNames []string
+	for _, c := range created {
+		createdNames = append(createdNames, c.Filename)
+	}
+	wantCreated := []string{"a-small.bin", "b-at-cap.bin", "d-after.bin"}
+	if !reflect.DeepEqual(createdNames, wantCreated) {
+		t.Fatalf("created = %v, want %v", createdNames, wantCreated)
+	}
+	wantFailed := []failedOutputArtifact{{Filename: "c-over-cap.bin", Err: errOutputArtifactTooLarge.Error()}}
+	if !reflect.DeepEqual(failed, wantFailed) {
+		t.Fatalf("failed = %+v, want %+v", failed, wantFailed)
+	}
+	if !strings.Contains(failed[0].Err, "100 MiB") {
+		t.Errorf("failure reason %q does not name the cap", failed[0].Err)
+	}
+
+	loc := scoped.Resolve(params.AppName, params.UserID, params.SessionID, "a-small.bin")
+	got, _, err := store.Load(ctx, loc, nil)
+	if err != nil {
+		t.Fatalf("loading saved a-small.bin: %v", err)
+	}
+	if string(got) != string(small) {
+		t.Errorf("saved content = %q, want %q", got, small)
+	}
+}
+
 func TestSDKTagWorkingMatchesA2A(t *testing.T) {
 	if sdk.TagWorking != a2a.ArtifactTagWorking {
 		t.Errorf("samtoolsdk.TagWorking = %q, want a2a.ArtifactTagWorking = %q", sdk.TagWorking, a2a.ArtifactTagWorking)
+	}
+}
+
+func TestReadSizedReturnsReadErrorWithoutPartialData(t *testing.T) {
+	t.Parallel()
+	errRead := errors.New("read fixture failed")
+	reader := io.MultiReader(strings.NewReader("partial"), iotest.ErrReader(errRead))
+	if data, err := readSized(reader, 64); data != nil || !errors.Is(err, errRead) {
+		t.Errorf("readSized(failing reader) = %q, %v, want nil data and %v", data, err, errRead)
+	}
+}
+
+func TestReadCappedRefusesContentThatGrewPastTheLimitAfterTheStat(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		content string
+		want    []byte
+		wantErr error
+	}{
+		{name: "content at the limit", content: "data", want: []byte("data")},
+		{name: "content past the limit", content: "data!", wantErr: errOutputArtifactTooLarge},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := readCapped(strings.NewReader(tc.content), 2, 4)
+			if !errors.Is(err, tc.wantErr) || !bytes.Equal(got, tc.want) {
+				t.Errorf("readCapped(%q, size 2, limit 4) = %q, %v; want %q, %v", tc.content, got, err, tc.want, tc.wantErr)
+			}
+		})
 	}
 }

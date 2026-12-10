@@ -85,7 +85,7 @@ describe("the free model's credits banner", () => {
         const meter = screen.getByRole("meter", { name: "Free credits used" });
         expect(meter).toHaveAttribute("value", "28");
         expect(meter).toHaveAttribute("aria-valuetext", "28% used");
-        expect(screen.getByText(/come with the Solace ID\. Add a model to replace them anytime\./)).toBeInTheDocument();
+        expect(screen.getByText(/come with the Solace ID\. Add a model to replace them anytime\. Free models are not subject to budgets, and their usage costs do not appear on the Usage page\./)).toBeInTheDocument();
         expect(screen.queryByRole("link", { name: "Contact Solace" })).not.toBeInTheDocument();
         await userEvent.click(screen.getByRole("button", { name: "Replace With My Own Model" }));
         expect(screen.getByRole("dialog")).toHaveTextContent("Replace the Free Model");
@@ -96,22 +96,22 @@ describe("the free model's credits banner", () => {
         renderOnFreeDesktop(<FreeCreditsBanner />);
 
         expect(await screen.findByRole("heading", { name: "80% of free credits used" })).toBeInTheDocument();
-        expect(screen.getByText("Most free credits are used. Add a model before the credits run out to keep agents working.")).toBeInTheDocument();
+        expect(screen.getByText("Most free credits for the trial are used. Add a model before they run out to keep agents working.")).toBeInTheDocument();
     });
 
     test("says when no credits remain, and offers a way to contact Solace", async () => {
         withFreeModel({ status: "available", remainingPercent: 0, models: [] });
         renderOnFreeDesktop(<FreeCreditsBanner />);
 
-        expect(await screen.findByRole("heading", { name: "No free credits left" })).toBeInTheDocument();
+        expect(await screen.findByRole("heading", { name: "No free trial credits left" })).toBeInTheDocument();
         expect(screen.queryByRole("meter")).not.toBeInTheDocument();
         expect(screen.getByRole("link", { name: "Contact Solace" })).toHaveAttribute("href", "https://solace.com/contact/");
     });
 
     test.each([
-        [{ status: "available", remainingPercent: null }, "Free credits"],
+        [{ status: "available", remainingPercent: null }, "Free trial credits"],
         [{ status: "paused", remainingPercent: null }, "The free model is paused"],
-        [{ status: "unavailable", remainingPercent: null }, "Free credits"],
+        [{ status: "unavailable", remainingPercent: null }, "Free trial credits"],
     ] as const)("tells %o as %s", async (status, title) => {
         withFreeModel({ ...status, models: [] });
         renderOnFreeDesktop(<FreeCreditsBanner />);
@@ -189,7 +189,7 @@ describe("the free credits funnel events", () => {
     test.each([
         [20, "80% of free credits used", "free_model:credits_low"],
         [1, "99% of free credits used", "free_model:credits_low"],
-        [0, "No free credits left", "free_model:credits_out"],
+        [0, "No free trial credits left", "free_model:credits_out"],
     ])("with %d%% remaining, the banner and the rail report one event through the once-per-load path", async (remainingPercent, title, event) => {
         withFreeModel({ status: "available", remainingPercent, models: [] });
         renderBannerAndRail();
@@ -201,9 +201,9 @@ describe("the free credits funnel events", () => {
 
     test.each([
         [{ status: "available", remainingPercent: 50 }, "50% of free credits used"],
-        [{ status: "reauthorization_required", remainingPercent: null }, "Sign in again to keep using free credits"],
+        [{ status: "reauthorization_required", remainingPercent: null }, "Sign in again to keep using free trial credits"],
         [{ status: "paused", remainingPercent: null }, "The free model is paused"],
-        [{ status: "unavailable", remainingPercent: null }, "Free credits"],
+        [{ status: "unavailable", remainingPercent: null }, "Free trial credits"],
     ] as const)("reports no credits event for %o", async (status, title) => {
         withFreeModel({ ...status, models: [] });
         renderBannerAndRail();
@@ -289,7 +289,7 @@ describe("the way forward under a chat error", () => {
     });
     afterEach(() => vi.resetAllMocks());
 
-    test.each([["Error: The free model's allowance is used up. Add a model to replace it."], ["Error: The free model is paused. Add a model to replace it."]])("offers the person's own model under %s", async message => {
+    test.each([["Error: The free model credits for the trial are used up. Add a model to continue."], ["Error: The free model is paused. Add a model to replace it."]])("offers the person's own model under %s", async message => {
         renderOnFreeDesktop(<FreeModelErrorActions message={message} />);
         expect(await screen.findByRole("button", { name: "Replace With My Own Model" })).toBeInTheDocument();
     });
@@ -312,7 +312,7 @@ describe("the way forward under a chat error", () => {
 
     test("offers no switch once the free model is no longer in use", async () => {
         withModels([ownRow("general"), ownRow("planning")]);
-        renderOnFreeDesktop(<FreeModelErrorActions message="Error: The free model's allowance is used up. Add a model to replace it." />);
+        renderOnFreeDesktop(<FreeModelErrorActions message="Error: The free model credits for the trial are used up. Add a model to continue." />);
         await waitFor(() => expect(service.getActivation).toHaveBeenCalled());
         expect(screen.queryByRole("button", { name: "Replace With My Own Model" })).not.toBeInTheDocument();
     });
@@ -373,8 +373,8 @@ describe("how a free model is named", () => {
             expect(items[0]).toHaveTextContent("Sonnet 5.5");
             return items;
         });
-        expect(general).toHaveTextContent("Sonnet 5.5Powered byClaude · Anthropic");
-        expect(planning).toHaveTextContent("Opus 5.5Powered byClaude · Anthropic");
+        expect(general).toHaveTextContent("Sonnet 5.5Powered by Claude · Anthropic");
+        expect(planning).toHaveTextContent("Opus 5.5Powered by Claude · Anthropic");
         expect(mine).toHaveTextContent("claude · anthropic");
     });
 
@@ -384,7 +384,21 @@ describe("how a free model is named", () => {
 
         renderOnFreeDesktop(<ModelLabels models={[freeRow("general")]} />);
 
-        await waitFor(() => expect(screen.getByRole("listitem")).toHaveTextContent("Free modelPowered byClaude · Anthropic"));
+        await waitFor(() => expect(screen.getByRole("listitem")).toHaveTextContent("Free modelPowered by Claude · Anthropic"));
+    });
+
+    test("credits Claude in words only, with no Claude mark in the badge", async () => {
+        withModels([freeRow("general")]);
+        withFreeModel({ status: "available", remainingPercent: 90, models: [] });
+
+        renderOnFreeDesktop(<ModelLabels models={[freeRow("general")]} />);
+
+        const item = await waitFor(() => {
+            const row = screen.getByRole("listitem");
+            expect(row).toHaveTextContent("Powered by Claude");
+            return row;
+        });
+        expect(item.getElementsByTagName("img")).toHaveLength(0);
     });
 });
 

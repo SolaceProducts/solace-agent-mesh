@@ -21,8 +21,6 @@ const (
 	usageMaxNameBytes = spend.MaxFieldBytes
 )
 
-var usagePopulations = map[string]bool{"all": true, "spenders": false}
-
 type UsageRow struct {
 	ID              *string           `json:"id" example:"0190f5ec-6f7a-7b8c-ad0e-8a9b0c1d2e60"`
 	Type            string            `json:"type" example:"agentUsage"`
@@ -222,7 +220,7 @@ func (h *usageHandler) list(ctx context.Context, kind store.UsageKind, auditPath
 	}
 	problems.checkName("search", q.search)
 	if q.population != "" {
-		all, ok := usagePopulations[q.population]
+		all, ok := entplatform.UsagePopulations[q.population]
 		if !ok {
 			problems.addSemantic("population", "must be one of all, spenders")
 		}

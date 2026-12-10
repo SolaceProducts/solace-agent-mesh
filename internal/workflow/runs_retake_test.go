@@ -50,6 +50,7 @@ func pauseStatus(t *testing.T, w *WorkflowInstance, requestID string) string {
 }
 
 func TestRun_AnswerTheDeadHolderAppliedIsAppliedAfterTheRetake(t *testing.T) {
+	t.Parallel()
 	for name, checkpoints := range map[string]bool{"checkpoints off": false, "checkpoints on": true} {
 		t.Run(name, func(t *testing.T) {
 			a, _ := newHILWorkflow(t, twoGatesNodes()...)

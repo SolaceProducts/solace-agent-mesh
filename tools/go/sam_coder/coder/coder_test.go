@@ -21,6 +21,8 @@ import (
 
 type scriptedModel struct {
 	replies []sdk.ChatResult
+	summary *sdk.ChatResult
+	served  int
 	errs    map[int]error
 	calls   [][]sdk.ChatMessage
 	opts    []sdk.ChatOptions
@@ -33,10 +35,15 @@ func (m *scriptedModel) chat(_ context.Context, msgs []sdk.ChatMessage, opts sdk
 	if err := m.errs[n]; err != nil {
 		return nil, err
 	}
-	if n >= len(m.replies) {
+	if m.summary != nil && msgs[len(msgs)-1].Content == compactPrompt {
+		r := *m.summary
+		return &r, nil
+	}
+	if m.served >= len(m.replies) {
 		return &sdk.ChatResult{Content: "done", FinishReason: "stop"}, nil
 	}
-	r := m.replies[n]
+	r := m.replies[m.served]
+	m.served++
 	return &r, nil
 }
 
@@ -199,10 +206,12 @@ func TestSamCoderRetriesContextOverflowWithElidedHistory(t *testing.T) {
 		},
 		errs: map[int]error{2: &sdk.LLMError{Category: sdk.ChatErrorContextOverflow}},
 	}
+	noSummary := toolTurn(call("x", "glob", map[string]any{"pattern": "*.none"}))
+	m.summary = &noSummary
 
 	invoke(t, ws, m, map[string]any{"task": "read twice"})
 
-	retried := toolResults(m.calls[3])
+	retried := toolResults(m.calls[compactionCall(t, m)+1])
 	if retried["1"] != elidedToolResult || retried["2"] == elidedToolResult {
 		t.Errorf("retry history = %v", retried)
 	}
@@ -419,6 +428,40 @@ func TestElisionCutsWellBelowTheBudgetSoLaterTurnsKeepTheCache(t *testing.T) {
 	msgs = append(msgs, sdk.ChatMessage{Role: "tool", Content: strings.Repeat("z", 400)})
 	if elideOldToolResults(msgs, 3600, 2000, 2) {
 		t.Error("one more result after a cut elided again; the next turn should reuse the cached prefix")
+	}
+}
+
+func TestElisionBlanksAResultALaterIdenticalCallReplacedBeforeOneStillInUse(t *testing.T) {
+	call := func(id, name, args string) sdk.ChatMessage {
+		return sdk.ChatMessage{Role: "assistant", ToolCalls: []sdk.ChatToolCall{{ID: id, Name: name, Arguments: args}}}
+	}
+	result := func(id, text string) sdk.ChatMessage {
+		return sdk.ChatMessage{Role: "tool", ToolCallID: id, Content: strings.Repeat(text, 400)}
+	}
+	msgs := []sdk.ChatMessage{
+		{Role: "user", Content: "task"},
+		call("1", "read", `{"path":"handler.go"}`), result("1", "h"),
+		call("2", "bash", `{"command":"go test ./..."}`), result("2", "f"),
+		call("3", "read", `{"path":"other.go"}`), result("3", "o"),
+		call("4", "bash", `{"command":"go test ./..."}`), result("4", "p"),
+		call("5", "grep", `{"pattern":"x"}`), result("5", "g"),
+	}
+
+	if !elideOldToolResults(msgs, 1900, 1800, 1) {
+		t.Fatal("expected an elision once the history passed the budget")
+	}
+	if msgs[4].Content != elidedToolResult {
+		t.Error("the first test run stayed although the same command ran again later")
+	}
+	if msgs[2].Content == elidedToolResult || msgs[6].Content == elidedToolResult {
+		t.Error("a file read once was blanked while a replaced result was enough to reach the target")
+	}
+
+	if !elideOldToolResults(msgs, 0, 0, 1) {
+		t.Fatal("expected the rest to go when the target is not reached")
+	}
+	if msgs[2].Content != elidedToolResult || msgs[10].Content == elidedToolResult {
+		t.Error("past the replaced results the oldest go first and the newest stays")
 	}
 }
 

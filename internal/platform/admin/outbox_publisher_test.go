@@ -278,3 +278,47 @@ func TestRedeployPublisher_ToolPackageNotReady_LogsWarnOnlyWhileDiscoveryIsPendi
 		})
 	}
 }
+
+func TestRedeployPublisher_AnEventOfAnOlderUploadRedeploysNothing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		eventType    string
+		eventUpload  int
+		wantRetrying bool
+	}{
+		{name: "event of an upload a newer one replaced", eventType: "tool.uploaded", eventUpload: 1, wantRetrying: false},
+		{name: "event of the current upload", eventType: "tool.uploaded", eventUpload: 2, wantRetrying: true},
+		{name: "event without an upload number", eventType: "tool.uploaded", eventUpload: 0, wantRetrying: true},
+		{name: "settings edit made before the newer upload", eventType: "tool.config.updated", eventUpload: 0, wantRetrying: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := setupE2E(t, nil)
+			deploys := newDeployLeader(store.NewDeployRequestRepo(h.db), store.NewDeploymentIntentRepo(h.db), slog.Default())
+			deploys.check, deploys.poll = 20*time.Millisecond, 20*time.Millisecond
+			serveDeploys(deploys, h.deploySvc, h.wfDeploySvc, nil)
+			lead(t, deploys)
+			pkg := seedE2EToolset(h, "superseded_tools", "ready", "run")
+			agentID := h.createAgentWithToolsets("superseded_agent", "You help with testing. Answer questions about system behavior.", []string{pkg.Name})
+			h.deploy(agentID)
+			if _, err := h.db.ExecContext(h.ctx, `UPDATE tool_packages SET upload_number = 2, discovery_status = 'pending' WHERE id = ?`, pkg.ID); err != nil {
+				t.Fatalf("set upload 2 pending: %v", err)
+			}
+			pub := NewRedeployPublisher(h.deploySvc, h.agentRepo, slog.New(slog.DiscardHandler)).
+				WithUploadCheck(h.toolPackageRepo, store.NewSkillRepo(h.db))
+			event := store.OutboxEvent{
+				ID:          idgen.New(),
+				EventType:   tc.eventType,
+				AggregateID: pkg.ID,
+				Payload:     fmt.Sprintf(`{"agentIds":[%q],"name":%q,"userId":"uploader","uploadNumber":%d}`, agentID, pkg.Name, tc.eventUpload),
+			}
+
+			err := pub.PublishOutboxEvent(h.ctx, event)
+
+			if got := err != nil; got != tc.wantRetrying {
+				t.Errorf("publish of a %s event for upload %d while upload 2 is pending = %v, want retrying %t", tc.eventType, tc.eventUpload, err, tc.wantRetrying)
+			}
+		})
+	}
+}

@@ -12,6 +12,7 @@ import (
 )
 
 func TestLaunchMapIteration_InstructionResolvesMapItem(t *testing.T) {
+	t.Parallel()
 	template := &NodeConfig{ID: "impact", Type: "agent", AgentName: "casedesk", Instruction: "Which customers does incident {{_map_item.id}} affect?"}
 	mapNode := &NodeConfig{ID: "each", Type: "map", TemplateNode: "impact"}
 	cfg := &WorkflowConfig{Name: "Digest", Namespace: "test-ns", Nodes: []*NodeConfig{mapNode, template}}
@@ -27,6 +28,7 @@ func TestLaunchMapIteration_InstructionResolvesMapItem(t *testing.T) {
 }
 
 func TestDispatchLoopIteration_InstructionResolvesIteration(t *testing.T) {
+	t.Parallel()
 	body := &NodeConfig{ID: "check", Type: "agent", AgentName: "ops", Instruction: "Attempt {{_loop_iteration}}: is the service ready?"}
 	loopNode := &NodeConfig{ID: "poll", Type: "loop", BodyNode: "check", MaxIterations: 3}
 	cfg := &WorkflowConfig{Name: "Poll", Namespace: "test-ns", Nodes: []*NodeConfig{loopNode, body}}

@@ -30,45 +30,47 @@ type LinkAgentWake struct {
 }
 
 type LinkAgent struct {
-	ID               string
-	Name             string
-	Description      string
-	EntrypointID     string
-	TokenSHA256      string
-	TokenPrefix      string
-	Enabled          bool
-	Owner            string
-	Team             string
-	Peers            []string
-	ShareUserProfile bool
-	Wake             *LinkAgentWake
-	CreatedBy        string
-	UpdatedBy        string
-	CreatedTime      int64
-	UpdatedTime      int64
+	ID                string
+	Name              string
+	Description       string
+	EntrypointID      string
+	TokenSHA256       string
+	TokenPrefix       string
+	Enabled           bool
+	Owner             string
+	Team              string
+	Peers             []string
+	ShareUserProfile  bool
+	Wake              *LinkAgentWake
+	AllowedToolScopes []string
+	CreatedBy         string
+	UpdatedBy         string
+	CreatedTime       int64
+	UpdatedTime       int64
 }
 
 type linkAgentRow struct {
-	ID               string  `db:"id"`
-	Name             string  `db:"name"`
-	Description      *string `db:"description"`
-	EntrypointID     string  `db:"entrypoint_id"`
-	TokenSHA256      string  `db:"token_sha256"`
-	TokenPrefix      string  `db:"token_prefix"`
-	Enabled          bool    `db:"enabled"`
-	Owner            string  `db:"owner"`
-	Team             string  `db:"team"`
-	Peers            string  `db:"peers"`
-	ShareUserProfile bool    `db:"share_user_profile"`
-	Wake             *string `db:"wake"`
-	CreatedBy        string  `db:"created_by"`
-	UpdatedBy        string  `db:"updated_by"`
-	CreatedTime      int64   `db:"created_time"`
-	UpdatedTime      int64   `db:"updated_time"`
+	ID                string  `db:"id"`
+	Name              string  `db:"name"`
+	Description       *string `db:"description"`
+	EntrypointID      string  `db:"entrypoint_id"`
+	TokenSHA256       string  `db:"token_sha256"`
+	TokenPrefix       string  `db:"token_prefix"`
+	Enabled           bool    `db:"enabled"`
+	Owner             string  `db:"owner"`
+	Team              string  `db:"team"`
+	Peers             string  `db:"peers"`
+	ShareUserProfile  bool    `db:"share_user_profile"`
+	Wake              *string `db:"wake"`
+	AllowedToolScopes string  `db:"allowed_tool_scopes"`
+	CreatedBy         string  `db:"created_by"`
+	UpdatedBy         string  `db:"updated_by"`
+	CreatedTime       int64   `db:"created_time"`
+	UpdatedTime       int64   `db:"updated_time"`
 }
 
 const linkAgentSelect = `SELECT l.id, a.name, a.description, l.entrypoint_id, l.token_sha256, l.token_prefix,
-		l.enabled, l.owner, l.team, l.peers, l.share_user_profile, l.wake,
+		l.enabled, l.owner, l.team, l.peers, l.share_user_profile, l.wake, l.allowed_tool_scopes,
 		l.created_by, l.updated_by, l.created_time, l.updated_time
 	 FROM link_agents l JOIN agents a ON a.id = l.id`
 
@@ -86,6 +88,9 @@ func (row *linkAgentRow) linkAgent() (*LinkAgent, error) {
 	}
 	if err := json.Unmarshal([]byte(row.Peers), &a.Peers); err != nil {
 		return nil, fmt.Errorf("link agent %s: stored peers: %w", row.ID, err)
+	}
+	if err := json.Unmarshal([]byte(row.AllowedToolScopes), &a.AllowedToolScopes); err != nil {
+		return nil, fmt.Errorf("link agent %s: stored allowed tool scopes: %w", row.ID, err)
 	}
 	if row.Wake != nil && *row.Wake != "" {
 		a.Wake = &LinkAgentWake{}
@@ -108,24 +113,39 @@ func linkAgentsOf(rows []*linkAgentRow) ([]*LinkAgent, error) {
 	return agents, nil
 }
 
-func storedLinkAgentLists(a *LinkAgent) (peers string, wake *string, err error) {
-	names := a.Peers
-	if names == nil {
-		names = []string{}
+type storedLinkAgentSettings struct {
+	peers             string
+	wake              *string
+	allowedToolScopes string
+}
+
+func jsonList(items []string) (string, error) {
+	if items == nil {
+		items = []string{}
 	}
-	peersJSON, err := json.Marshal(names)
-	if err != nil {
-		return "", nil, fmt.Errorf("encode peers: %w", err)
+	encoded, err := json.Marshal(items)
+	return string(encoded), err
+}
+
+func storedLinkAgentLists(a *LinkAgent) (storedLinkAgentSettings, error) {
+	var stored storedLinkAgentSettings
+	var err error
+	if stored.peers, err = jsonList(a.Peers); err != nil {
+		return stored, fmt.Errorf("encode peers: %w", err)
+	}
+	if stored.allowedToolScopes, err = jsonList(a.AllowedToolScopes); err != nil {
+		return stored, fmt.Errorf("encode allowed tool scopes: %w", err)
 	}
 	if a.Wake == nil {
-		return string(peersJSON), nil, nil
+		return stored, nil
 	}
 	wakeJSON, err := json.Marshal(a.Wake)
 	if err != nil {
-		return "", nil, fmt.Errorf("encode wake settings: %w", err)
+		return stored, fmt.Errorf("encode wake settings: %w", err)
 	}
 	encoded := string(wakeJSON)
-	return string(peersJSON), &encoded, nil
+	stored.wake = &encoded
+	return stored, nil
 }
 
 type LinkAgentRepo struct {
@@ -149,7 +169,7 @@ func (r *LinkAgentRepo) Create(ctx context.Context, a *LinkAgent) error {
 	if a.UpdatedTime == 0 {
 		a.UpdatedTime = now
 	}
-	peers, wake, err := storedLinkAgentLists(a)
+	stored, err := storedLinkAgentLists(a)
 	if err != nil {
 		return fmt.Errorf("LinkAgentRepo.Create(%s): %w", a.ID, err)
 	}
@@ -163,10 +183,10 @@ func (r *LinkAgentRepo) Create(ctx context.Context, a *LinkAgent) error {
 		}
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO link_agents (id, entrypoint_id, token_sha256, token_prefix, enabled, owner, team, peers,
-				share_user_profile, wake, created_by, updated_by, created_time, updated_time)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			a.ID, a.EntrypointID, a.TokenSHA256, a.TokenPrefix, dbutil.BoolToInt(a.Enabled), a.Owner, a.Team, peers,
-			dbutil.BoolToInt(a.ShareUserProfile), wake, a.CreatedBy, a.UpdatedBy, a.CreatedTime, a.UpdatedTime,
+				share_user_profile, wake, allowed_tool_scopes, created_by, updated_by, created_time, updated_time)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			a.ID, a.EntrypointID, a.TokenSHA256, a.TokenPrefix, dbutil.BoolToInt(a.Enabled), a.Owner, a.Team, stored.peers,
+			dbutil.BoolToInt(a.ShareUserProfile), stored.wake, stored.allowedToolScopes, a.CreatedBy, a.UpdatedBy, a.CreatedTime, a.UpdatedTime,
 		); err != nil {
 			return fmt.Errorf("LinkAgentRepo.Create(%s) settings: %w", a.ID, err)
 		}
@@ -230,17 +250,17 @@ func IsLinkAgentTokenViolation(err error) bool {
 
 func (r *LinkAgentRepo) update(ctx context.Context, a *LinkAgent, withToken bool) error {
 	a.UpdatedTime = time.Now().UnixMilli()
-	peers, wake, err := storedLinkAgentLists(a)
+	stored, err := storedLinkAgentLists(a)
 	if err != nil {
 		return fmt.Errorf("LinkAgentRepo.Update(%s): %w", a.ID, err)
 	}
 	return r.db.WithTx(ctx, func(tx *dbutil.Tx) error {
 		result, err := tx.ExecContext(ctx,
 			`UPDATE link_agents SET entrypoint_id = ?, enabled = ?, owner = ?, team = ?, peers = ?,
-				share_user_profile = ?, wake = ?, updated_by = ?, updated_time = ?
+				share_user_profile = ?, wake = ?, allowed_tool_scopes = ?, updated_by = ?, updated_time = ?
 			 WHERE id = ?`,
-			a.EntrypointID, dbutil.BoolToInt(a.Enabled), a.Owner, a.Team, peers,
-			dbutil.BoolToInt(a.ShareUserProfile), wake, a.UpdatedBy, a.UpdatedTime, a.ID,
+			a.EntrypointID, dbutil.BoolToInt(a.Enabled), a.Owner, a.Team, stored.peers,
+			dbutil.BoolToInt(a.ShareUserProfile), stored.wake, stored.allowedToolScopes, a.UpdatedBy, a.UpdatedTime, a.ID,
 		)
 		if err != nil {
 			return fmt.Errorf("LinkAgentRepo.Update(%s): %w", a.ID, err)

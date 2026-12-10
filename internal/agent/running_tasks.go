@@ -195,11 +195,11 @@ func (a *Agent) readSiblingClaims(ctx context.Context, appName, userID, sessionI
 	return siblingClaims{running: running}
 }
 
-func (a *Agent) historyTurnsFor(ctx context.Context, sess *session.Session, taskID string, stubBatchBytes int, claims siblingClaims, logger *slog.Logger) historyTurns {
+func (a *Agent) historyTurnsFor(ctx context.Context, sess *session.Session, taskID string, stubs stubPolicy, claims siblingClaims, logger *slog.Logger) historyTurns {
 	return historyTurns{
-		currentTaskID:  taskID,
-		liveSiblings:   a.liveSiblingTasks(ctx, sess, openSiblingTasks(sess.Messages, taskID), claims, logger),
-		stubBatchBytes: stubBatchBytes,
+		currentTaskID: taskID,
+		liveSiblings:  a.liveSiblingTasks(ctx, sess, openSiblingTasks(sess.Messages, taskID), claims, logger),
+		stubs:         stubs,
 	}
 }
 

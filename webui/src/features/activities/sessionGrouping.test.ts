@@ -5,6 +5,7 @@
 
 import { describe, expect, it } from "vitest";
 
+import { formatOwnTokenUsageNote } from "./format";
 import { groupTasksBySession, subtreeTokenUsage, taskEventCount, taskTokenUsage } from "./sessionGrouping";
 import type { HierarchicalTaskItem } from "./TaskListPanel";
 
@@ -82,5 +83,12 @@ describe("token usage", () => {
         const groups = groupTasksBySession([turn1, turn2, silent]);
         expect(groups[0].tokenUsage).toEqual({ input: 1250, output: 125 });
         expect(groups[1].tokenUsage).toBeNull();
+    });
+});
+
+describe("formatOwnTokenUsageNote", () => {
+    it("gives the task's own share, or says none was recorded", () => {
+        expect(formatOwnTokenUsageNote({ input: 1200, output: 300 })).toBe("Sub-tasks are included. This task alone: 1,200 sent · 300 received.");
+        expect(formatOwnTokenUsageNote(null)).toBe("Sub-tasks are included. This task alone: no recorded tokens.");
     });
 });

@@ -114,6 +114,17 @@ func TestParseSlackConfig_RunAs(t *testing.T) {
 		}
 	})
 
+	t.Run("use_user_identity_in_channels as the string true also opts out of the swap", func(t *testing.T) {
+		raw := map[string]any{"slack_bot_token": "xoxb", "slack_app_token": "xapp", "use_user_identity_in_channels": "true"}
+		cfg, err := ParseSlackConfig(raw)
+		if err != nil {
+			t.Fatalf("ParseSlackConfig(%v): unexpected error: %v", raw, err)
+		}
+		if !cfg.UseUserIdentityInChannels {
+			t.Errorf("ParseSlackConfig(%v).UseUserIdentityInChannels = false, want true", raw)
+		}
+	})
+
 	t.Run("legacy slack_user_run_as=false maps to using the user identity", func(t *testing.T) {
 		raw := map[string]any{"slack_bot_token": "xoxb", "slack_app_token": "xapp", "slack_user_run_as": false}
 		cfg, err := ParseSlackConfig(raw)

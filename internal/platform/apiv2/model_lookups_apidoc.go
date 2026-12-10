@@ -19,17 +19,34 @@ saved provider.`},
 			"Provider":  {Doc: "Provider is the LLM provider to probe, such as openai. Required unless modelId is sent."},
 			"ModelName": {Doc: "ModelName is the provider's own name for the model. Required unless modelId is sent."},
 			"APIBase": {Doc: `APIBase is the provider endpoint to call. Leave it out to use the saved model's endpoint, or the
-provider's default when there is no saved model or provider names another provider.`},
+provider's default when there is no saved model or provider names another provider. With modelId,
+if you send an apiBase other than the saved one, send every stored secret again in authConfig, or
+the request fails with 422. An apiBase that is not an http or https URL fails with 422.`},
 			"AuthType": {Doc: `AuthType is how Agent Mesh authenticates to the provider. Read only when authConfig carries no
 type, because authConfig.type wins when both are sent.`},
 			"AuthConfig": {Doc: `AuthConfig holds the credential fields the auth type defines. With modelId they override the
 stored credentials, and a field sent as <REDACTED>, the value every read returns for a secret,
-probes with the stored one. When provider names another provider, only the fields sent are used
-and a secret sent as <REDACTED> is dropped, as saving the model does. The auth type sets the
-keys, so the schema lists none.`},
+probes with the stored one. With modelId, send every stored secret again when apiBase differs
+from the saved one, or when authConfig or modelParams sets one of the following keys to a value
+other than the saved one; otherwise the request fails with 422 and nothing is sent to the
+provider. The keys are api_base, endpoint, url, endpoints, batch_s3_config, region,
+aws_region_name, vertex_location, oauth_token_url, oauth_token_url_file, api_ca_cert,
+oauth_ca_cert, api_skip_tls_verify, oauth_skip_tls_verify, and oauth_allow_insecure_token_url.
+A key that differs from one of them only in case, such as Endpoints, always counts as changed,
+even when its value is the saved one. In authConfig, token_url and ca_cert stand for
+oauth_token_url and oauth_ca_cert. If authConfig or modelParams holds a key ending in _file, a
+value that names an environment variable or a vault secret on the server, or a Vertex credential
+that is not a service-account key, the request fails with 422, as saving does, unless the saved
+model holds that setting and you send it back unchanged. Such a setting that the saved model holds
+is left out of the probe, so it is never read. api_ca_cert and oauth_ca_cert are the exception:
+each names a certificate authority (CA) certificate file on the server, which Agent Mesh reads.
+When provider names
+another provider, only the fields sent are used and a secret sent as <REDACTED> is dropped, as
+saving the model does. The auth type sets the keys, so the schema lists none.`},
 			"ModelParams": {Doc: `ModelParams are the generation parameters to forward to the provider. The provider sets the
 keys. With modelId they replace the stored parameters, as saving does; leave it out to probe
-with the stored ones.`},
+with the stored ones. If you send a key that sets where or how Agent Mesh connects, listed under
+authConfig, send every stored secret again in authConfig, or the request fails with 422.`},
 			"ModelType": {Doc: `ModelType is the kind of model: chat or decision. Defaults to chat. Taken from the stored model
 when modelId is sent.`},
 			"Surface": {Doc: `Surface is the X-Sam-Client-Surface header, which says what kind of client is calling: ui, cli,
@@ -122,11 +139,14 @@ the credentials of a saved model or with credentials sent in the request.`,
 			"ModelID": {Doc: `ModelID is the UUID of a saved model whose stored credentials are used, with authConfig laid
 over them. Send modelId, or an authConfig with a type.`},
 			"APIBase": {Doc: `APIBase is the provider endpoint to ask. Leave it out to use the provider's default, or the
-saved model's when modelId is sent.`},
+saved model's when modelId is sent. With modelId, if you send an apiBase other than the saved one,
+send every stored secret again in authConfig, or the request fails with 422.`},
 			"AuthConfig": {Doc: `AuthConfig holds the credential fields the auth type defines, with the auth type in its type
 field. With modelId they override the stored credentials. A field sent as <REDACTED>, the value
-every read returns for a secret, uses the stored one. The auth type sets the keys, so the schema
-lists none.`},
+every read returns for a secret, uses the stored one, but only at the saved provider endpoint:
+with modelId, when apiBase, token_url, aws_region_name, or vertex_location differs from the saved
+model's value, send every stored secret again, or the request fails with 422. The auth type sets the
+keys, so the schema lists none.`},
 			"ModelType": {Doc: `ModelType is the kind of model, chat or decision, and narrows the list for a provider that
 serves both. Taken from the saved model when modelId is sent.`},
 			"Page": {Doc: "Page is the pageNumber (1–1,000,000, default 1) and pageSize (1–100, default 20) query parameters."},

@@ -40,6 +40,7 @@ export interface TaskFE {
     eventCount?: number;
     inputTokens?: number;
     outputTokens?: number;
+    traceId?: string;
     firstSeen: Date;
     lastUpdated: Date;
     parentTaskId?: string | null;

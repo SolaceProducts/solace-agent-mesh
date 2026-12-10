@@ -50,6 +50,7 @@ type pendingTask struct {
 	agentName    string
 	principal    string
 	traceID      string
+	filesEventID string
 }
 
 func (p *pendingTask) userScope() string {
@@ -156,6 +157,8 @@ type ExecutionService struct {
 	agentRegistry     agentRegistrySource
 	targetLookup      func(ctx context.Context, name string) control.Target
 	artifacts         *artifact.ScopedService
+	fileDeletes       *FileDeletes
+	outbox            *store.OutboxRepo
 	analytics         RunReporter
 	systemUsers       SystemUserIDLookup
 	budgetAssignments BudgetAssignmentCounter
@@ -226,6 +229,8 @@ type ExecutionServiceParams struct {
 	AgentRegistry     agentRegistrySource
 	TargetLookup      func(ctx context.Context, name string) control.Target
 	Artifacts         *artifact.ScopedService
+	FileDeletes       *FileDeletes
+	Outbox            *store.OutboxRepo
 	Analytics         RunReporter
 	SystemUsers       SystemUserIDLookup
 	BudgetAssignments BudgetAssignmentCounter
@@ -302,6 +307,8 @@ func NewExecutionService(p ExecutionServiceParams) *ExecutionService {
 		agentRegistry:     p.AgentRegistry,
 		targetLookup:      p.TargetLookup,
 		artifacts:         p.Artifacts,
+		fileDeletes:       p.FileDeletes,
+		outbox:            p.Outbox,
 		logger:            p.Logger,
 		evaluateSlots:     evaluateSlots,
 		activeRuns:        map[string]context.CancelFunc{},
@@ -337,7 +344,7 @@ func (s *ExecutionService) Start(ctx context.Context) error {
 	q, err := s.broker.CreateQueue(queueName, broker.QueueOptions{
 		Named:         true,
 		Exclusive:     true,
-		MaxRedelivery: 5,
+		MaxRedelivery: broker.DefaultMaxRedelivery,
 		OnBindState:   s.onTriggerBindState,
 	})
 	if err != nil {
@@ -1434,11 +1441,15 @@ func (s *ExecutionService) abandonTrial(
 		DurationSeconds: floatSecondsPtr(time.Since(p.startedAt)),
 		ErrorMessage:    &errMsg,
 		FailureKind:     nonEmpty(attribution.failureKind),
+		TraceID:         nonEmpty(p.traceID),
 
 		InputArtifactMetadata:    artifactMetadataForExample(p.example, store.EvalArtifactRoleInput, s.logger),
 		ExpectedArtifactMetadata: artifactMetadataForExample(p.example, store.EvalArtifactRoleExpected, s.logger),
 	}
-	if cerr := s.dbExec(dbCtx, func(ctx context.Context) error { return s.results.Create(ctx, result) }); cerr != nil {
+	agentFiles := agentTrialFiles(p.agentName, p.userScope(), taskID)
+	if cerr := s.dbExec(dbCtx, func(ctx context.Context) error {
+		return s.results.CreateWithFiles(ctx, result, nil, agentFiles, s.fileDeletes.abandonedTrialEvent(p.filesEventID))
+	}); cerr != nil {
 		s.logger.Warn("eval execution: abandoned trial: create result failed", "runID", runID, "error", cerr)
 	}
 	if s.brokerCli != nil {
@@ -1777,7 +1788,7 @@ func (s *ExecutionService) startPublishLoop(
 				publishErr <- ctx.Err()
 				return
 			}
-			if cur, gerr := s.runs.GetByID(ctx, runID); gerr == nil && cur.Status == StatusCancelled {
+			if latest, gerr := s.runs.GetByID(ctx, runID); gerr == nil && latest.Status == StatusCancelled {
 				state.releaseWorkerSlot()
 				s.cancelWithCause(runID, causeUserCancel)
 				publishErr <- nil
@@ -1794,8 +1805,7 @@ func (s *ExecutionService) startPublishLoop(
 				File:              input.file,
 				Data:              input.data,
 				BeforePublish: func(tid, traceID string) {
-					state.mu.Lock()
-					state.pending[tid] = &pendingTask{
+					task := &pendingTask{
 						exampleID:    w.exampleID,
 						trialIndex:   w.trialIndex,
 						example:      example,
@@ -1806,6 +1816,9 @@ func (s *ExecutionService) startPublishLoop(
 						principal:    principal,
 						traceID:      traceID,
 					}
+					task.filesEventID = s.parkTrialFilesDelete(ctx, runID, cur, task)
+					state.mu.Lock()
+					state.pending[tid] = task
 					state.mu.Unlock()
 				},
 			})
@@ -1823,6 +1836,24 @@ func (s *ExecutionService) startPublishLoop(
 		publishErr <- nil
 	}()
 	return publishErr
+}
+
+func (s *ExecutionService) parkTrialFilesDelete(ctx context.Context, runID string, run *store.EvalRun, task *pendingTask) string {
+	due, ok := trialFilesDeleteDue(run, s.cfg)
+	if !ok || s.outbox == nil {
+		return ""
+	}
+	event, err := s.fileDeletes.parkedTrialEvent(task.agentName, task.userScope(), task.taskID, due)
+	if err == nil && event != nil {
+		err = s.dbExec(ctx, func(ctx context.Context) error { return s.outbox.Create(ctx, event) })
+	}
+	if err != nil || event == nil {
+		if err != nil {
+			s.logger.Warn("eval execution: could not record the trial's file delete before sending it", "runID", runID, "traceID", task.traceID, "taskID", task.taskID, "error", err)
+		}
+		return ""
+	}
+	return event.ID
 }
 
 type trialPayload struct {
@@ -2118,6 +2149,7 @@ func (s *ExecutionService) evaluateAndSave(ctx context.Context, args evaluateAnd
 		ExpectedArtifactMetadata: artifactMetadataForExample(task.example, store.EvalArtifactRoleExpected, s.logger),
 		DurationSeconds:          &durationSeconds,
 		ErrorMessage:             disp.errMsg,
+		TraceID:                  nonEmpty(task.traceID),
 	}
 	tokenUsage, breakdown := trialTokenUsage(exp, task, args.TokenUsage)
 	result.TokenBreakdown = breakdown
@@ -2139,6 +2171,7 @@ func (s *ExecutionService) evaluateAndSave(ctx context.Context, args evaluateAnd
 		case <-dbCtx.Done():
 			return dbCtx.Err()
 		}
+		agentFiles := agentTrialFiles(task.agentName, task.userScope(), task.taskID)
 		return s.results.CreateWithFiles(dbCtx, result, func(dbCtx context.Context) {
 			artifactBlocks, result.ArtifactsMetadata = s.snapshotAndEncodeArtifacts(dbCtx, runID, task)
 			s.uploadTaskArtifacts(runID, result, task, disp.resolvedResponse, durationSeconds)
@@ -2148,7 +2181,7 @@ func (s *ExecutionService) evaluateAndSave(ctx context.Context, args evaluateAnd
 				markJudgeUnreadable(result, store.EvalArtifactRoleInput, inputArtifactBlocks)
 				markJudgeUnreadable(result, store.EvalArtifactRoleExpected, expectedArtifactBlocks)
 			}
-		})
+		}, agentFiles, s.fileDeletes.trialEvent(task.filesEventID, 0))
 	}); err != nil {
 		s.logger.Warn("execution service: create result failed", "runID", runID, "error", err)
 		return

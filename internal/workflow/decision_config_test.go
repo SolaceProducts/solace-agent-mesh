@@ -75,6 +75,7 @@ func parseYAMLWorkflow(t *testing.T, doc string) (*WorkflowConfig, error) {
 }
 
 func TestParseDecisionNode(t *testing.T) {
+	t.Parallel()
 	cfg, err := parseYAMLWorkflow(t, decisionWorkflowYAML)
 	if err != nil {
 		t.Fatalf("ParseWorkflowConfig: %v", err)
@@ -113,6 +114,7 @@ func TestParseDecisionNode(t *testing.T) {
 }
 
 func TestParseDecisionNodeClassifyModeNeedsNoRouting(t *testing.T) {
+	t.Parallel()
 	_, err := parseYAMLWorkflow(t, `
 output_mapping: {urgent: "{{triage.output.answers.urgent.value}}"}
 nodes:
@@ -136,6 +138,7 @@ func scoreQuestionYAML(levels int) string {
 }
 
 func TestParseDecisionNodeAcceptsCriteriaEdgeShapes(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		questions string
 		wantKeys  string
@@ -164,6 +167,7 @@ func TestParseDecisionNodeAcceptsCriteriaEdgeShapes(t *testing.T) {
 }
 
 func TestParseDecisionNodeRejects(t *testing.T) {
+	t.Parallel()
 	base := func(fields string) string {
 		return `
 output_mapping: {r: x}
@@ -309,6 +313,7 @@ nodes:
 }
 
 func TestParseDecisionNodeRoutingCoverage(t *testing.T) {
+	t.Parallel()
 	doc := func(routing string) string {
 		return `
 output_mapping: {r: x}
@@ -337,6 +342,7 @@ nodes:
 }
 
 func TestParseDecisionNodeRoutesWithUnquotedNonStringKeys(t *testing.T) {
+	t.Parallel()
 	cfg, err := parseYAMLWorkflow(t, `
 output_mapping: {r: x}
 nodes:
@@ -366,6 +372,7 @@ nodes:
 }
 
 func TestDecisionNodeCannotBeAnExitHandler(t *testing.T) {
+	t.Parallel()
 	cfg, err := parseYAMLWorkflow(t, `
 output_mapping: {r: "{{work.output}}"}
 on_exit:
@@ -392,6 +399,7 @@ nodes:
 }
 
 func TestDecisionTargetsMustDependOnTheNode(t *testing.T) {
+	t.Parallel()
 	cfg, err := parseYAMLWorkflow(t, strings.Replace(decisionWorkflowYAML,
 		"    agent_name: Tech\n    depends_on: [triage]", "    agent_name: Tech", 1))
 	if err != nil {
@@ -404,6 +412,7 @@ func TestDecisionTargetsMustDependOnTheNode(t *testing.T) {
 }
 
 func TestRoutingDecisionCannotBeAnIterationBody(t *testing.T) {
+	t.Parallel()
 	cfg, err := parseYAMLWorkflow(t, `
 output_mapping: {r: "{{each.output}}"}
 nodes:

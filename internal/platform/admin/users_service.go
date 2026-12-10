@@ -210,6 +210,10 @@ func (s *UsersService) SetUserRoleGrants(ctx context.Context, userID string, rol
 		logRBACAudit(s.logger, auditActionRejected, auditResourceGrant, userID, actor)
 		return nil, errBuiltinSystemUserImmutable
 	}
+	if rbac.IsLiveAgentPrincipal(u.Sub) {
+		logRBACAudit(s.logger, auditActionRejected, auditResourceGrant, userID, actor)
+		return nil, errLiveAgentManaged
+	}
 	deduped, err := s.validateRoleIDs(ctx, roleIDs)
 	if err != nil {
 		return nil, err
@@ -257,7 +261,7 @@ func (s *UsersService) loadUser(ctx context.Context, userID string) (*store.User
 func (s *UsersService) validateRoleIDs(ctx context.Context, roleIDs []string) ([]string, error) {
 	seen := make(map[string]struct{}, len(roleIDs))
 	deduped := make([]string, 0, len(roleIDs))
-	var unknown []string
+	var unknown, liveAgentRoles []string
 	for _, id := range roleIDs {
 		if _, dup := seen[id]; dup {
 			continue
@@ -271,7 +275,14 @@ func (s *UsersService) validateRoleIDs(ctx context.Context, roleIDs []string) ([
 			unknown = append(unknown, id)
 			continue
 		}
+		if rbac.IsLiveAgentPrincipal(role.Name) {
+			liveAgentRoles = append(liveAgentRoles, id)
+			continue
+		}
 		deduped = append(deduped, id)
+	}
+	if len(liveAgentRoles) > 0 {
+		return nil, liveAgentRoleRefusal("roleIds", liveAgentRoles)
 	}
 	if len(unknown) > 0 {
 		return nil, &ValidationError{
@@ -283,16 +294,17 @@ func (s *UsersService) validateRoleIDs(ctx context.Context, roleIDs []string) ([
 }
 
 type UserListQuery struct {
-	PageNumber   int
-	PageSize     int
-	SortBy       string
-	SortOrder    string
-	Search       string
-	Group        string
-	OIDCProvider string
-	RoleID       string
-	BudgetID     string
-	ExpandBudget bool
+	PageNumber     int
+	PageSize       int
+	SortBy         string
+	SortOrder      string
+	Search         string
+	Group          string
+	OIDCProvider   string
+	RoleID         string
+	BudgetID       string
+	ExpandBudget   bool
+	ProvisionedVia []string
 }
 
 type ComponentAccessQuery struct {
@@ -347,15 +359,16 @@ func (s *UsersService) List(ctx context.Context, q UserListQuery) (*PaginatedRes
 		users, total, err = s.listUsersByRole(ctx, q, budget, sortColumn, sortOrder)
 	} else {
 		opts := store.UserListOptions{
-			PageNumber:   q.PageNumber,
-			PageSize:     q.PageSize,
-			SortColumn:   sortColumn,
-			SortOrder:    sortOrder,
-			Search:       q.Search,
-			Group:        q.Group,
-			OIDCProvider: q.OIDCProvider,
-			ExcludeSubs:  rbac.UserListingHiddenSubs(),
-			Budget:       budget,
+			PageNumber:     q.PageNumber,
+			PageSize:       q.PageSize,
+			SortColumn:     sortColumn,
+			SortOrder:      sortOrder,
+			Search:         q.Search,
+			Group:          q.Group,
+			OIDCProvider:   q.OIDCProvider,
+			ExcludeSubs:    rbac.UserListingHiddenSubs(),
+			ProvisionedVia: q.ProvisionedVia,
+			Budget:         budget,
 		}
 		users, total, err = s.usersRepo.ListUsers(ctx, opts)
 	}
@@ -474,7 +487,10 @@ func (s *UsersService) listUsersByRole(ctx context.Context, q UserListQuery, bud
 		if q.OIDCProvider != "" && u.OIDCProvider != q.OIDCProvider {
 			continue
 		}
-		if search != "" && !containsFold(derefStr(u.DisplayName), search) && !containsFold(derefStr(u.Email), search) {
+		if len(q.ProvisionedVia) > 0 && !slices.Contains(q.ProvisionedVia, u.ProvisionedVia) {
+			continue
+		}
+		if search != "" && !userMatchesSearch(u, search) {
 			continue
 		}
 		if budget != nil && !budgetApplies(budget, budgetByUser, u.ID) {
@@ -498,6 +514,13 @@ func (s *UsersService) listUsersByRole(ctx context.Context, q UserListQuery, bud
 
 	total := len(matched)
 	return pageOf(matched, q.PageNumber, q.PageSize), total, nil
+}
+
+func userMatchesSearch(u *store.User, search string) bool {
+	if containsFold(derefStr(u.DisplayName), search) || containsFold(derefStr(u.Email), search) {
+		return true
+	}
+	return u.ProvisionedVia == rbac.ProvisionedViaSystem && containsFold(strings.TrimPrefix(u.Sub, rbac.SystemSubPrefix), search)
 }
 
 func (s *UsersService) budgetMatch(ctx context.Context, budgetID string) (*store.UserBudgetMatch, error) {

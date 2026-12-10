@@ -148,6 +148,7 @@ func decodeTaskResult(t *testing.T, rec *httptest.ResponseRecorder) TaskResult {
 }
 
 func TestHandleMessage_ContextID_ByOwnership(t *testing.T) {
+	t.Parallel()
 	for _, route := range messageRoutes {
 		t.Run(route, func(t *testing.T) {
 			f, q := newMessageOwnerFixture(t)
@@ -325,6 +326,7 @@ func closedSessionRepo(t *testing.T) *store.SessionRepo {
 }
 
 func TestHandleMessage_LookupErrorIsServerError(t *testing.T) {
+	t.Parallel()
 	for _, route := range messageRoutes {
 		t.Run(route, func(t *testing.T) {
 			f, q := newMessageOwnerFixture(t)

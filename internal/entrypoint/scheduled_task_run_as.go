@@ -162,6 +162,9 @@ func (s *ScheduledTaskService) CheckRunAsWrite(ctx context.Context, author *auth
 	if err := auth.CheckScheduledRunAs(runAs); err != nil {
 		return err
 	}
+	if rbac.ClaimsLiveAgentNamespace(runAs) {
+		return fmt.Errorf("%w: %q is a Live Agent's own identity, which only the Live Agent itself runs as", auth.ErrInvalidScheduledRunAs, runAs)
+	}
 	runAsResolver, ok := s.core.IdentityResolver().(RunAsResolver)
 	if !ok {
 		return ErrRunAsUnresolvable

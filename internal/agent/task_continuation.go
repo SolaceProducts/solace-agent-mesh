@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 
@@ -20,6 +21,8 @@ import (
 
 type taskDelivery struct {
 	redelivered bool
+	turn        *turnSpan
+	decision    *redeliveryDecision
 }
 
 type continuation int
@@ -30,6 +33,7 @@ const (
 	continueFromRows
 	republishFinal
 	rerunFailedTask
+	answerCancelled
 )
 
 func (a *Agent) decideContinuation(ctx context.Context, delivery taskDelivery, taskID string, sess *session.Session, logger *slog.Logger) (continuation, []session.Message, error) {
@@ -45,23 +49,32 @@ func (a *Agent) decideContinuation(ctx context.Context, delivery taskDelivery, t
 		return dropRedelivery, nil, nil
 	}
 	own := ownRows(sess.Messages, taskID)
-	if len(own) == 0 {
-		return startAfresh, nil, nil
-	}
-	last := own[len(own)-1]
 	switch {
 	case storedFinalAnswer(own) != nil:
 		logger.Info("redelivered task already stored its final answer; publishing it")
 		return republishFinal, own, nil
-	case last.Role == "assistant" && last.Content == cancellationMarkerContent:
+	case endsWithMarker(own, cancellationMarkerContent):
 		logger.Info("redelivered task was cancelled; dropping it")
 		return dropRedelivery, nil, nil
-	case last.Role == "assistant" && last.Content == failedTaskMarkerContent:
+	case a.cancelStoredForRedelivered(ctx, taskID, logger):
+		logger.Info("redelivered task was cancelled while no AWE ran it; answering it as cancelled without running it")
+		return answerCancelled, nil, nil
+	case len(own) == 0:
+		return startAfresh, nil, nil
+	case endsWithMarker(own, failedTaskMarkerContent):
 		logger.Info("redelivered task had failed; running it again")
 		return rerunFailedTask, nil, nil
 	}
 	logger.Info("continuing a redelivered task from its stored turns", "storedRows", len(own))
 	return continueFromRows, own, nil
+}
+
+func endsWithMarker(own []session.Message, marker string) bool {
+	if len(own) == 0 {
+		return false
+	}
+	last := own[len(own)-1]
+	return last.Role == "assistant" && last.Content == marker
 }
 
 func ownRows(msgs []session.Message, taskID string) []session.Message {
@@ -72,6 +85,32 @@ func ownRows(msgs []session.Message, taskID string) []session.Message {
 		}
 	}
 	return own
+}
+
+func firstStoredRowAt(msgs []session.Message, taskID string) time.Time {
+	var first time.Time
+	for _, m := range ownRows(msgs, taskID) {
+		if !m.Timestamp.IsZero() && (first.IsZero() || m.Timestamp.Before(first)) {
+			first = m.Timestamp
+		}
+	}
+	return first
+}
+
+func logRedeliveryStart(logger *slog.Logger, now, stored time.Time) {
+	switch {
+	case stored.IsZero():
+		logger.Debug("redelivered task starts now: no stored row has a usable time")
+	case stored.After(now):
+		logger.Warn("redelivered task starts now: its first stored row is in the future", "aheadSeconds", stored.Sub(now).Seconds())
+	}
+}
+
+func earlierOf(now, stored time.Time) time.Time {
+	if stored.IsZero() || !stored.Before(now) {
+		return now
+	}
+	return stored
 }
 
 func (s *TaskExecutionState) seedFromOwnRows(own []session.Message) {
@@ -184,7 +223,7 @@ func (a *Agent) rebuildAdoptedPrompt(ctx context.Context, state *TaskExecutionSt
 	}
 
 	claims := a.readSiblingClaims(ctx, rc.sess.AppName, rc.sess.UserID, rc.sess.SessionID, rc.logger)
-	turns := a.historyTurnsFor(ctx, rc.sess, state.TaskID, a.taskStubBatchBytes(ctx, state), claims, rc.logger)
+	turns := a.historyTurnsFor(ctx, rc.sess, state.TaskID, a.taskStubPolicy(ctx, state), claims, rc.logger)
 	turns.ownRows = ownRowsAfterQuestion
 	if state.Question.Role != "" {
 		turns.question = &state.Question

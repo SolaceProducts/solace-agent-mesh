@@ -13,7 +13,7 @@ import (
 
 const pythonCodeExecutionFeatureKey = "python_code_execution"
 
-const volumesFeatureKey = "volumes"
+const volumesFeatureKey = features.KeyVolumes
 
 type builtinToolsetEntry struct {
 	ID          string
@@ -95,10 +95,10 @@ var (
 		{Key: "kube_namespace", Type: "string", Description: "Kubernetes namespace the log queries are scoped to"},
 	}
 	geminiImageConfigSchema = []configSchemaField{
-		{Key: "gemini_api_key", Type: "string", Secret: true, Description: "Gemini API key"},
-		{Key: "gemini_api_base", Type: "string", Description: "Gemini API base URL"},
-		{Key: "model", Type: "string", Description: "Default Gemini image model"},
-		{Key: "pro_model", Type: "string", Description: "Gemini image model for pro requests"},
+		{Key: "gemini_api_key", Type: "string", Secret: true, Optional: true, Description: "Gemini API key, used when model names no model configuration"},
+		{Key: "gemini_api_base", Type: "string", Description: "Gemini API base URL, used when model names no model configuration"},
+		{Key: "model", Type: "string", Description: "Model configuration alias, or Gemini image model, for standard requests"},
+		{Key: "pro_model", Type: "string", Description: "Model configuration alias, or Gemini image model, for pro requests"},
 	}
 )
 
@@ -111,9 +111,9 @@ var builtinToolConfigSchemas = map[string][]configSchemaField{
 	"correlate_task_with_logs": datadogConfigSchema,
 
 	"create_image_from_description": {
-		{Key: "api_key", Type: "string", Secret: true, Description: "Image generation API key"},
-		{Key: "api_base", Type: "string", Description: "Image generation API base URL"},
-		{Key: "model", Type: "string", Description: "Image generation model"},
+		{Key: "api_key", Type: "string", Secret: true, Optional: true, Description: "Image generation API key, used when model names no model configuration"},
+		{Key: "api_base", Type: "string", Description: "Image generation API base URL, used when model names no model configuration"},
+		{Key: "model", Type: "string", Description: "Model configuration alias, or image generation model"},
 	},
 	"edit_image_with_gemini":     geminiImageConfigSchema,
 	"generate_image_with_gemini": geminiImageConfigSchema,

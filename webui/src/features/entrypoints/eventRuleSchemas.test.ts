@@ -5,7 +5,7 @@
 
 import { describe, expect, test } from "vitest";
 
-import { createEventRuleSchema, eventRuleErrorLabels, eventRuleSubmitErrorMessage } from "./eventRuleSchemas";
+import { createEventRuleSchema, eventRuleBlockedMessage, eventRuleCorrectionMessage, eventRuleErrorLabels, eventRuleProblems } from "./eventRuleSchemas";
 
 function baseRule(overrides: Record<string, unknown> = {}) {
     return {
@@ -46,6 +46,53 @@ describe("createEventRuleSchema promptTemplate requirement", () => {
     test("agent target with promptTemplate passes", () => {
         const rule = baseRule({ targetAgent: "OrderAgent", promptTemplate: "Process this event {payload}" });
         expect(issuePaths(rule, "agent")).toEqual([]);
+    });
+});
+
+describe("createEventRuleSchema existing queue source", () => {
+    const queueRule = (existingQueueName: string) => baseRule({ targetAgent: "OrderAgent", promptTemplate: "Process this event {payload}", subscriptions: [], existingQueueName });
+
+    function queueIssues(rule: Record<string, unknown>, queueOwners: Record<string, string> = {}) {
+        const result = createEventRuleSchema([], false, "agent", "queue", queueOwners).safeParse(rule);
+        if (result.success) return [];
+        return result.error.issues.map(issue => `${issue.path.join(".")}: ${issue.message}`);
+    }
+
+    test("needs no topics", () => {
+        expect(queueIssues(queueRule("ops/payments-ingest"))).toEqual([]);
+    });
+
+    test("requires a queue name", () => {
+        expect(queueIssues(queueRule("   "))).toEqual(["existingQueueName: Existing Queue Name is required"]);
+    });
+
+    test("rejects a queue that Agent Mesh creates for a rule", () => {
+        expect(queueIssues(queueRule("ns/q/eventmesh/gw/rule1"))).toEqual(["existingQueueName: This name is reserved for queues that Agent Mesh creates for event rules. Enter the name of a queue that already exists on your event broker."]);
+    });
+
+    test("rejects a queue another rule in the entrypoint uses, after trimming", () => {
+        expect(queueIssues(queueRule(" ops/payments-ingest "), { "ops/payments-ingest": "refund_events" })).toEqual([expect.stringMatching(/^existingQueueName: Rule refund_events already uses this queue/)]);
+    });
+
+    test("ignores the queue name when the rule uses topics", () => {
+        const rule = baseRule({ targetAgent: "OrderAgent", promptTemplate: "Process this event {payload}", existingQueueName: "ns/q/eventmesh/gw/rule1" });
+        expect(issuePaths(rule, "agent")).toEqual([]);
+    });
+});
+
+describe("createEventRuleSchema rule names", () => {
+    const nameIssues = (name: string) => {
+        const result = createEventRuleSchema([], false, "agent").safeParse(baseRule({ name, targetAgent: "OrderAgent", promptTemplate: "Process this event {payload}" }));
+        if (result.success) return [];
+        return result.error.issues.filter(issue => issue.path[0] === "name").map(issue => issue.message);
+    };
+
+    test.each(["process_orders", "process-orders", "2fast", "-x", "Rule_1-b"])("accepts %s, which the API accepts", name => {
+        expect(nameIssues(name)).toEqual([]);
+    });
+
+    test.each(["has space", "dotted.name", "slash/name", "dollar$"])("rejects %s and lists what the API allows", name => {
+        expect(nameIssues(name)).toEqual(["Can contain only letters, numbers, underscores, and hyphens"]);
     });
 });
 
@@ -94,16 +141,48 @@ describe("eventRuleErrorLabels", () => {
     });
 });
 
-describe("eventRuleSubmitErrorMessage", () => {
-    test("names the offending fields (silent save failure)", () => {
-        expect(eventRuleSubmitErrorMessage(["promptTemplate"])).toBe("Cannot save. Please correct: Additional Instructions.");
+describe("eventRuleBlockedMessage", () => {
+    test("names the offending fields so a blocked Next is explained", () => {
+        expect(eventRuleBlockedMessage(["promptTemplate"])).toBe("Cannot continue. Please correct: Additional Instructions.");
     });
 
     test("joins multiple fields", () => {
-        expect(eventRuleSubmitErrorMessage(["name", "subscriptions"])).toBe("Cannot save. Please correct: Name, Topics.");
+        expect(eventRuleBlockedMessage(["name", "subscriptions"])).toBe("Cannot continue. Please correct: Name, Topics.");
+    });
+
+    test("names the existing queue field the way the form labels it", () => {
+        expect(eventRuleBlockedMessage(["existingQueueName"])).toBe("Cannot continue. Please correct: Existing Queue Name.");
     });
 
     test("falls back to a generic message when no fields are named", () => {
-        expect(eventRuleSubmitErrorMessage([])).toBe("Cannot save. Please correct the highlighted fields.");
+        expect(eventRuleBlockedMessage([])).toBe("Cannot continue. Please correct the highlighted fields.");
+    });
+});
+
+describe("eventRuleCorrectionMessage", () => {
+    test("names each field once as the form labels it", () => {
+        expect(eventRuleCorrectionMessage(["name", "existingQueueName", "name"])).toBe("Please correct: Name, Existing Queue Name.");
+    });
+
+    test("falls back to a generic message when no fields are named", () => {
+        expect(eventRuleCorrectionMessage([])).toBe("Please correct the highlighted fields.");
+    });
+});
+
+describe("eventRuleProblems", () => {
+    test("names each failing rule by its stored name, skipping rules without errors", () => {
+        const rules = [{ name: "first_rule" }, { name: "second_rule" }];
+
+        expect(eventRuleProblems([undefined, { messageFormat: {} }], rules)).toEqual(["Message Format (event rule second_rule)"]);
+    });
+
+    test("falls back to the rule's position when it has no name or the rules are missing", () => {
+        expect(eventRuleProblems([{ name: {} }], [{ name: "" }])).toEqual(["Name (event rule #1)"]);
+        expect(eventRuleProblems([null, { name: {} }], undefined)).toEqual(["Name (event rule #2)"]);
+    });
+
+    test("reports nothing for an error that is not a list of rule errors", () => {
+        expect(eventRuleProblems({ message: "At least one event rule is required" }, [])).toEqual([]);
+        expect(eventRuleProblems(["not an object"], [{ name: "rule" }])).toEqual([]);
     });
 });

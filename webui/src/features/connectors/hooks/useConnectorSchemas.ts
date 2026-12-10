@@ -9,6 +9,7 @@ import { connectorsApi } from "@/api/connectors/versioned";
 
 import { CONNECTOR_TYPE_MAP, type ConnectorSchema, type ConnectorSubType, type ConnectorSubtypeSchema, ConnectorType } from "@/types";
 
+import awsLogo from "../assets/aws.svg";
 import bedrock from "../assets/bedrock.svg";
 import dynamodbLogo from "../assets/dynamodb.svg";
 import elasticsearchLogo from "../assets/elasticsearch.svg";
@@ -59,6 +60,7 @@ const SCHEMA_TYPE_ICON_MAP: Record<string, Record<string, string>> = {
     },
     [CONNECTOR_TYPE_MAP[ConnectorType.Mcp]]: {
         remote: mcpLogo,
+        aws_context: awsLogo,
     },
     [CONNECTOR_TYPE_MAP[ConnectorType.DocumentDb]]: {
         mongodb: mongodbLogo,

@@ -20,6 +20,7 @@ func quietLogger(buf *bytes.Buffer) *slog.Logger {
 }
 
 func TestWhenClause_UnsuppliedInputSkipIsOrdinaryOnTheWire(t *testing.T) {
+	t.Parallel()
 	const when = `'{{workflow.input.call_id}}' != '' or '{{workflow.input.text}}' != ''`
 
 	allNodes := []*NodeConfig{{ID: "fetch", Type: "tool", ToolName: "get_call_segments", When: when}}
@@ -52,6 +53,7 @@ func TestWhenClause_UnsuppliedInputSkipIsOrdinaryOnTheWire(t *testing.T) {
 }
 
 func TestWhenClause_SkippedBranchAndUnsuppliedInputSkipQuietly(t *testing.T) {
+	t.Parallel()
 	const when = `'{{branch_a.output.x}}' != '' or '{{workflow.input.y}}' != ''`
 
 	allNodes := []*NodeConfig{
@@ -90,6 +92,7 @@ func TestWhenClause_SkippedBranchAndUnsuppliedInputSkipQuietly(t *testing.T) {
 }
 
 func TestEvaluateWhenClause_BrokenPredicateOverUnsuppliedInputFailsTheNode(t *testing.T) {
+	t.Parallel()
 	const when = `'{{workflow.input.call_id}}' != '' and (`
 
 	allNodes := []*NodeConfig{{ID: "fetch", Type: "tool", ToolName: "get_call_segments", When: when}}
@@ -116,6 +119,7 @@ func TestEvaluateWhenClause_BrokenPredicateOverUnsuppliedInputFailsTheNode(t *te
 }
 
 func TestExecuteSwitchNode_UnsuppliedInputFallsToDefaultQuietly(t *testing.T) {
+	t.Parallel()
 	for name, cond := range map[string]string{
 		"omitted input":                  `'{{workflow.input.mode}}' == 'fast'`,
 		"omitted input and node not run": `'{{branch_a.output.x}}' != '' or '{{workflow.input.y}}' != ''`,
@@ -160,6 +164,7 @@ func TestExecuteSwitchNode_UnsuppliedInputFallsToDefaultQuietly(t *testing.T) {
 }
 
 func TestHandleLoopIterationComplete_UnsuppliedInputStopsAsConditionFalse(t *testing.T) {
+	t.Parallel()
 	for name, cond := range map[string]string{
 		"omitted input":                  `'{{body1.output.done}}' != 'true' and '{{workflow.input.stop_early}}' != 'true'`,
 		"omitted input and node not run": `'{{body1.output.done}}' != 'true' and ('{{ghost.output.x}}' == 'go' or '{{workflow.input.y}}' == 'go')`,

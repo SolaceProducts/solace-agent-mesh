@@ -40,7 +40,7 @@ const freeRow = (alias: string) =>
 const expired: FreeModelStatus = { status: "reauthorization_required", remainingPercent: null, models: [] };
 const available: FreeModelStatus = { status: "available", remainingPercent: 60, models: [] };
 
-const promptTitle = "Sign In Again to Keep Using Free Credits";
+const promptTitle = "Sign In Again to Keep Using Free Trial Credits";
 
 function renderDialog() {
     return renderWithProviders(<FreeModelSignInExpiredDialog />, { configContextValues: { activationGateEnabled: true } });

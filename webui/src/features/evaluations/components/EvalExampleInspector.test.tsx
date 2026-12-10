@@ -5,7 +5,7 @@
 
 import { OpenFeatureTestProvider } from "@openfeature/react-sdk";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { describe, expect, test, vi } from "vitest";
 
@@ -18,6 +18,8 @@ vi.mock("@/providers/contexts", async importActual => {
     const actual = await importActual<typeof import("@/providers/contexts")>();
     return { ...actual, useChatContext: () => ({ displayError: vi.fn() }) };
 });
+
+vi.mock("@/hooks", async importActual => ({ ...(await importActual<typeof import("@/hooks")>()), useUsageDashboardEnabled: () => true }));
 
 const MODEL = "general";
 
@@ -33,7 +35,7 @@ function trial(overrides: Partial<EvalRunResult> = {}): EvalRunResult {
     } as EvalRunResult;
 }
 
-function renderInspector(trials: EvalRunResult[]) {
+function renderInspector(trials: EvalRunResult[], showCost = true) {
     const row: ExampleRow = {
         key: "ex-1",
         exampleId: "ex-1",
@@ -45,7 +47,7 @@ function renderInspector(trials: EvalRunResult[]) {
     return render(
         <QueryClientProvider client={client}>
             <OpenFeatureTestProvider flagValueMap={{}}>
-                <EvalExampleInspector row={row} exampleNumber={1} models={[MODEL]} allModels={[MODEL]} evaluators={[]} onClose={vi.fn()} />
+                <EvalExampleInspector row={row} exampleNumber={1} models={[MODEL]} allModels={[MODEL]} evaluators={[]} onClose={vi.fn()} showCost={showCost} />
             </OpenFeatureTestProvider>
         </QueryClientProvider>
     );
@@ -108,5 +110,37 @@ describe("EvalExampleInspector trial response", () => {
 
         expect(screen.getByTestId("trialPartialFailure")).toBeTruthy();
         expect(screen.getByText('{"ok":true}')).toBeTruthy();
+    });
+});
+
+describe("EvalExampleInspector trial cost", () => {
+    test("leaves the column out for a user who can't see usage", () => {
+        renderInspector([trial({ targetType: "workflow", cost: "0.0142000000" })], false);
+
+        expect(screen.queryByText("Cost")).toBeNull();
+        expect(screen.queryByTestId(`trial-cost-0-${MODEL}`)).toBeNull();
+    });
+
+    test("shows each workflow trial's cost beside its scores", () => {
+        renderInspector([trial({ targetType: "workflow", cost: "0.0142000000" }), trial({ id: "res-2", trialIndex: 1, targetType: "workflow", failureKind: "timeout", errorMessage: "timed out" })]);
+
+        expect(screen.getByText("Cost")).toBeTruthy();
+        expect(screen.getByTestId(`trial-cost-0-${MODEL}`).textContent).toBe("$0.014");
+        expect(screen.getByTestId(`trial-cost-1-${MODEL}`).textContent).toBe("Ended early");
+    });
+
+    test("prices a never-sent trial at $0 and says why", async () => {
+        renderInspector([trial({ targetType: "workflow", cost: "0.0000000000", failureKind: "invalid_input", errorMessage: "bad input" })]);
+
+        const cell = screen.getByTestId(`trial-cost-0-${MODEL}`);
+        expect(cell.textContent).toBe("$0.000");
+        await userEvent.hover(within(cell).getByRole("button"));
+        expect((await screen.findAllByText("Not sent: the input didn't fit the workflow's schema.")).length).toBeGreaterThan(0);
+    });
+
+    test("shows an agent trial's cost the same way", () => {
+        renderInspector([trial({ targetType: "agent", cost: "0.0310000000" })]);
+
+        expect(screen.getByTestId(`trial-cost-0-${MODEL}`).textContent).toBe("$0.031");
     });
 });

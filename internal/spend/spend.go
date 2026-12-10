@@ -38,6 +38,7 @@ const (
 	SurfaceEvidenceScreen         Surface = "evidence_screen"
 	SurfaceEvidenceExplainer      Surface = "evidence_explainer"
 	SurfaceEvidenceEvalSetDrafter Surface = "evidence_eval_set_drafter"
+	SurfaceMemoryExtraction       Surface = "memory_extraction"
 	SurfaceEvidenceCoder          Surface = "evidence_coder"
 )
 
@@ -86,6 +87,44 @@ func nonNegative(n int) int64 {
 	return int64(max(n, 0))
 }
 
+type ModalityTokens struct {
+	InputImage  *int64 `json:"input_image,omitempty"`
+	InputAudio  *int64 `json:"input_audio,omitempty"`
+	OutputImage *int64 `json:"output_image,omitempty"`
+	OutputAudio *int64 `json:"output_audio,omitempty"`
+}
+
+func ModalityTokensFromUsage(u llm.Usage) *ModalityTokens {
+	m := ModalityTokens{
+		InputImage:  reportedTokens(u.PromptImageTokens),
+		InputAudio:  reportedTokens(u.PromptAudioTokens),
+		OutputImage: reportedTokens(u.CompletionImageTokens),
+		OutputAudio: reportedTokens(u.CompletionAudioTokens),
+	}
+	if m == (ModalityTokens{}) {
+		return nil
+	}
+	return &m
+}
+
+func reportedTokens(n *int) *int64 {
+	if n == nil {
+		return nil
+	}
+	return new(nonNegative(*n))
+}
+
+func (m *ModalityTokens) clearNegative() bool {
+	cleared := false
+	for _, n := range []**int64{&m.InputImage, &m.InputAudio, &m.OutputImage, &m.OutputAudio} {
+		if *n != nil && **n < 0 {
+			*n = nil
+			cleared = true
+		}
+	}
+	return cleared
+}
+
 func (t Tokens) total() int64 {
 	return t.UncachedInput + t.Output + t.CacheRead + t.CacheWrite
 }
@@ -109,37 +148,38 @@ func CostOf(t Tokens, p pricing.ModelPrice) Cost {
 const EventSchemaVersion = 1
 
 type Event struct {
-	SchemaVersion       int         `json:"schema_version,omitempty"`
-	ID                  string      `json:"id"`
-	CompletedTime       int64       `json:"completed_time"`
-	UserID              string      `json:"user_id,omitempty"`
-	UserSub             string      `json:"user_sub,omitempty"`
-	AgentID             string      `json:"agent_id,omitempty"`
-	AgentName           string      `json:"agent_name,omitempty"`
-	WorkflowID          string      `json:"workflow_id,omitempty"`
-	WorkflowName        string      `json:"workflow_name,omitempty"`
-	WorkflowNodeID      string      `json:"workflow_node_id,omitempty"`
-	RootKind            RootKind    `json:"root_kind,omitempty"`
-	RootID              string      `json:"root_id,omitempty"`
-	RootName            string      `json:"root_name,omitempty"`
-	RootNodeID          string      `json:"root_node_id,omitempty"`
-	EntrypointID        string      `json:"entrypoint_id,omitempty"`
-	EntrypointName      string      `json:"entrypoint_name,omitempty"`
-	Channel             Channel     `json:"channel,omitempty"`
-	TriggerKind         TriggerKind `json:"trigger_kind,omitempty"`
-	TriggerID           string      `json:"trigger_id,omitempty"`
-	Surface             Surface     `json:"surface"`
-	ToolName            string      `json:"tool_name,omitempty"`
-	ModelKey            string      `json:"model_key,omitempty"`
-	ModelConfigID       string      `json:"model_config_id,omitempty"`
-	ModelName           string      `json:"model_name,omitempty"`
-	TaskID              string      `json:"task_id,omitempty"`
-	ParentTaskID        string      `json:"parent_task_id,omitempty"`
-	TraceID             string      `json:"trace_id,omitempty"`
-	SessionID           string      `json:"session_id,omitempty"`
-	AttemptCount        int         `json:"attempt_count,omitempty"`
-	CacheWritesReported *bool       `json:"cache_writes_reported,omitempty"`
-	Tokens              Tokens      `json:"tokens"`
+	SchemaVersion       int             `json:"schema_version,omitempty"`
+	ID                  string          `json:"id"`
+	CompletedTime       int64           `json:"completed_time"`
+	UserID              string          `json:"user_id,omitempty"`
+	UserSub             string          `json:"user_sub,omitempty"`
+	AgentID             string          `json:"agent_id,omitempty"`
+	AgentName           string          `json:"agent_name,omitempty"`
+	WorkflowID          string          `json:"workflow_id,omitempty"`
+	WorkflowName        string          `json:"workflow_name,omitempty"`
+	WorkflowNodeID      string          `json:"workflow_node_id,omitempty"`
+	RootKind            RootKind        `json:"root_kind,omitempty"`
+	RootID              string          `json:"root_id,omitempty"`
+	RootName            string          `json:"root_name,omitempty"`
+	RootNodeID          string          `json:"root_node_id,omitempty"`
+	EntrypointID        string          `json:"entrypoint_id,omitempty"`
+	EntrypointName      string          `json:"entrypoint_name,omitempty"`
+	Channel             Channel         `json:"channel,omitempty"`
+	TriggerKind         TriggerKind     `json:"trigger_kind,omitempty"`
+	TriggerID           string          `json:"trigger_id,omitempty"`
+	Surface             Surface         `json:"surface"`
+	ToolName            string          `json:"tool_name,omitempty"`
+	ModelKey            string          `json:"model_key,omitempty"`
+	ModelConfigID       string          `json:"model_config_id,omitempty"`
+	ModelName           string          `json:"model_name,omitempty"`
+	TaskID              string          `json:"task_id,omitempty"`
+	ParentTaskID        string          `json:"parent_task_id,omitempty"`
+	TraceID             string          `json:"trace_id,omitempty"`
+	SessionID           string          `json:"session_id,omitempty"`
+	AttemptCount        int             `json:"attempt_count,omitempty"`
+	CacheWritesReported *bool           `json:"cache_writes_reported,omitempty"`
+	Tokens              Tokens          `json:"tokens"`
+	ModalityTokens      *ModalityTokens `json:"modality_tokens,omitempty"`
 
 	AvoidedInputBytes *int64 `json:"avoided_input_bytes,omitempty"`
 }
@@ -232,6 +272,9 @@ func (e *Event) Sanitize(now time.Time) (repairs []string, err error) {
 	if b := e.AvoidedInputBytes; b != nil && (*b < 0 || EstimatedTokens(*b) > pricing.MaxTokensBeforeCostOverflows) {
 		e.AvoidedInputBytes = nil
 		repairs = append(repairs, "avoided input cleared: negative or too large to price")
+	}
+	if m := e.ModalityTokens; m != nil && m.clearNegative() {
+		repairs = append(repairs, "modality tokens cleared: negative")
 	}
 
 	if e.UserID == "" && e.UserSub == "" {

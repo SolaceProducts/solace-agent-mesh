@@ -21,19 +21,24 @@ import (
 	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/dbutil"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/volume/objectvol"
 )
 
 const (
 	singleHostListFile     = "volumes.db"
 	removedDirectoryPrefix = ".removed-"
 	setAsideDirectoryGrace = time.Hour
+	storedVolumeInUseGrace = objectvol.SweepGrace
+
+	writeLockReleaseTimeout = 10 * time.Second
 
 	sharedListIdleConns = 2
 	sharedListMaxConns  = 10
 
 	whileNoLiveWriteLock = " AND (lock_holder IS NULL OR lock_max_expiry IS NULL OR lock_max_expiry <= ?)"
-	whileStillExpired    = " AND expires_at IS NOT NULL AND expires_at <= ?"
 	whileNotCreatedBy    = " AND creator_type <> ?"
+	whileNotUsedRecently = " AND (storage_generation IS NULL OR last_access <= ?)"
+	whileOwnedBy         = " AND user_id = ?"
 )
 
 var columnsAbsentFromTheFirstListFiles = []string{"external_path", "external_path_in_container"}
@@ -45,14 +50,21 @@ type FilesystemStore struct {
 	listLocation      string
 	logger            *slog.Logger
 	perUserQuotaBytes int64
+	objectStoreBacked bool
 	userCreateLocks   sync.Map
+	objects           *objectvol.Store
+	objectLimits      objectvol.Limits
 }
 
+var _ SavedSizeRecorder = (*FilesystemStore)(nil)
+
 type FilesystemConfig struct {
-	Root        string
-	DatabaseURL string
-	View        RuntimeView
-	Logger      *slog.Logger
+	Root         string
+	DatabaseURL  string
+	View         RuntimeView
+	Logger       *slog.Logger
+	Objects      *objectvol.Store
+	ObjectLimits objectvol.Limits
 }
 
 func (s *FilesystemStore) SetPerUserQuotaBytes(limit int64) {
@@ -64,6 +76,18 @@ func (s *FilesystemStore) SetPerUserQuotaBytes(limit int64) {
 
 func (s *FilesystemStore) PerUserQuotaBytes() int64 {
 	return s.perUserQuotaBytes
+}
+
+func (s *FilesystemStore) SetObjectStoreBacked(backed bool) {
+	s.objectStoreBacked = backed
+}
+
+func (s *FilesystemStore) ObjectStoreBacked() bool {
+	return s.objectStoreBacked
+}
+
+func (s *FilesystemStore) ObjectVolumeStore() (*objectvol.Store, objectvol.Limits) {
+	return s.objects, s.objectLimits
 }
 
 func NewFilesystemStore(root string, logger *slog.Logger) (*FilesystemStore, error) {
@@ -96,7 +120,10 @@ func OpenFilesystemStore(ctx context.Context, cfg FilesystemConfig) (*Filesystem
 		_ = db.Close()
 		return nil, err
 	}
-	return &FilesystemStore{root: cfg.Root, view: cfg.View, db: db, listLocation: location, logger: logger}, nil
+	return &FilesystemStore{
+		root: cfg.Root, view: cfg.View, db: db, listLocation: location, logger: logger,
+		objects: cfg.Objects, objectLimits: cfg.ObjectLimits, objectStoreBacked: cfg.Objects != nil,
+	}, nil
 }
 
 func openVolumeList(cfg FilesystemConfig, logger *slog.Logger) (*dbutil.DB, string, error) {
@@ -167,55 +194,69 @@ func (s *FilesystemStore) Close() error {
 	return s.db.Close()
 }
 
-func validateCreateOptions(opts CreateOptions) (linked, copying bool, err error) {
+func validateCreateOptions(opts *CreateOptions) (linked, copying bool, err error) {
 	if opts.Name == "" || opts.UserID == "" {
 		return false, false, ErrInvalidOptions
 	}
-	if err := validateOptID(opts.ID); err != nil {
-		return false, false, err
+	if idErr := validateOptID(opts.ID); idErr != nil {
+		return false, false, idErr
 	}
 	linked = opts.ExternalPath != ""
 	copying = opts.CopyFromPath != ""
-	if err := validateCallerChosenIDHasPlainStorage(opts); err != nil {
-		return false, false, err
+	if storageErr := validateCallerChosenIDHasPlainStorage(*opts); storageErr != nil {
+		return false, false, storageErr
 	}
 	if linked && copying {
 		return false, false, fmt.Errorf("%w: external_path and copy_from_path are mutually exclusive", ErrInvalidOptions)
 	}
 	if linked {
-		if err := validateHostDirPath("external_path", opts.ExternalPath); err != nil {
+		if opts.ExternalPath, err = canonicalHostDirPath("external_path", opts.ExternalPath); err != nil {
 			return false, false, err
 		}
 	}
 	if copying {
-		if err := validateHostDirPath("copy_from_path", opts.CopyFromPath); err != nil {
+		if opts.CopyFromPath, err = canonicalHostDirPath("copy_from_path", opts.CopyFromPath); err != nil {
 			return false, false, err
 		}
 	}
 	return linked, copying, nil
 }
 
-func validateHostDirPath(label, path string) error {
+type hostPathError struct{ err error }
+
+func (e *hostPathError) Error() string { return e.err.Error() }
+
+func (e *hostPathError) Unwrap() []error { return []error{e.err, ErrInvalidHostPath} }
+
+func canonicalHostDirPath(label, path string) (string, error) {
+	canonical, err := resolveHostDirPath(label, path)
+	if err != nil {
+		return "", &hostPathError{err: err}
+	}
+	return canonical, nil
+}
+
+func resolveHostDirPath(label, path string) (string, error) {
 	if !filepath.IsAbs(path) {
-		return fmt.Errorf("%w: %s must be absolute, got %q", ErrInvalidOptions, label, path)
+		return "", fmt.Errorf("%w: %s must be absolute, got %q", ErrInvalidOptions, label, path)
 	}
 	if info, err := os.Lstat(path); err != nil {
-		return fmt.Errorf("%w: %s %q: %v", ErrInvalidOptions, label, path, err)
+		return "", fmt.Errorf("%w: %s %q: %v", ErrInvalidOptions, label, path, err)
 	} else if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("%w: %s %q is a symlink; resolve it and use the canonical path (a symlinked %s could bind a directory the operator did not intend)", ErrInvalidOptions, label, path, label)
+		return "", fmt.Errorf("%w: %s %q is a symlink; resolve it and use the canonical path (a symlinked %s could bind a directory the operator did not intend)", ErrInvalidOptions, label, path, label)
 	}
 	canonical, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return fmt.Errorf("%w: %s %q: resolve symlinks: %v", ErrInvalidOptions, label, path, err)
+		return "", fmt.Errorf("%w: %s %q: resolve symlinks: %v", ErrInvalidOptions, label, path, err)
 	}
 	info, err := os.Stat(canonical)
 	if err != nil {
-		return fmt.Errorf("%w: %s %q (canonical %q): %v", ErrInvalidOptions, label, path, canonical, err)
+		return "", fmt.Errorf("%w: %s %q (canonical %q): %v", ErrInvalidOptions, label, path, canonical, err)
 	}
 	if !info.IsDir() {
-		return fmt.Errorf("%w: %s %q is not a directory", ErrInvalidOptions, label, path)
+		return "", fmt.Errorf("%w: %s %q is not a directory", ErrInvalidOptions, label, path)
 	}
-	return nil
+	return canonical, nil
 }
 
 func (s *FilesystemStore) checkQuotaForCreate(ctx context.Context, opts CreateOptions, copying bool) error {
@@ -278,19 +319,42 @@ func (s *FilesystemStore) lockForUser(userID string) *sync.Mutex {
 }
 
 type volumeRow struct {
-	id        string
-	opts      CreateOptions
-	createdAt time.Time
-	sizeBytes int64
+	id         string
+	opts       CreateOptions
+	createdAt  time.Time
+	sizeBytes  int64
+	manifest   int64
+	generation string
+}
+
+func (s *FilesystemStore) dbNowUnix() string {
+	if s.db.Dialect() == "postgres" {
+		return "CAST(EXTRACT(EPOCH FROM now()) AS BIGINT)"
+	}
+	return "CAST(strftime('%s','now') AS INTEGER)"
+}
+
+func (s *FilesystemStore) whileStillExpired() string {
+	return " AND expires_at IS NOT NULL AND expires_at <= " + s.dbNowUnix()
+}
+
+func (s *FilesystemStore) newRow(id string, opts CreateOptions, linked bool) volumeRow {
+	row := volumeRow{id: id, opts: opts, createdAt: time.Now()}
+	if s.objectStoreBacked && !linked {
+		row.generation = objectvol.NewGeneration()
+	}
+	return row
 }
 
 func (s *FilesystemStore) insertVolume(ctx context.Context, db volumeListWriter, row volumeRow) error {
-	var ttlSec, expiresAt *int64
+	var ttlSec *int64
 	if row.opts.TTL != nil {
 		sec := int64(row.opts.TTL.Seconds())
 		ttlSec = &sec
-		exp := row.createdAt.Add(*row.opts.TTL).Unix()
-		expiresAt = &exp
+	}
+	var generation *string
+	if row.generation != "" {
+		generation = &row.generation
 	}
 	var extPath, extPathContainer *string
 	if row.opts.ExternalPath != "" {
@@ -302,16 +366,18 @@ func (s *FilesystemStore) insertVolume(ctx context.Context, db volumeListWriter,
 	_, err := db.ExecContext(ctx, `
 		INSERT INTO volumes (id, name, description, user_id, creator_type, creator_name,
 			created_at, last_access, ttl_seconds, expires_at, size_bytes,
-			external_path, external_path_in_container)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			external_path, external_path_in_container, manifest_number, storage_generation)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?,
+			CASE WHEN CAST(? AS BIGINT) IS NULL THEN NULL ELSE `+s.dbNowUnix()+` + CAST(? AS BIGINT) END,
+			?, ?, ?, ?, ?)`,
 		row.id, row.opts.Name, row.opts.Description, row.opts.UserID, string(row.opts.CreatorType),
-		row.opts.CreatorName, row.createdAt.Unix(), row.createdAt.Unix(), ttlSec, expiresAt, row.sizeBytes,
-		extPath, extPathContainer)
+		row.opts.CreatorName, row.createdAt.Unix(), row.createdAt.Unix(), ttlSec, ttlSec, ttlSec, row.sizeBytes,
+		extPath, extPathContainer, row.manifest, generation)
 	return err
 }
 
 func (s *FilesystemStore) Create(ctx context.Context, opts CreateOptions) (string, error) {
-	linked, copying, err := validateCreateOptions(opts)
+	linked, copying, err := validateCreateOptions(&opts)
 	if err != nil {
 		return "", err
 	}
@@ -327,11 +393,15 @@ func (s *FilesystemStore) Create(ctx context.Context, opts CreateOptions) (strin
 		return "", quotaErr
 	}
 
-	row := volumeRow{id: generateID(), opts: opts, createdAt: time.Now()}
-	if setupErr := s.setupVolumeStorage(row.id, linked, copying, opts); setupErr != nil {
+	row := s.newRow(generateID(), opts, linked)
+	if s.objectStoreBacked && !linked {
+		if seedErr := s.seedStoredVolume(ctx, &row, copying); seedErr != nil {
+			return "", seedErr
+		}
+	} else if setupErr := s.setupVolumeStorage(row.id, linked, copying, opts); setupErr != nil {
 		return "", setupErr
 	}
-	if copying {
+	if copying && !s.objectStoreBacked {
 		sz, sizeErr := dirSizeBytes(s.dataPath(row.id))
 		if sizeErr != nil {
 			s.logger.Warn("compute volume size after copy", "id", row.id, "error", sizeErr)
@@ -350,6 +420,9 @@ func (s *FilesystemStore) Create(ctx context.Context, opts CreateOptions) (strin
 	}
 	if err != nil {
 		_ = os.RemoveAll(s.volumePath(row.id))
+		if row.manifest > 0 && errors.Is(err, ErrQuotaExceeded) {
+			s.discardSeededVolume(ctx, row.stored())
+		}
 		if errors.Is(err, ErrQuotaExceeded) {
 			return "", err
 		}
@@ -363,7 +436,7 @@ func (s *FilesystemStore) createUnderCallerChosenID(ctx context.Context, opts Cr
 	if err := s.ensureStorageOfACallerChosenID(opts.ID); err != nil {
 		return "", err
 	}
-	err := s.insertVolume(ctx, s.db, volumeRow{id: opts.ID, opts: opts, createdAt: time.Now()})
+	err := s.insertVolume(ctx, s.db, s.newRow(opts.ID, opts, opts.ExternalPath != ""))
 	if dbutil.IsUniqueViolation(err) {
 		return "", ErrAlreadyExists
 	}
@@ -376,7 +449,61 @@ func (s *FilesystemStore) createUnderCallerChosenID(ctx context.Context, opts Cr
 	return opts.ID, nil
 }
 
+func (s *FilesystemStore) seedStoredVolume(ctx context.Context, row *volumeRow, copying bool) error {
+	if !copying {
+		return nil
+	}
+	if s.objects == nil {
+		return fmt.Errorf("%w: no object store is configured to seed the volume into", ErrStoreUnavailable)
+	}
+	res, err := s.objects.Save(ctx, row.stored(), row.opts.CopyFromPath, objectvol.Manifest{}, objectvol.SaveOptions{Limits: s.objectLimits})
+	if err != nil {
+		s.discardSeededVolume(ctx, row.stored())
+		return fmt.Errorf("seed volume from %s: %w", row.opts.CopyFromPath, storeProblem(err))
+	}
+	row.sizeBytes = res.TotalBytes
+	row.manifest = res.Manifest
+	return nil
+}
+
+func (r volumeRow) stored() objectvol.Volume {
+	return objectvol.Volume{Owner: r.opts.UserID, ID: r.id, Generation: r.generation}
+}
+
+func storeProblem(err error) error {
+	var limit *objectvol.LimitError
+	var unsafe *objectvol.UnsafePathError
+	if errors.As(err, &limit) || errors.As(err, &unsafe) {
+		return fmt.Errorf("%w: %w", ErrInvalidOptions, err)
+	}
+	return fmt.Errorf("%w: %w", ErrStoreUnavailable, err)
+}
+
+func (s *FilesystemStore) discardSeededVolume(ctx context.Context, vol objectvol.Volume) {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := recordDeletion(cleanupCtx, s.db, vol); err != nil {
+		s.logger.Warn("failed to record cleanup of a discarded volume seed", "volumeID", vol.ID, "error", err)
+	}
+	s.deleteStoredVolume(cleanupCtx, vol)
+}
+
+func (s *FilesystemStore) deleteStoredVolume(ctx context.Context, vol objectvol.Volume) bool {
+	deleted, err := s.objects.DeleteVolume(ctx, vol)
+	if err != nil {
+		s.logger.Warn("failed to delete the stored files of a removed volume", "volumeID", vol.ID, "error", err)
+		return false
+	}
+	if deleted > 0 {
+		s.logger.Info("deleted the stored files of a removed volume", "volumeID", vol.ID, "objects", deleted)
+	}
+	return true
+}
+
 func (s *FilesystemStore) ensureStorageOfACallerChosenID(id string) error {
+	if s.objectStoreBacked {
+		return nil
+	}
 	if err := os.MkdirAll(s.volumePath(id), 0o700); err != nil {
 		return fmt.Errorf("create volume directory: %w", err)
 	}
@@ -413,23 +540,20 @@ func (s *FilesystemStore) insertIfWithinQuota(ctx context.Context, userID string
 	})
 }
 
-func (s *FilesystemStore) removeVolumeIf(ctx context.Context, id, condition string, conditionArgs ...any) (bool, error) {
+func (s *FilesystemStore) removeVolumeIf(ctx context.Context, id string, generation *string, condition string, conditionArgs ...any) (bool, error) {
 	var setAside string
 	removed := false
+	var stored *objectvol.Volume
 	err := s.db.WithTx(ctx, func(tx *dbutil.Tx) error {
-		res, err := tx.ExecContext(ctx, "DELETE FROM volumes WHERE id = ?"+condition, append([]any{id}, conditionArgs...)...)
-		if err != nil {
-			return fmt.Errorf("delete volume metadata: %w", err)
-		}
-		matched, err := res.RowsAffected()
-		if err != nil {
-			return fmt.Errorf("delete volume metadata RowsAffected: %w", err)
-		}
-		if matched == 0 {
-			return nil
+		var err error
+		if stored, err = deleteVolumeRow(ctx, tx, id, generation, condition, conditionArgs); err != nil || stored == nil {
+			return err
 		}
 		if _, err = tx.ExecContext(ctx, "DELETE FROM session_volumes WHERE volume_id = ?", id); err != nil {
 			return fmt.Errorf("delete session associations: %w", err)
+		}
+		if recordErr := recordDeletion(ctx, tx, *stored); recordErr != nil {
+			return recordErr
 		}
 		setAside, err = s.setVolumeDirectoryAside(id)
 		if err != nil {
@@ -451,7 +575,91 @@ func (s *FilesystemStore) removeVolumeIf(ctx context.Context, id, condition stri
 			s.logger.Warn("failed to remove the directory of a removed volume; the expiry sweep retries it", "id", id, "directory", setAside, "error", err)
 		}
 	}
+	if removed && stored.Generation != "" && s.objects != nil {
+		s.deleteStoredVolume(ctx, *stored)
+	}
 	return removed, nil
+}
+
+func deleteVolumeRow(ctx context.Context, tx *dbutil.Tx, id string, generation *string, condition string, conditionArgs []any) (*objectvol.Volume, error) {
+	query := "DELETE FROM volumes WHERE id = ?"
+	args := []any{id}
+	if generation != nil {
+		query += " AND COALESCE(storage_generation, '') = ?"
+		args = append(args, *generation)
+	}
+	query += condition + " RETURNING user_id, COALESCE(storage_generation, '')"
+	var owner, deletedGeneration string
+	err := tx.QueryRowContext(ctx, query, append(args, conditionArgs...)...).Scan(&owner, &deletedGeneration)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("delete volume metadata: %w", err)
+	}
+	return &objectvol.Volume{Owner: owner, ID: id, Generation: deletedGeneration}, nil
+}
+
+func recordDeletion(ctx context.Context, db volumeListWriter, stored objectvol.Volume) error {
+	if stored.Generation == "" {
+		return nil
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO volume_deletions (volume_id, storage_generation, user_id, deleted_at)
+		VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+		stored.ID, stored.Generation, stored.Owner, time.Now().Unix()); err != nil {
+		return fmt.Errorf("record the deletion of volume %s: %w", stored.ID, err)
+	}
+	return nil
+}
+
+func (s *FilesystemStore) forgetDeletionRecordedBefore(ctx context.Context, stored objectvol.Volume, cutoff time.Time) {
+	if _, err := s.db.ExecContext(ctx, "DELETE FROM volume_deletions WHERE volume_id = ? AND storage_generation = ? AND deleted_at <= ?",
+		stored.ID, stored.Generation, cutoff.Unix()); err != nil {
+		s.logger.Warn("failed to clear the deletion record of a volume whose files are gone; the volume sweep clears it", "volumeID", stored.ID, "error", err)
+	}
+}
+
+func (s *FilesystemStore) pendingDeletions(ctx context.Context) ([]objectvol.Volume, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT volume_id, storage_generation, user_id FROM volume_deletions ORDER BY deleted_at")
+	if err != nil {
+		return nil, fmt.Errorf("list volume deletion records: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []objectvol.Volume
+	for rows.Next() {
+		var v objectvol.Volume
+		if err := rows.Scan(&v.ID, &v.Generation, &v.Owner); err != nil {
+			return nil, fmt.Errorf("scan volume deletion record: %w", err)
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+func (s *FilesystemStore) deleteRecordedVolumes(ctx context.Context) (int, error) {
+	pending, err := s.pendingDeletions(ctx)
+	if err != nil {
+		return 0, err
+	}
+	deleted := 0
+	failed := 0
+	lateSavesSettledBefore := time.Now().Add(-objectvol.SweepGrace)
+	for _, vol := range pending {
+		if ctx.Err() != nil {
+			return deleted, ctx.Err()
+		}
+		if !s.deleteStoredVolume(ctx, vol) {
+			failed++
+			continue
+		}
+		s.forgetDeletionRecordedBefore(ctx, vol, lateSavesSettledBefore)
+		deleted++
+	}
+	if failed > 0 {
+		return deleted, fmt.Errorf("%w: %d removed volumes still have stored files", ErrStoreUnavailable, failed)
+	}
+	return deleted, nil
 }
 
 func (s *FilesystemStore) setVolumeDirectoryAside(id string) (string, error) {
@@ -473,9 +681,25 @@ func liveWriteLockError(v *Volume) error {
 	return &LockError{VolumeID: v.ID, Holder: v.WriteLock.Holder, Until: v.WriteLock.MaxExpiry}
 }
 
+func (s *FilesystemStore) whileExpiredAndIdle() (string, []any) {
+	now := time.Now()
+	return s.whileStillExpired() + whileNoLiveWriteLock + whileNotUsedRecently, []any{now.Unix(), now.Add(-storedVolumeInUseGrace).Unix()}
+}
+
+func recentUseError(v *Volume) error {
+	if v.Generation == "" || v.Linked {
+		return nil
+	}
+	inUseUntil := v.LastAccess.Add(storedVolumeInUseGrace)
+	if !time.Now().Before(inUseUntil) {
+		return nil
+	}
+	return &LockError{VolumeID: v.ID, Holder: "a call that used it recently", Until: inUseUntil}
+}
+
 func (s *FilesystemStore) RemoveIfExpired(ctx context.Context, id string) (bool, error) {
-	now := time.Now().Unix()
-	removed, err := s.removeVolumeIf(ctx, id, whileStillExpired+whileNoLiveWriteLock, now, now)
+	condition, conditionArgs := s.whileExpiredAndIdle()
+	removed, err := s.removeVolumeIf(ctx, id, nil, condition, conditionArgs...)
 	if err != nil || removed {
 		return removed, err
 	}
@@ -486,14 +710,20 @@ func (s *FilesystemStore) RemoveIfExpired(ctx context.Context, id string) (bool,
 	if err != nil {
 		return false, err
 	}
-	if v.IsExpired() {
-		return false, liveWriteLockError(v)
+	if !v.IsExpired() {
+		return false, nil
 	}
-	return false, nil
+	if lockErr := liveWriteLockError(v); lockErr != nil {
+		return false, lockErr
+	}
+	return false, recentUseError(v)
 }
 
 func (s *FilesystemStore) RefreshAllSizes(ctx context.Context) (int, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM volumes WHERE external_path IS NULL`)
+	if s.objectStoreBacked {
+		return s.reconcileStoredSizes(ctx)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM volumes WHERE external_path IS NULL AND storage_generation IS NULL`)
 	if err != nil {
 		return 0, fmt.Errorf("list managed volumes for size refresh: %w", err)
 	}
@@ -544,14 +774,119 @@ func (s *FilesystemStore) RefreshSize(ctx context.Context, id string) (int64, er
 	if v.Linked {
 		return 0, nil
 	}
+	if s.objectStoreBacked {
+		return s.refreshStoredSize(ctx, v)
+	}
+	if v.Generation != "" {
+		return v.SizeBytes, nil
+	}
 	sz, err := dirSizeBytes(s.dataPath(id))
 	if err != nil {
 		return 0, fmt.Errorf("measure volume %s: %w", id, err)
 	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE volumes SET size_bytes = ? WHERE id = ?`, sz, id); err != nil {
+	if _, err := s.db.ExecContext(ctx, `UPDATE volumes SET size_bytes = ? WHERE id = ? AND storage_generation IS NULL`, sz, id); err != nil {
 		return 0, fmt.Errorf("update size for %s: %w", id, err)
 	}
 	return sz, nil
+}
+
+func (s *FilesystemStore) RecordSavedSize(ctx context.Context, id, generation string, manifest, totalBytes int64) error {
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE volumes SET size_bytes = ?, manifest_number = ? WHERE id = ? AND storage_generation = ? AND manifest_number < ?`,
+		totalBytes, manifest, id, generation, manifest); err != nil {
+		return fmt.Errorf("record saved size of volume %s: %w", id, err)
+	}
+	return nil
+}
+
+func (s *FilesystemStore) correctStoredSize(ctx context.Context, r storedVolumeRow, m objectvol.Manifest) (bool, error) {
+	if m.Number < r.manifest || m.Number == r.manifest && m.TotalBytes == r.sizeBytes {
+		return false, nil
+	}
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE volumes SET size_bytes = ?, manifest_number = ? WHERE id = ? AND storage_generation = ? AND manifest_number <= ?`,
+		m.TotalBytes, m.Number, r.id, r.generation, m.Number); err != nil {
+		return false, fmt.Errorf("correct the size of volume %s: %w", r.id, err)
+	}
+	return true, nil
+}
+
+func (s *FilesystemStore) refreshStoredSize(ctx context.Context, v *Volume) (int64, error) {
+	if s.objects == nil || v.Generation == "" {
+		return v.SizeBytes, nil
+	}
+	m, newer, err := s.objects.ManifestNewerThan(ctx, objectvol.Volume{Owner: v.UserID, ID: v.ID, Generation: v.Generation}, 0)
+	if err != nil {
+		return 0, fmt.Errorf("%w: read the latest manifest of volume %s: %w", ErrStoreUnavailable, v.ID, err)
+	}
+	if !newer {
+		return v.SizeBytes, nil
+	}
+	row := storedVolumeRow{id: v.ID, generation: v.Generation, manifest: -1}
+	if _, err := s.correctStoredSize(ctx, row, m); err != nil {
+		return 0, err
+	}
+	return m.TotalBytes, nil
+}
+
+type storedVolumeRow struct {
+	id         string
+	owner      string
+	generation string
+	manifest   int64
+	sizeBytes  int64
+}
+
+func (s *FilesystemStore) storedVolumeRows(ctx context.Context) ([]storedVolumeRow, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, user_id, storage_generation, manifest_number, size_bytes FROM volumes
+		WHERE external_path IS NULL AND storage_generation IS NOT NULL`)
+	if err != nil {
+		return nil, fmt.Errorf("list stored volumes: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []storedVolumeRow
+	for rows.Next() {
+		var r storedVolumeRow
+		if err := rows.Scan(&r.id, &r.owner, &r.generation, &r.manifest, &r.sizeBytes); err != nil {
+			return nil, fmt.Errorf("scan stored volume: %w", err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *FilesystemStore) reconcileStoredSizes(ctx context.Context) (int, error) {
+	if s.objects == nil {
+		return 0, nil
+	}
+	volumes, err := s.storedVolumeRows(ctx)
+	if err != nil {
+		return 0, err
+	}
+	corrected := 0
+	var errs []error
+	for _, r := range volumes {
+		m, found, readErr := s.objects.ManifestNewerThan(ctx, objectvol.Volume{Owner: r.owner, ID: r.id, Generation: r.generation}, 0)
+		if readErr != nil {
+			errs = append(errs, fmt.Errorf("volume %s: %w", r.id, readErr))
+			continue
+		}
+		if !found {
+			continue
+		}
+		changed, fixErr := s.correctStoredSize(ctx, r, m)
+		if fixErr != nil {
+			errs = append(errs, fixErr)
+			continue
+		}
+		if changed {
+			corrected++
+		}
+	}
+	if len(errs) > 0 {
+		return corrected, fmt.Errorf("%w: reconcile volume sizes: %w", ErrStoreUnavailable, errors.Join(errs...))
+	}
+	return corrected, nil
 }
 
 func (s *FilesystemStore) Get(ctx context.Context, id string) (*Volume, error) {
@@ -562,7 +897,7 @@ func (s *FilesystemStore) List(ctx context.Context, userID string, filter ListFi
 	query := `SELECT id, name, description, user_id, creator_type, creator_name,
 		created_at, last_access, ttl_seconds, expires_at, size_bytes,
 		lock_holder, lock_acquired, lock_max_expiry,
-		external_path, external_path_in_container
+		external_path, external_path_in_container, storage_generation
 		FROM volumes WHERE user_id = ?`
 	args := []any{userID}
 
@@ -595,12 +930,26 @@ func (s *FilesystemStore) List(ctx context.Context, userID string, filter ListFi
 }
 
 func (s *FilesystemStore) Delete(ctx context.Context, id string, callerType CallerType) error {
+	return s.deleteVolume(ctx, id, nil, callerType)
+}
+
+func (s *FilesystemStore) DeleteChecked(ctx context.Context, checked *Volume, callerType CallerType) error {
+	return s.deleteVolume(ctx, checked.ID, checked, callerType)
+}
+
+func (s *FilesystemStore) deleteVolume(ctx context.Context, id string, checked *Volume, callerType CallerType) error {
 	condition, conditionArgs := whileNoLiveWriteLock, []any{time.Now().Unix()}
+	var generation *string
+	if checked != nil {
+		condition += whileOwnedBy
+		conditionArgs = append(conditionArgs, checked.UserID)
+		generation = &checked.Generation
+	}
 	if callerType == CallerAgent {
 		condition += whileNotCreatedBy
 		conditionArgs = append(conditionArgs, string(CallerHuman))
 	}
-	removed, err := s.removeVolumeIf(ctx, id, condition, conditionArgs...)
+	removed, err := s.removeVolumeIf(ctx, id, generation, condition, conditionArgs...)
 	if err != nil || removed {
 		return err
 	}
@@ -608,6 +957,9 @@ func (s *FilesystemStore) Delete(ctx context.Context, id string, callerType Call
 	kept, err := s.getByID(ctx, id)
 	if err != nil {
 		return err
+	}
+	if checked != nil && (kept.Generation != checked.Generation || kept.UserID != checked.UserID) {
+		return ErrNotFound
 	}
 	if callerType == CallerAgent && kept.CreatorType == CallerHuman {
 		return ErrPermission
@@ -654,6 +1006,8 @@ func (s *FilesystemStore) AcquireWriteLock(ctx context.Context, id string, holde
 }
 
 func (s *FilesystemStore) ReleaseWriteLock(ctx context.Context, id string, holder string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeLockReleaseTimeout)
+	defer cancel()
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE volumes SET lock_holder = NULL, lock_acquired = NULL, lock_max_expiry = NULL
 		WHERE id = ?
@@ -681,7 +1035,14 @@ func (s *FilesystemStore) ReleaseWriteLock(ctx context.Context, id string, holde
 }
 
 func (s *FilesystemStore) RecordAccess(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, "UPDATE volumes SET last_access = ? WHERE id = ?",
+	dbNow := s.dbNowUnix()
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE volumes SET last_access = ?,
+			expires_at = CASE
+				WHEN ttl_seconds IS NULL OR expires_at IS NULL OR expires_at <= `+dbNow+` THEN expires_at
+				ELSE `+dbNow+` + ttl_seconds
+			END
+		WHERE id = ?`,
 		time.Now().Unix(), id)
 	if err != nil {
 		return fmt.Errorf("record access: %w", err)
@@ -746,13 +1107,25 @@ func (s *FilesystemStore) sidecarLinkedPath(sc *sidecar) (string, error) {
 	return sc.ExternalPath, nil
 }
 
-func (s *FilesystemStore) CleanupExpired(ctx context.Context) (int, error) {
+func (s *FilesystemStore) CleanupExpired(ctx context.Context) ([]*Volume, error) {
 	s.removeDirectoriesSetAsideBefore(ctx, time.Now().Add(-setAsideDirectoryGrace))
-	ids, err := s.expiredVolumeIDs(ctx)
+	candidates, err := s.expiredVolumes(ctx)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return s.removeThoseStillExpired(ctx, ids), nil
+	removed := s.removeThoseStillExpired(ctx, candidates)
+	if s.objects == nil {
+		return removed, nil
+	}
+	_, deleteErr := s.deleteRecordedVolumes(ctx)
+	swept, sweepErr := s.objects.Sweep(ctx, time.Now())
+	if swept.StagedUploads > 0 || swept.UnusedBlobs > 0 {
+		s.logger.Debug("swept stored volume files", "stagedUploads", swept.StagedUploads, "unusedBlobs", swept.UnusedBlobs)
+	}
+	if sweepErr != nil {
+		sweepErr = fmt.Errorf("%w: sweep stored volume files: %w", ErrStoreUnavailable, sweepErr)
+	}
+	return removed, errors.Join(deleteErr, sweepErr)
 }
 
 func (s *FilesystemStore) removeDirectoriesSetAsideBefore(ctx context.Context, cutoff time.Time) {
@@ -817,25 +1190,48 @@ func parseSetAsideDirectoryName(directoryName string) (setAsideDirectory, bool) 
 	return setAsideDirectory{volumeID: idAndTime[:timeStarts], at: time.Unix(0, nanos)}, true
 }
 
-func (s *FilesystemStore) expiredVolumeIDs(ctx context.Context) ([]string, error) {
-	ids, err := dbutil.QueryVals[string](ctx, s.db,
-		"SELECT id FROM volumes WHERE expires_at IS NOT NULL AND expires_at <= ?", time.Now().Unix())
+type expiredVolume struct {
+	id         string
+	generation string
+}
+
+func (s *FilesystemStore) expiredVolumes(ctx context.Context) ([]expiredVolume, error) {
+	rows, err := s.db.QueryContext(ctx,
+		"SELECT id, COALESCE(storage_generation, '') FROM volumes WHERE 1 = 1"+s.whileStillExpired())
 	if err != nil {
 		return nil, fmt.Errorf("query expired volumes: %w", err)
 	}
-	return ids, nil
+	defer func() { _ = rows.Close() }()
+	var out []expiredVolume
+	for rows.Next() {
+		var v expiredVolume
+		if err := rows.Scan(&v.id, &v.generation); err != nil {
+			return nil, fmt.Errorf("scan expired volume: %w", err)
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
 }
 
-func (s *FilesystemStore) removeThoseStillExpired(ctx context.Context, ids []string) int {
-	removed := 0
-	for _, id := range ids {
-		stillExpired, err := s.removeVolumeIf(ctx, id, whileStillExpired, time.Now().Unix())
+func (s *FilesystemStore) removeThoseStillExpired(ctx context.Context, candidates []expiredVolume) []*Volume {
+	var removed []*Volume
+	for _, candidate := range candidates {
+		v, err := s.getByID(ctx, candidate.id)
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
 		if err != nil {
-			s.logger.Warn("failed to delete expired volume", "id", id, "error", err)
+			s.logger.Warn("failed to read expired volume before deleting it", "id", candidate.id, "error", err)
+			continue
+		}
+		condition, conditionArgs := s.whileExpiredAndIdle()
+		stillExpired, err := s.removeVolumeIf(ctx, candidate.id, &candidate.generation, condition, conditionArgs...)
+		if err != nil {
+			s.logger.Warn("failed to delete expired volume", "id", candidate.id, "error", err)
 			continue
 		}
 		if stillExpired {
-			removed++
+			removed = append(removed, v)
 		}
 	}
 	return removed
@@ -873,7 +1269,7 @@ func (s *FilesystemStore) getByID(ctx context.Context, id string) (*Volume, erro
 		SELECT id, name, description, user_id, creator_type, creator_name,
 			created_at, last_access, ttl_seconds, expires_at, size_bytes,
 			lock_holder, lock_acquired, lock_max_expiry,
-			external_path, external_path_in_container
+			external_path, external_path_in_container, storage_generation
 		FROM volumes WHERE id = ?`, id)
 
 	v, err := scanVolumeRow(row, s.root)
@@ -912,13 +1308,14 @@ func scanVolumeFromScanner(s scanner, root string) (*Volume, error) {
 		lockExpiry       *int64
 		extPath          *string
 		extPathContainer *string
+		generation       *string
 	)
 
 	if err := s.Scan(
 		&v.ID, &v.Name, &v.Description, &v.UserID, &creatorType, &v.CreatorName,
 		&createdAt, &lastAccess, &ttlSec, &expiresAtUnix, &sizeBytes,
 		&lockHolder, &lockAcquired, &lockExpiry,
-		&extPath, &extPathContainer,
+		&extPath, &extPathContainer, &generation,
 	); err != nil {
 		return nil, err
 	}
@@ -927,6 +1324,9 @@ func scanVolumeFromScanner(s scanner, root string) (*Volume, error) {
 	v.CreatedAt = time.Unix(createdAt, 0)
 	v.LastAccess = time.Unix(lastAccess, 0)
 	v.SizeBytes = sizeBytes
+	if generation != nil {
+		v.Generation = *generation
+	}
 
 	if extPath != nil && *extPath != "" {
 		v.Linked = true

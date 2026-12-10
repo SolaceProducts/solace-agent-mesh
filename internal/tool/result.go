@@ -64,8 +64,10 @@ type Result struct {
 type TrustedPendingKind string
 
 const (
-	TrustedPendingToolApproval TrustedPendingKind = "tool_approval"
-	TrustedPendingHILAsk       TrustedPendingKind = "hil_ask"
+	TrustedPendingToolApproval     TrustedPendingKind = "tool_approval"
+	TrustedPendingApproverApproval TrustedPendingKind = "approver_approval"
+	TrustedPendingVolumePick       TrustedPendingKind = "volume_pick"
+	TrustedPendingHILAsk           TrustedPendingKind = "hil_ask"
 )
 
 func WithTrustedPending(kind TrustedPendingKind) ResultOption {
@@ -137,6 +139,8 @@ const (
 	ErrorCodeToolFailed = taxonomy.ErrorCodeToolFailed
 
 	ErrorCodeDelegatedTaskFailed = taxonomy.ErrorCodeDelegatedTaskFailed
+
+	ErrorCodeVolumeError = taxonomy.ErrorCodeVolumeError
 )
 
 func OK(message string, opts ...ResultOption) *Result {

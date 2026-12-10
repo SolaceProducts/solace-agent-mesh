@@ -62,10 +62,22 @@ apps:
       # EVIDENCE_SEMANTIC_TENANT to this mesh's tenant, its namespace unless
       # EVIDENCE_TENANT_ID overrides it. The judge calls the model configured
       # under the evidence-judge alias, or general while that is unset.
+      #
+      # A daily job deletes traces older than retention (default 90 days,
+      # raised to the longest lookback when EVIDENCE_RETENTION is unset)
+      # unless a kept finding links them, and resolved or dismissed findings
+      # quiet for that long, with their proposals and evaluation sets. A
+      # deleted dismissal is forgotten, so a problem that comes back opens a
+      # new finding. Proposals still proposed or approved are never deleted.
+      # Gateway task content follows the gateway's own data_retention, so an
+      # older kept trace may have no content left.
       evidence:
         lookback: ${EVIDENCE_LOOKBACK, 720h}
         poll_interval: ${EVIDENCE_POLL_INTERVAL, 30s}
         findings_interval: ${EVIDENCE_FINDINGS_INTERVAL, 1h}
+        retention: ${EVIDENCE_RETENTION}
+        retention_interval: ${EVIDENCE_RETENTION_INTERVAL}
+        retention_batch_size: ${EVIDENCE_RETENTION_BATCH_SIZE}
         tenant_id: ${EVIDENCE_TENANT_ID}
         semantic_policy: ${EVIDENCE_SEMANTIC_POLICY, disabled}
         semantic_tenants:

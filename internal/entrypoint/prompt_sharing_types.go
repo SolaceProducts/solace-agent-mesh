@@ -9,6 +9,10 @@ import "errors"
 
 var ErrShareNotFound = errors.New("share not found")
 
+var ErrShareLimit = errors.New("share limit reached")
+
+const MaxPromptGroupShares = 100
+
 type PromptShareResponse struct {
 	ID            string `json:"id"`
 	UserEmail     string `json:"userEmail"`

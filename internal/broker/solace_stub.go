@@ -23,6 +23,9 @@ type SolaceBrokerConfig struct {
 	ReconnectForever bool
 	TLSSkipVerify    bool
 	TrustStorePath   string
+
+	PreferTransportTraceContext  func() bool
+	CreationTraceContextFallback bool
 }
 
 const errNoSolace = "no solace"

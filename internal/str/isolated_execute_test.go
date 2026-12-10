@@ -7,6 +7,7 @@ package str
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -32,9 +33,9 @@ func newIsolatedTestRunner(t *testing.T, kube *fakeKube) (*SandboxRunner, *Manif
 		t.Fatal(err)
 	}
 	r := newTestRunner(t)
-	r.cfg.Isolated.PackageURL = "http://str:8090"
 	r.cfg.Isolated.ToolsetsDir = toolsets
 	r.isolated = newFakeBackend(t, kube)
+	r.isolated.cfg.PackageURL = "http://10.244.1.7:8090"
 	return r, &ManifestEntry{ToolName: "where_am_i", Executable: exe}
 }
 
@@ -51,6 +52,38 @@ func TestExecuteIsolated_ReturnsTheResultOfTheJob(t *testing.T) {
 	}
 	if !kube.saw("POST /apis/batch/v1/namespaces/sam/jobs") {
 		t.Errorf("no job was created: %v", kube.requests)
+	}
+}
+
+func TestExecuteIsolated_JobDownloadsTheToolFromTheAddressOfItsSTR(t *testing.T) {
+	kube := &fakeKube{}
+	r, entry := newIsolatedTestRunner(t, kube)
+
+	if _, invokeErr := r.Execute(context.Background(), &remotetool.InvokeParams{TaskID: "task-1"}, entry, newArtifactService(), nil); invokeErr != nil {
+		t.Fatalf("Execute(where_am_i) = %+v, want a result", invokeErr)
+	}
+	var job struct {
+		Spec struct {
+			Template struct {
+				Spec struct {
+					Containers []struct {
+						Env []struct{ Name, Value string }
+					}
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal(kube.createdJob, &job); err != nil || len(job.Spec.Template.Spec.Containers) != 1 {
+		t.Fatalf("job sent by Execute(where_am_i) = %s, decode error %v, want a job with one container", kube.createdJob, err)
+	}
+	var got string
+	for _, env := range job.Spec.Template.Spec.Containers[0].Env {
+		if env.Name == "TOOL_URL" {
+			got = env.Value
+		}
+	}
+	if want := "http://10.244.1.7:8090/isolated/tools/where/where_am_i"; got != want {
+		t.Errorf("TOOL_URL of the job created by Execute(where_am_i) = %q, want %q", got, want)
 	}
 }
 

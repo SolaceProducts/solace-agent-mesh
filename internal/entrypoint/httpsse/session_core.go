@@ -19,6 +19,10 @@ type sessionFailure struct {
 	status  int
 	message string
 	errorID string
+	field   string
+
+	abandoned bool
+	logged    bool
 }
 
 func failSession(status int, message string) *sessionFailure {
@@ -26,6 +30,9 @@ func failSession(status int, message string) *sessionFailure {
 }
 
 func logFailure(logger *slog.Logger, status int, message, logMsg string, cause error, attrs ...any) *sessionFailure {
+	if clientCanceled(cause) {
+		return failSession(statusClientClosed, msgRequestCanceled)
+	}
 	errID := idgen.New()
 	logger.Error(logMsg, append(attrs, "errorId", errID, "error", cause)...)
 	return &sessionFailure{status: status, message: message, errorID: errID}
@@ -40,6 +47,14 @@ func (h *chatTaskHandler) loggedFailure(status int, message, logMsg string, caus
 }
 
 func (f *sessionFailure) write(w http.ResponseWriter) {
+	if f.abandoned {
+		w.WriteHeader(f.status)
+		return
+	}
+	if f.logged {
+		writeJSON(w, f.status, ErrorResponse{Message: f.message, ErrorID: f.errorID})
+		return
+	}
 	if f.errorID != "" {
 		writeErrorWithID(w, f.status, f.message, f.errorID)
 		return
@@ -50,6 +65,9 @@ func (f *sessionFailure) write(w http.ResponseWriter) {
 func (f *sessionFailure) asError() error {
 	if f == nil {
 		return nil
+	}
+	if f.field != "" && f.status == http.StatusBadRequest {
+		return invalidField(f.field, f.message)
 	}
 	return &apicontract.CallerError{Status: f.status, Message: f.message, ErrorID: f.errorID}
 }

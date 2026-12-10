@@ -21,10 +21,11 @@ describe("GatewayTypeChip", () => {
         expect(container.querySelector("svg")).toBeNull();
     });
 
-    it("labels the agent link type", () => {
-        render(<GatewayTypeChip type="agent_link" />);
+    it("renders the agent link type with its label and icon", () => {
+        const { container } = render(<GatewayTypeChip type="agent_link" />);
         expect(screen.getByText("Agent Link")).toBeInTheDocument();
         expect(screen.queryByText("Unknown")).toBeNull();
+        expect(container.querySelector("svg.lucide-link-2")).toBeInTheDocument();
     });
 
     it("falls back to Unknown for an unrecognized type", () => {

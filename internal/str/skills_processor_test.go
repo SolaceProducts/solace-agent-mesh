@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/skillruntime"
+	"github.com/google/go-cmp/cmp"
 )
 
 func buildSkillZIP(t *testing.T, files map[string][]byte) []byte {
@@ -151,7 +152,7 @@ func TestSkillProcessor_FailedRenameBacksOffInsteadOfUnpackingEveryTick(t *testi
 		t.Fatalf("WriteFile SKILL.md: %v", err)
 	}
 
-	clock = clock.Add(swapRetryBase / 2)
+	clock = clock.Add(packageLoadRetryDelay / 2)
 	changed, err := p.ProcessAll()
 	if err != nil {
 		t.Fatalf("second ProcessAll: %v", err)
@@ -191,7 +192,7 @@ func TestSkillProcessor_ArchiveReplacedWhileUnpacking_IsKept(t *testing.T) {
 	skillDir := filepath.Dir(zipPath)
 	p := NewSkillProcessor(skillsDir, captureLogger(new(bytes.Buffer)))
 
-	opened, _, err := p.unpackArchiveAt(zipPath, skillDir)
+	opened, _, err := p.unpackArchiveAt(zipPath, skillDir, "")
 	if err != nil {
 		t.Fatalf("unpackArchiveAt: %v", err)
 	}
@@ -205,7 +206,7 @@ func TestSkillProcessor_ArchiveReplacedWhileUnpacking_IsKept(t *testing.T) {
 		t.Fatalf("replace skill.zip: %v", err)
 	}
 
-	if p.keepUnpacked(zipPath, opened, skillName) {
+	if p.keepUnpacked(zipPath, opened, skillName, bundleVersion{}) {
 		t.Error("keepUnpacked = true for an archive replaced while unpacking, want false")
 	}
 	current, err := os.ReadFile(zipPath)
@@ -259,11 +260,7 @@ func TestSkillProcessor_MalformedZIP_WritesErrorMarker(t *testing.T) {
 	zipPath := writeSkillZIP(t, skillsDir, skillName, []byte("not a real zip"))
 
 	p := NewSkillProcessor(skillsDir, captureLogger(new(bytes.Buffer)))
-	changed, err := p.ProcessAll()
-	if err != nil {
-		t.Fatalf("ProcessAll returned unexpected error: %v", err)
-	}
-	if changed {
+	if changed := processThroughEveryTry(t, p); changed {
 		t.Error("expected changed=false on malformed ZIP")
 	}
 
@@ -297,11 +294,7 @@ func TestSkillProcessor_PathTraversal_Rejected(t *testing.T) {
 	zipPath := writeSkillZIP(t, skillsDir, skillName, buf.Bytes())
 
 	p := NewSkillProcessor(skillsDir, captureLogger(new(bytes.Buffer)))
-	changed, err := p.ProcessAll()
-	if err != nil {
-		t.Fatalf("ProcessAll returned unexpected error: %v", err)
-	}
-	if changed {
+	if changed := processThroughEveryTry(t, p); changed {
 		t.Error("expected changed=false on path traversal ZIP")
 	}
 
@@ -342,6 +335,21 @@ func buildOrderedSkillZIP(t *testing.T, entries ...skillZipFile) []byte {
 		t.Fatalf("zip.Close: %v", err)
 	}
 	return buf.Bytes()
+}
+
+func processThroughEveryTry(t *testing.T, p *SkillProcessor) (changed bool) {
+	t.Helper()
+	clock := time.Now()
+	p.now = func() time.Time { return clock }
+	for range packageLoadAttempts {
+		passChanged, err := p.ProcessAll()
+		if err != nil {
+			t.Fatalf("ProcessAll: %v", err)
+		}
+		changed = changed || passChanged
+		clock = clock.Add(packageLoadRetryDelay)
+	}
+	return changed
 }
 
 func processSkillZIP(t *testing.T, p *SkillProcessor, skillsDir, skillName string, zipData []byte) bool {
@@ -557,11 +565,12 @@ func TestSkillProcessor_ReExtract_FailedZIPKeepsPreviousContent(t *testing.T) {
 	)
 	processSkillZIP(t, p, skillsDir, skillName, v1)
 
-	changed := processSkillZIP(t, p, skillsDir, skillName, buildOrderedSkillZIP(t,
+	writeSkillZIP(t, skillsDir, skillName, buildOrderedSkillZIP(t,
 		skillZipFile{"SKILL.md", "# v2\n"},
 		skillZipFile{"references/new.md", "new\n"},
 		skillZipFile{"../../escape.txt", "x\n"},
 	))
+	changed := processThroughEveryTry(t, p)
 
 	if changed {
 		t.Error("expected changed=false when the new ZIP fails to extract")
@@ -924,28 +933,71 @@ func TestSkillProcessor_ReExtract_DamagedSwapDropsTheDigestAndConverges(t *testi
 	assertMissing(t, filepath.Join(skillDir, skillStagingDir))
 }
 
-func TestSkillProcessor_BackoffGrowsToTheCapAndResetsWhenTheArchiveChanges(t *testing.T) {
+func TestSkillProcessor_RetriesLikeAToolsetAndStartsAgainWhenTheArchiveChanges(t *testing.T) {
 	p := NewSkillProcessor(t.TempDir(), captureLogger(new(bytes.Buffer)))
 	clock := time.Now()
 	p.now = func() time.Time { return clock }
 	archive := fakeArchiveInfo{modTime: clock, size: 10}
+	listed := bundleVersion{contentHash: "h1", uploadNumber: 1}
 
-	var waits []time.Duration
-	for range 40 {
-		p.recordSwapFailure("s", archive)
-		waits = append(waits, p.retries["s"].notBefore.Sub(clock))
+	p.recordSwapFailure("s", archive, listed, "unpack failed")
+	waitingRightAfter := p.waitingToRetry("s", archive, listed)
+	clock = clock.Add(packageLoadRetryDelay)
+	waitingAfterTheDelay := p.waitingToRetry("s", archive, listed)
+	p.recordSwapFailure("s", archive, listed, "unpack failed")
+	clock = clock.Add(packageLoadRetryDelay)
+	p.recordSwapFailure("s", archive, listed, "unpack failed")
+	clock = clock.Add(time.Hour)
+	waitingAfterTheLastAttempt := p.waitingToRetry("s", archive, listed)
+	reason, usedUp := p.loadAttemptsUsedUp("s", archive, listed)
+	waitingForARewrittenArchive := p.waitingToRetry("s", fakeArchiveInfo{modTime: clock, size: 10}, listed)
+	waitingForANewUploadOfTheSameZip := p.waitingToRetry("s", archive, bundleVersion{contentHash: "h1", uploadNumber: 2})
+
+	got := map[string]bool{
+		"waiting right after a failure":            waitingRightAfter,
+		"waiting once the delay has passed":        waitingAfterTheDelay,
+		"waiting after the last attempt":           waitingAfterTheLastAttempt,
+		"attempts used up":                         usedUp,
+		"waiting for a rewritten archive":          waitingForARewrittenArchive,
+		"waiting for a new upload of the same zip": waitingForANewUploadOfTheSameZip,
 	}
-	if waits[0] != swapRetryBase {
-		t.Errorf("first wait = %v, want %v", waits[0], swapRetryBase)
+	want := map[string]bool{
+		"waiting right after a failure":            true,
+		"waiting once the delay has passed":        false,
+		"waiting after the last attempt":           true,
+		"attempts used up":                         true,
+		"waiting for a rewritten archive":          false,
+		"waiting for a new upload of the same zip": false,
 	}
-	if !slices.IsSorted(waits) || waits[len(waits)-1] != swapRetryMax {
-		t.Errorf("waits = %v; want non-decreasing, ending at %v", waits, swapRetryMax)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("retry state mismatch (-want +got):\n%s", diff)
 	}
-	if !p.waitingToRetry("s", archive) {
-		t.Error("expected the skill to wait before the next attempt")
+	if reason != "unpack failed" {
+		t.Errorf("reason kept for the failed report = %q, want %q", reason, "unpack failed")
 	}
-	if p.waitingToRetry("s", fakeArchiveInfo{modTime: clock.Add(time.Second), size: 10}) {
-		t.Error("a rewritten archive must be tried without waiting")
+}
+
+func TestSkillProcessor_FailedRenameIsRetriedForTheListedVersion(t *testing.T) {
+	skipWithoutPermissionChecks(t)
+	skillsDir := t.TempDir()
+	zipPath := writeSkillZIP(t, skillsDir, "charts", buildSkillZIP(t, map[string][]byte{"SKILL.md": []byte("# Charts\n")}))
+	opened, err := os.Stat(zipPath)
+	if err != nil {
+		t.Fatalf("Stat(%q): %v", zipPath, err)
+	}
+	p := NewSkillProcessor(skillsDir, captureLogger(new(bytes.Buffer)))
+	listed := bundleVersion{contentHash: "h2", uploadNumber: 2}
+	lockDir(t, filepath.Dir(zipPath))
+
+	p.keepUnpacked(zipPath, opened, "charts", listed)
+
+	got := map[string]bool{
+		"waiting for the listed version": p.waitingToRetry("charts", opened, listed),
+		"waiting for another version":    p.waitingToRetry("charts", opened, bundleVersion{contentHash: "h3", uploadNumber: 3}),
+	}
+	want := map[string]bool{"waiting for the listed version": true, "waiting for another version": false}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("retry state after a failed rename mismatch (-want +got):\n%s", diff)
 	}
 }
 
@@ -957,3 +1009,27 @@ type fakeArchiveInfo struct {
 
 func (f fakeArchiveInfo) ModTime() time.Time { return f.modTime }
 func (f fakeArchiveInfo) Size() int64        { return f.size }
+
+func TestSkillProcessor_SkillThatCannotBeSwappedInIsReportedFailedAfterTheAttemptsAndAgainLater(t *testing.T) {
+	skillsDir := t.TempDir()
+	writeSkillZIP(t, skillsDir, "stuck", buildSkillZIP(t, map[string][]byte{"SKILL.md": []byte("# Stuck\n")}))
+	p := NewSkillProcessor(skillsDir, captureLogger(new(bytes.Buffer)))
+	clock := time.Now()
+	p.now = func() time.Time { return clock }
+	p.swap = func(string, string, string) error { return errors.New("disk busy") }
+	var reports []string
+	p.SetLoadFailedHook(func(skill string, _ bundleVersion, _ string) { reports = append(reports, skill) })
+
+	var reportsPerScan []int
+	for _, wait := range []time.Duration{0, packageLoadRetryDelay, packageLoadRetryDelay, time.Minute, skillLoadReportEvery} {
+		clock = clock.Add(wait)
+		if _, err := p.ProcessAll(); err != nil {
+			t.Fatalf("ProcessAll: %v", err)
+		}
+		reportsPerScan = append(reportsPerScan, len(reports))
+	}
+
+	if diff := cmp.Diff([]int{0, 0, 1, 1, 2}, reportsPerScan); diff != "" {
+		t.Errorf("failed reports after each scan mismatch (-want +got):\n%s", diff)
+	}
+}

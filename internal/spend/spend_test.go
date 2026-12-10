@@ -903,3 +903,20 @@ func TestSanitizeReturnsTheRepairsMadeBeforeItRejectsAnEvent(t *testing.T) {
 		})
 	}
 }
+
+func TestSanitizeClearsANegativeModalityCountAndKeepsTheOthers(t *testing.T) {
+	e := validEvent()
+	e.ModalityTokens = &ModalityTokens{InputImage: new(int64(-1)), InputAudio: new(int64(0)), OutputImage: new(int64(7))}
+
+	repairs, err := e.Sanitize(testNow)
+	if err != nil {
+		t.Fatalf("Sanitize = %v, want the event kept", err)
+	}
+	want := ModalityTokens{InputAudio: new(int64(0)), OutputImage: new(int64(7))}
+	if !reflect.DeepEqual(*e.ModalityTokens, want) {
+		t.Errorf("modality tokens = %+v, want %+v", *e.ModalityTokens, want)
+	}
+	if !slices.ContainsFunc(repairs, func(r string) bool { return strings.HasPrefix(r, "modality tokens cleared") }) {
+		t.Errorf("repairs = %v, want a note that a modality count was cleared", repairs)
+	}
+}

@@ -1,0 +1,37 @@
+test_case_id: "spend_tool_create_image_direct_budget_stop_001"
+description: "The mesh budget is spent while TestAgent's first call is in flight, so create_image_from_description's direct call with its own API key is refused before the image provider."
+tags: ["spend", "budget", "image_tools"]
+skip_intermediate_events: true
+
+gateway_input:
+  target_agent_name: "TestAgent"
+  user_identity: "spend_user@example.com"
+  prompt:
+    parts:
+      - text: "Draw a red fox"
+
+primed_image_generation_responses:
+  - response: '{"created": 1, "data": [{"b64_json": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/wcAAwAB/epv2AAAAABJRU5ErkJggg=="}]}'
+
+llm_interactions:
+  - static_response:
+      choices:
+        - message:
+            role: "assistant"
+            tool_calls:
+              - id: "call_create_image"
+                type: "function"
+                function:
+                  name: "create_image_from_description"
+                  arguments: '{"image_description": "a red fox"}'
+      usage: {prompt_tokens: 100, completion_tokens: 11, total_tokens: 111}
+  - static_response:
+      choices:
+        - message:
+            role: "assistant"
+            content: "This answer must never be produced."
+      usage: {prompt_tokens: 200, completion_tokens: 22, total_tokens: 222}
+
+expected_gateway_output:
+  - type: "error"
+    error_message_contains: "usage budget is used up until"

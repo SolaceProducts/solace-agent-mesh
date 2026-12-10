@@ -10,7 +10,10 @@ import entplatform "github.com/SolaceProducts/solace-agent-mesh/internal/platfor
 var withheldRouteGroups []withheldRouteGroup
 
 type withheldRouteGroup struct {
-	name     string
-	build    func(deps *entplatform.RouteDeps) []Route
-	describe func(deps *entplatform.RouteDeps)
+	name         string
+	build        func(deps *entplatform.RouteDeps) []Route
+	describe     func(deps *entplatform.RouteDeps)
+	experimental bool
 }
+
+var describeExperimental bool

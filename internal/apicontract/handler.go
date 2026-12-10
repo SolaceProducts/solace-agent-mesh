@@ -154,6 +154,7 @@ func HandleStream(request reflect.Type, serve http.HandlerFunc) Handler {
 func Handle[Req, Resp any](fn func(context.Context, Req) (Resp, error), failure string) Handler {
 	b := newBinding(reflect.TypeFor[Req]())
 	id := idField(reflect.TypeFor[Resp]())
+	headRefused := refusesHead[Resp]()
 	return Handler{
 		Request:      reflect.TypeFor[Req](),
 		Response:     reflect.TypeFor[Resp](),
@@ -161,13 +162,18 @@ func Handle[Req, Resp any](fn func(context.Context, Req) (Resp, error), failure 
 		HasBody:      b.body,
 		FormParts:    formPartsOf(reflect.TypeFor[Req](), b),
 		RawBody:      b.raw != nil,
-		IsFile:       reflect.TypeFor[Resp]() == fileResponseType,
+		IsFile:       sendsFile[Resp](),
 		Status:       statusOf[Resp](),
 		NoContentToo: isOptional[Resp](),
 		writeSample: func(w http.ResponseWriter, r *http.Request) {
 			writeResponse(w, r, sampleOf[Resp](), Page{Number: 1, Size: 1}, id)
 		},
 		serve: func(w http.ResponseWriter, r *http.Request) {
+			if headRefused && r.Method == http.MethodHead {
+				w.Header().Set("Allow", http.MethodGet)
+				writeHandlerError(w, &CallerError{Status: http.StatusMethodNotAllowed, Message: msgHeadNotServed}, failure)
+				return
+			}
 			var req Req
 			p, ok := b.bind(w, r, reflect.ValueOf(&req).Elem())
 			if !ok {
@@ -190,8 +196,28 @@ func Handle[Req, Resp any](fn func(context.Context, Req) (Resp, error), failure 
 	}
 }
 
+const msgHeadNotServed = "This file is streamed as it is built, so HEAD is not served; use GET"
+
+var (
+	fileResponseType = reflect.TypeFor[FileResponse]()
+	streamedFileType = reflect.TypeFor[StreamedFile]()
+)
+
+func sendsFile[Resp any]() bool {
+	t := reflect.TypeFor[Resp]()
+	return t == fileResponseType || t == streamedFileType
+}
+
+func refusesHead[Resp any]() bool {
+	return reflect.TypeFor[Resp]() == streamedFileType
+}
+
 func sampleOf[Resp any]() Resp {
 	var sample Resp
+	if s, ok := any(sample).(StreamedFile); ok {
+		s.Write = func(io.Writer, func()) (map[string]string, error) { return nil, nil }
+		return any(s).(Resp)
+	}
 	if f, ok := any(sample).(FileResponse); ok {
 		f.Body = io.NopCloser(strings.NewReader(""))
 		return any(f).(Resp)
@@ -277,15 +303,84 @@ func (f FileResponse) WriteTo(w http.ResponseWriter) {
 	for name, value := range f.Headers {
 		h.Set(name, value)
 	}
-	h.Set(headerContentType, f.ContentType)
-	h.Set("Content-Disposition", disposition+"; filename*=UTF-8''"+url.PathEscape(f.Filename))
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Content-Security-Policy", "sandbox")
+	setFileHeaders(h, f.ContentType, disposition, f.Filename)
 	if f.Size > 0 {
 		h.Set("Content-Length", strconv.FormatInt(f.Size, 10))
 	}
 	w.WriteHeader(f.status())
 	_, _ = io.Copy(w, f.Body)
+}
+
+func setFileHeaders(h http.Header, contentType, disposition, filename string) {
+	h.Set(headerContentType, contentType)
+	h.Set("Content-Disposition", disposition+"; filename*=UTF-8''"+url.PathEscape(filename))
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", "sandbox")
+}
+
+type StreamedFile struct {
+	ContentType  string
+	Filename     string
+	Headers      map[string]string
+	Trailers     []string
+	StallTimeout time.Duration
+	Write        func(w io.Writer, flush func()) (trailers map[string]string, err error)
+}
+
+func (StreamedFile) wireType() reflect.Type { return nil }
+
+func (StreamedFile) status() int { return http.StatusOK }
+
+func (s StreamedFile) WriteTo(w http.ResponseWriter) {
+	h := w.Header()
+	for name, value := range s.Headers {
+		h.Set(name, value)
+	}
+	setFileHeaders(h, s.ContentType, "attachment", s.Filename)
+	for _, name := range s.Trailers {
+		h.Add("Trailer", name)
+	}
+	w.WriteHeader(s.status())
+	sw := stallBoundWriter{w: w, rc: http.NewResponseController(w), stall: s.StallTimeout}
+	trailers, err := s.Write(sw, sw.flush)
+	if err == nil {
+		err = sw.armDeadline()
+	}
+	if err != nil {
+		panic(http.ErrAbortHandler)
+	}
+	for name, value := range trailers {
+		h.Set(name, value)
+	}
+}
+
+type stallBoundWriter struct {
+	w     io.Writer
+	rc    *http.ResponseController
+	stall time.Duration
+}
+
+func (s stallBoundWriter) Write(p []byte) (int, error) {
+	if err := s.armDeadline(); err != nil {
+		return 0, err
+	}
+	return s.w.Write(p)
+}
+
+func (s stallBoundWriter) flush() {
+	if s.armDeadline() == nil {
+		_ = s.rc.Flush()
+	}
+}
+
+func (s stallBoundWriter) armDeadline() error {
+	if s.stall <= 0 {
+		return nil
+	}
+	if err := s.rc.SetWriteDeadline(time.Now().Add(s.stall)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return err
+	}
+	return nil
 }
 
 func idField(t reflect.Type) []int {
@@ -424,7 +519,6 @@ var (
 	uploadedFileType = reflect.TypeFor[UploadedFile]()
 	rawBodyType      = reflect.TypeFor[RawBody]()
 	originType       = reflect.TypeFor[RequestOrigin]()
-	fileResponseType = reflect.TypeFor[FileResponse]()
 )
 
 func newBinding(t reflect.Type) binding {

@@ -24,6 +24,7 @@ import (
 	oapiruntime "github.com/oapi-codegen/runtime"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/auth/toolauth"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/observability/tracing"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/tool"
 )
 
@@ -322,15 +323,28 @@ func (m *Manager) executeTool(
 	}
 	applyAuth(req, t.auth, t.headers)
 
+	spanCtx, span := tracing.StartHTTPClientSpan(ctx, t.method, req.URL, tracing.HTTPClientOptions{URLTemplate: t.urlTemplate()})
+	if span != nil {
+		req = req.WithContext(spanCtx)
+		span.ApplyHeaders(req.Header)
+	}
+
 	resp, err := m.httpClient.Do(req)
 	if err != nil {
+		span.End(0, err)
 		return nil, fmt.Errorf("HTTP request failed: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
+	span.SetProtocolVersion(resp.Proto)
+	var readErr error
+	defer func() {
+		_ = resp.Body.Close()
+		span.End(resp.StatusCode, readErr)
+	}()
 
 	limit := m.maxResponseSize(t)
 	respBody, truncated, err := readBodyLimited(resp.Body, limit)
 	if err != nil {
+		readErr = err
 		return nil, fmt.Errorf("read response: %w", err)
 	}
 
@@ -349,7 +363,10 @@ func (m *Manager) executeTool(
 		if truncated {
 			msg += fmt.Sprintf(" (body truncated at %d bytes)", limit)
 		}
-		return tool.Error(msg), nil
+		return tool.Error(msg,
+			tool.WithErrorCode(tool.HTTPFailureCode(resp.StatusCode)),
+			tool.WithData(map[string]any{tool.ResponseStatusCodeKey: resp.StatusCode}),
+		), nil
 	}
 
 	if truncated {
@@ -363,6 +380,17 @@ func (m *Manager) executeTool(
 		fmt.Sprintf("%s %s returned HTTP %d", t.method, t.pathTemplate, resp.StatusCode),
 		tool.WithData(result),
 	), nil
+}
+
+func (t *OpenAPITool) urlTemplate() string {
+	template := t.pathTemplate
+	if base, err := url.Parse(t.baseURL); err == nil {
+		template = strings.TrimRight(base.Path, "/") + "/" + strings.TrimLeft(template, "/")
+	}
+	if !strings.HasPrefix(template, "/") {
+		template = "/" + template
+	}
+	return template
 }
 
 type argBuckets struct {

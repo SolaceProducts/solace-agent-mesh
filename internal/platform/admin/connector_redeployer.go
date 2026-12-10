@@ -32,7 +32,14 @@ var connectorTypeFeatureKeys = map[string]string{
 	"web_search":  "web_search_connector",
 }
 
+var connectorSubtypeFeatureKeys = map[store.ConnectorKind]string{
+	{Type: "mcp", Subtype: "aws_context"}: "mcp_aws_context_connector",
+}
+
 func connectorSubtypeIsExperimental(typ, subtype string) bool {
+	if _, ok := connectorSubtypeFeatureKeys[store.ConnectorKind{Type: typ, Subtype: subtype}]; ok {
+		return true
+	}
 	if typ == "event_mesh" || typ == "web_search" || (typ == "document_db" && subtype == "mongodb") {
 		return false
 	}

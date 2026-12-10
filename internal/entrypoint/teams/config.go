@@ -8,6 +8,7 @@ package teams
 import (
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -47,8 +48,13 @@ func ParseTeamsConfig(cfg map[string]any) (*TeamsConfig, error) {
 }
 
 func applyTeamsRunAsConfig(c *TeamsConfig, cfg map[string]any, logger *slog.Logger) {
-	if v, ok := cfg["use_user_identity_in_channels"].(bool); ok {
+	switch v := cfg["use_user_identity_in_channels"].(type) {
+	case bool:
 		c.UseUserIdentityInChannels = v
+	case string:
+		if parsed, err := strconv.ParseBool(strings.TrimSpace(v)); err == nil {
+			c.UseUserIdentityInChannels = parsed
+		}
 	}
 	if v, ok := cfg["run_as"].(string); ok {
 		c.RunAs = v

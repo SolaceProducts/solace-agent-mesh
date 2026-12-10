@@ -1,9 +1,9 @@
 # Claims desk: eight agents, eight frameworks, one mesh
 
 A small insurance claims desk built from eight agents, each in a different agent framework. They join one Solace
-Agent Mesh (SAM) through the SDK's agent link and hand a claim to each other through SAM. It shows what the SDK gives an
-agent whatever framework built it: SAM lists it, you chat with it, its model and tool steps show in Activity, it calls
-its peers through SAM, a risky tool waits for a person's approval, tool results are redacted, and SAM can stop it.
+Agent Mesh through the SDK's agent link and hand a claim to each other through Agent Mesh. It shows what the SDK gives an
+agent whatever framework built it: Agent Mesh lists it, you chat with it, its model and tool steps show in Activity, it calls
+its peers through Agent Mesh, a risky tool waits for a person's approval, tool results are redacted, and Agent Mesh can stop it.
 
 Every name, policy and number is made up. The agents call a real model, so they need a model key.
 
@@ -34,7 +34,7 @@ model, its handler and its card.
   ([docs/frameworks/hermes.md](../../docs/frameworks/hermes.md)); without it the desk runs with seven agents, and Policy
   Desk reports that it cannot reach Regulations.
 - A running Solace Agent Mesh with the `agent_link` app enabled, and a way to restart it. Adding agents
-  to SAM is a change to SAM's configuration ([docs/agent-link.md](../../docs/agent-link.md#configure-sam)),
+  to Agent Mesh is a change to Agent Mesh's configuration ([docs/agent-link.md](../../docs/agent-link.md#configure-agent-mesh)),
   so on a shared deployment it is the administrator's step.
 - A model key. Policy Desk and Fraud Screen reach the model through LiteLLM, so their model name carries its provider;
   the other agents call an OpenAI-compatible endpoint with the plain name:
@@ -66,17 +66,19 @@ Run these from the SDK's directory, `python/sam-link-sdk`.
    examples/demo/stack/link_tokens.sh
    ```
 
-3. Add the agents to SAM. `examples/demo/stack/agent_link.yaml` is the `agent_link` app for all eight agents, each
+3. Add the agents to Agent Mesh. `examples/demo/stack/agent_link.yaml` is the `agent_link` app for all eight agents, each
    known by its token's digest and allowed to call only its own peers. Export the digests, add the file to the
-   configuration SAM loads, and restart SAM:
+   configuration Agent Mesh loads, and restart Agent Mesh:
 
    ```bash
    set -a; . examples/demo/stack/tokens/digests.env; set +a
    ```
 
-   Its broker settings are the ones for a local `sam run --embedded`; change them to your deployment's.
+   Its broker settings are for Agent Mesh's in-process dev broker; change them to your deployment's. Only an Agent Mesh that reads
+   runtime configuration files loads it, which the desktop app doesn't; see "Configure Agent Mesh" in
+   [docs/agent-link.md](../../docs/agent-link.md).
 
-4. Start the agents, with SAM's URL (`ws://<sam host>:<port>/gw/agent-link/v1/connect`, or `wss://` for a
+4. Start the agents, with Agent Mesh's URL (`ws://<sam host>:<port>/gw/agent-link/v1/connect`, or `wss://` for a
    deployment with TLS):
 
    ```bash
@@ -95,24 +97,24 @@ Run these from the SDK's directory, `python/sam-link-sdk`.
 
 ## What to try
 
-Open SAM's web UI.
+Open Agent Mesh's web UI.
 
-- **The agents are listed.** The Agents page shows all eight, each with its framework, skills and tools, next to SAM's
+- **The agents are listed.** The Agents page shows all eight, each with its framework, skills and tools, next to Agent Mesh's
   own agents.
 - **Hand a claim through the desk.** Chat with Claims Intake: "Process claim C-7781". Open Activity on the answer: one
   claim flows LangChain, then Google ADK, CrewAI, LangGraph and Microsoft Agent Framework (and Hermes, Strands and the
   OpenAI Agents SDK a hop further), with every model call and tool step in one timeline and the token usage per agent.
-- **Approve a payout.** C-7781 settles for $7,400, over Settlement Review's $5,000 limit, so SAM asks you to approve
+- **Approve a payout.** C-7781 settles for $7,400, over Settlement Review's $5,000 limit, so Agent Mesh asks you to approve
   `settle_large` even though the request came from an agent two hops away. Deny it once to see the claim end without a
   payment. C-7790 ($3,150) settles without asking.
 - **See a refusal.** C-7802 is on a lapsed policy: Policy Desk reports it uncovered and Fraud Screen scores it high
   risk, so Settlement Review does not pay.
 - **See a redaction.** Ask Records Lookup: "Which policy is claim C-7802 on?" Its archive client returns an API token
   with the answer; the tool result in Activity shows `<REDACTED>`.
-- **Stop an agent mid-claim.** Start "Process claim C-7790", and stop Parts Pricing from SAM's Agents page while Repair
+- **Stop an agent mid-claim.** Start "Process claim C-7790", and stop Parts Pricing from Agent Mesh's Agents page while Repair
   Estimator waits for prices (Parts Pricing takes 10 s per price; `PARTS_SUPPLIER_SECONDS` changes that). The claim ends
-  with the estimate unavailable instead of hanging. A stop is SAM's: SAM gives a stopped agent no tasks, and
-  the agent keeps the stop across a restart until SAM releases it.
+  with the estimate unavailable instead of hanging. A stop is Agent Mesh's: Agent Mesh gives a stopped agent no tasks, and
+  the agent keeps the stop across a restart until Agent Mesh releases it.
 - **Call an agent without the UI.** `sam task send "Is claim C-7781 covered?" --agent policy-desk --url http://<sam host>:<port>`.
 
 The claims are C-7781 (home, water damage, $8,400), C-7790 (auto, collision, $3,150) and C-7802 (home, storm, $14,900,
@@ -140,5 +142,5 @@ examples/demo/stack/stop_agents.sh
 docker rm -f sam-demo-otel    # only if you started the collector
 ```
 
-Remove the agents from SAM's configuration and restart it to take them off SAM, and delete
+Remove the agents from Agent Mesh's configuration and restart it to take them off Agent Mesh, and delete
 `examples/demo/stack/tokens/` to discard the tokens.

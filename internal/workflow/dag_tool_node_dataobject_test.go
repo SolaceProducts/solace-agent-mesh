@@ -17,6 +17,7 @@ import (
 )
 
 func TestPersistToolDataObjects(t *testing.T) {
+	t.Parallel()
 	art := &artifact.ScopedService{Inner: memory.New(), Scope: "namespace", Namespace: "ns"}
 	e := &DAGExecutor{logger: slog.Default()}
 	toolCtx := &tool.Context{ArtifactService: art, AgentName: "wf", UserID: "u1", SessionID: "s1"}
@@ -53,6 +54,7 @@ func TestPersistToolDataObjects(t *testing.T) {
 }
 
 func TestPersistToolDataObjects_NoStoreOrEmpty(t *testing.T) {
+	t.Parallel()
 	e := &DAGExecutor{logger: slog.Default()}
 	if _, err := e.persistToolDataObjects(context.Background(),
 		&tool.Context{}, &tool.Result{Status: tool.StatusSuccess,
@@ -65,6 +67,7 @@ func TestPersistToolDataObjects_NoStoreOrEmpty(t *testing.T) {
 }
 
 func TestPersistToolDataObjects_NonSuccessStatuses(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{tool.StatusError, tool.StatusFailed, tool.StatusPending} {
 		t.Run(status, func(t *testing.T) {
 			art := &artifact.ScopedService{Inner: memory.New(), Scope: "namespace", Namespace: "ns"}

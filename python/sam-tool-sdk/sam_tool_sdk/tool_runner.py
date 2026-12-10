@@ -32,6 +32,7 @@ import importlib
 import inspect
 import json
 import logging
+import os
 import re
 import sys
 import traceback
@@ -1129,6 +1130,34 @@ def discover_schema(module_path: str, function_name: str) -> Dict[str, Any]:
 
     return {"tools": {function_name: tool_schema}}
 
+RUNNER_ARGS_EPHEMERAL_ENV = "SAM_RUNNER_ARGS_EPHEMERAL"
+
+def consume_runner_args(path: Path) -> Tuple[Dict[str, Any], str]:
+    """Read and parse runner_args.json, then delete it when the STR launched the tool.
+
+    The STR sets ``SAM_RUNNER_ARGS_EPHEMERAL=1`` in direct, prlimit-only and
+    bwrap mode. The file then holds the toolset's secret config and any OAuth
+    token, and the tool's own children share its user and work dir, so it is
+    deleted once parsed. The variable is then removed, so a child that is
+    itself an SDK tool keeps the args file its own caller wrote.
+
+    Returns ``(runner_args, error)``. ``error`` is non-empty when the delete
+    failed; the caller then writes it as the result and does not run the tool,
+    as the Go SDK does. Raises ``json.JSONDecodeError`` for a malformed file.
+    """
+    runner_args = json.loads(path.read_text())
+    if os.environ.get(RUNNER_ARGS_EPHEMERAL_ENV) != "1":
+        return runner_args, ""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as e:
+        return runner_args, (
+            f"the tool did not run because it could not delete {path}, which holds "
+            f"its secret config: {e}; check that the work dir is writable by the tool's user"
+        )
+    os.environ.pop(RUNNER_ARGS_EPHEMERAL_ENV, None)
+    return runner_args, ""
+
 def main():
     """
     Main entry point for the tool runner.
@@ -1177,12 +1206,14 @@ def main():
         sys.exit(1)
 
     try:
-        runner_args = json.loads(args_file.read_text())
+        runner_args, removal_error = consume_runner_args(args_file)
     except json.JSONDecodeError as e:
         print(f"Error: Invalid JSON in arguments file: {e}", file=sys.stderr)
         sys.exit(1)
 
-    if runner_args.get("init_mode"):
+    if removal_error:
+        result = {"error": removal_error}
+    elif runner_args.get("init_mode"):
         result = run_init(runner_args)
     else:
         result = run_tool(runner_args)

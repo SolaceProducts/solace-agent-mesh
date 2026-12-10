@@ -786,6 +786,7 @@ func (m *mockTaskRegistry) Get(string) *entrypoint.TaskInfo            { return 
 func (m *mockTaskRegistry) Holds(string) bool                          { return false }
 func (m *mockTaskRegistry) SetWaiting(string, string)                  {}
 func (m *mockTaskRegistry) ClearWaiting(string, string)                {}
+func (m *mockTaskRegistry) SetWaitUntil(string, *int64)                {}
 func (m *mockTaskRegistry) ClaimRunReport(string) *entrypoint.TaskInfo { return nil }
 func (m *mockTaskRegistry) AgentName(string) string                    { return "" }
 func (m *mockTaskRegistry) RunState(string) (bool, bool)               { return false, true }
@@ -977,22 +978,24 @@ func newOAuthHandler() *mcpauth.Handler {
 }
 
 type httpOutcome struct {
-	Status          int
-	AllowOrigin     string
-	ExposeHeaders   string
-	WWWAuthenticate string
-	HasSessionID    bool
+	Status           int
+	AllowOrigin      string
+	AllowCredentials string
+	ExposeHeaders    string
+	WWWAuthenticate  string
+	HasSessionID     bool
 }
 
 func serve(h http.Handler, req *http.Request) (httpOutcome, string) {
 	rr := httptest.NewRecorder()
 	h.ServeHTTP(rr, req)
 	return httpOutcome{
-		Status:          rr.Code,
-		AllowOrigin:     rr.Header().Get("Access-Control-Allow-Origin"),
-		ExposeHeaders:   rr.Header().Get("Access-Control-Expose-Headers"),
-		WWWAuthenticate: rr.Header().Get(headerWWWAuthenticate),
-		HasSessionID:    rr.Header().Get("Mcp-Session-Id") != "",
+		Status:           rr.Code,
+		AllowOrigin:      rr.Header().Get("Access-Control-Allow-Origin"),
+		AllowCredentials: rr.Header().Get("Access-Control-Allow-Credentials"),
+		ExposeHeaders:    rr.Header().Get("Access-Control-Expose-Headers"),
+		WWWAuthenticate:  rr.Header().Get(headerWWWAuthenticate),
+		HasSessionID:     rr.Header().Get("Mcp-Session-Id") != "",
 	}, rr.Body.String()
 }
 

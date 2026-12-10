@@ -3,10 +3,10 @@
 // Use of this software is governed by the Business Source License (BUSL-1.1)
 // included in the LICENSE file.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type Ref, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { ExternalLink } from "lucide-react";
-import { type FieldErrors, FormProvider, useForm, useWatch } from "react-hook-form";
+import { type FieldErrors, FormProvider, type Resolver, useForm, useWatch } from "react-hook-form";
 
 import { gatewaysApi } from "@/api/gateways";
 
@@ -19,13 +19,26 @@ import { trackFormErrors } from "@/common/product-analytics/trackFormErrors";
 import { getErrorMessage } from "@/utils/api";
 import { matchesConditionalDisplay } from "@/utils/conditionalDisplay";
 import { processBackendValuesForForm } from "@/utils/formDefaults";
+import { isBlankValue } from "@/utils/isBlankValue";
+import { RUN_AS_CHOICE_REQUIRED_MESSAGE } from "@/utils/runAsMessages";
 
-import { MessageBanner } from "@/common";
-import type { Gateway, GatewayConnectionTestRequest, GatewayFieldSchema, GatewaySchema } from "@/types";
+import { LoadingBlocker, MessageBanner, RunAsAccountBanners } from "@/common";
+import type { EventRule, Gateway, GatewayConnectionTestRequest, GatewayFieldSchema, GatewaySchema } from "@/types";
 
 import { supportsCustomEndpoint } from "./customEndpoint";
+import { EntrypointStepHeading } from "./EntrypointStepHeading";
+import { EntrypointSummary } from "./EntrypointSummary";
+import { type EntrypointWizardStep, sectionTitleClasses, stepFillsPane, stepPageClasses } from "./entrypointWizard";
+import { eventRuleProblems } from "./eventRuleSchemas";
+import { EventRulesStep } from "./EventRulesStep";
 import { GatewayFormField } from "./GatewayFormField";
+import { useSystemUserOptions } from "./hooks";
+import { useConnectionGatedSubmit } from "./hooks/useConnectionGatedSubmit";
+import { useEventRuleDrafts } from "./hooks/useEventRuleDrafts";
+import { useEventRuleRunAs } from "./hooks/useEventRuleRunAs";
 import { createFullGatewaySchemaValidator } from "./hooks/useGatewaySchemas";
+import { isRunAsField, runAsBlankMeansDefault, runAsChoiceIsMissing, runAsFieldIsHidden, runAsFieldsNeedingAChoice, runAsIsIgnored, runAsPlaceholder, withoutUnusedRunAs } from "./runAs";
+import { ScrolledErrorBanner } from "./ScrolledErrorBanner";
 import { connectionTestDestinationChanged, isConnectionTestCredential } from "./utils/connectionTestDestination";
 import { type FieldEntry, groupFieldsIntoSections } from "./utils/fieldSections";
 import { sortFieldsByOrder } from "./utils/sortFieldsByOrder";
@@ -48,9 +61,24 @@ const groupFieldsIntoRows = (fields: FieldEntry[]): FieldEntry[][] => {
     return rows;
 };
 
+const EVENT_MESH_TEST_CONNECTION_FIELD = "tls_skip_verify";
+const EVENT_MESH_CREDENTIAL_FIELD = "broker_password";
+
+const CONNECTION_GATE_MESSAGE = "Cannot save: the broker connection test failed.";
+
+const connectionGateMessage = (testMessage: string | null | undefined): string => (testMessage ? `${CONNECTION_GATE_MESSAGE} ${testMessage}` : CONNECTION_GATE_MESSAGE);
+
 const PREREQUISITE_DOCS_LINKS: Partial<Record<string, { label: string; href: string }>> = {
     whatsapp: { label: "Learn more about WhatsApp prerequisites", href: WHATSAPP_PREREQUISITES_DOCS_URL },
 };
+
+export interface GatewayEditApi {
+    validateStep: (step: EntrypointWizardStep) => Promise<boolean>;
+}
+
+export interface GatewayEditWizard {
+    step: EntrypointWizardStep;
+}
 
 export interface GatewayEditProps {
     schemaInfo: GatewaySchema;
@@ -58,8 +86,13 @@ export interface GatewayEditProps {
     isNew?: boolean;
     onSubmit: (data: Gateway) => Promise<void> | void;
     onDirtyStateChange?: (isDirty: boolean) => void;
+    onConnectionTestChange?: (isTesting: boolean) => void;
     footer?: React.ReactNode;
+    wizard?: GatewayEditWizard;
+    apiRef?: Ref<GatewayEditApi>;
 }
+
+const isRulesField = ([, fieldConfig]: FieldEntry): boolean => fieldConfig.type === "event_rules";
 
 function buildNewGatewayValues(schemaInfo: GatewaySchema): Record<string, any> {
     const values: Record<string, any> = {};
@@ -86,7 +119,7 @@ function buildGatewayDefaultValues(isNew: boolean | undefined, schemaInfo: Gatew
     return initialGatewayToEdit;
 }
 
-export const GatewayEdit = ({ schemaInfo, initialGatewayToEdit, isNew, onSubmit, onDirtyStateChange, footer }: GatewayEditProps) => {
+const GatewayEditForm = ({ schemaInfo, initialGatewayToEdit, isNew, onSubmit, onDirtyStateChange, onConnectionTestChange, footer, wizard, apiRef }: GatewayEditProps) => {
     const fieldsWithStoredSecrets = useTrackStoredSecrets(initialGatewayToEdit?.values);
 
     const [submitErrorMessage, setSubmitErrorMessage] = useState<string | null>(null);
@@ -105,8 +138,21 @@ export const GatewayEdit = ({ schemaInfo, initialGatewayToEdit, isNew, onSubmit,
         return createFullGatewaySchemaValidator(schemaInfo, !isNew);
     }, [schemaInfo, isNew]);
 
+    const runAsErrorsFor = useRef<(values: Record<string, unknown> | undefined) => Record<string, { type: string; message: string }>>(() => ({}));
+    const schemaResolver = useMemo(() => (schemaValidator ? zodResolver(schemaValidator) : undefined), [schemaValidator]);
+    const resolver = useCallback<Resolver<Gateway>>(
+        async (values, context, options) => {
+            const result = schemaResolver ? await (schemaResolver as unknown as Resolver<Gateway>)(values, context, options) : { values, errors: {} };
+            const runAsErrors = runAsErrorsFor.current(values.values as Record<string, unknown> | undefined);
+            if (Object.keys(runAsErrors).length === 0) return result;
+            const schemaErrors: FieldErrors<Gateway> = result.errors;
+            return { values: {}, errors: { ...schemaErrors, values: { ...schemaErrors.values, ...runAsErrors } } };
+        },
+        [schemaResolver]
+    );
+
     const methods = useForm<Gateway>({
-        resolver: schemaValidator ? (zodResolver(schemaValidator) as any) : undefined,
+        resolver,
         defaultValues: defaultValues as any,
         mode: "onSubmit",
     });
@@ -123,16 +169,79 @@ export const GatewayEdit = ({ schemaInfo, initialGatewayToEdit, isNew, onSubmit,
 
     const formValues = watch("values");
 
+    const runAsFieldNames = useMemo(
+        () =>
+            Object.entries(schemaInfo?.schema ?? {})
+                .filter(([, field]) => isRunAsField(field))
+                .map(([fieldName]) => fieldName),
+        [schemaInfo]
+    );
+    const runAsChoices = useSystemUserOptions({ enabled: runAsFieldNames.length > 0 });
+    const { defaultAccountName } = runAsChoices;
+
+    useEffect(() => {
+        runAsErrorsFor.current = values => {
+            if (!runAsChoices.isLoaded && !runAsChoices.isError) return {};
+            const unchosen = runAsFieldsNeedingAChoice({
+                gatewayType: schemaInfo.type,
+                schema: schemaInfo.schema,
+                values,
+                initialValues: initialGatewayToEdit?.values as Record<string, unknown> | undefined,
+                isNew: !!isNew,
+            });
+            const message = RUN_AS_CHOICE_REQUIRED_MESSAGE;
+            return Object.fromEntries(unchosen.map(fieldName => [fieldName, { type: "manual", message }]));
+        };
+    }, [runAsChoices.isLoaded, runAsChoices.isError, schemaInfo.type, schemaInfo.schema, initialGatewayToEdit?.values, isNew]);
+
+    const runAsMissing = runAsChoiceIsMissing({
+        gatewayType: schemaInfo.type,
+        schema: schemaInfo.schema ?? {},
+        values: formValues as Record<string, unknown> | undefined,
+        initialValues: initialGatewayToEdit?.values as Record<string, unknown> | undefined,
+        isNew: !!isNew,
+    });
+    const noRunAsAccounts = runAsMissing && runAsChoices.isLoaded && runAsChoices.accounts.length === 0;
+
+    const initialRules = (defaultValues as { values?: { event_rules?: EventRule[] } } | undefined)?.values?.event_rules ?? [];
+    const eventRuleRunAs = useEventRuleRunAs(Object.values(schemaInfo?.schema ?? {}).some(field => field.type === "event_rules"));
+    const ruleDrafts = useEventRuleDrafts(initialRules, { runAsRequiredFor: eventRuleRunAs.requiredFor });
+    const runAsAccountsLoading = runAsChoices.isLoading || eventRuleRunAs.choices.isLoading;
+
     useEffect(() => {
         reset(defaultValues, { keepDirtyValues: isNew, keepTouched: isNew });
     }, [reset, defaultValues, isNew]);
 
+    const formValuesJson = JSON.stringify(formValues);
+
+    const prefilledRunAs = useRef(new Set<string>());
+
     useEffect(() => {
-        onDirtyStateChange?.(isDirty);
-    }, [isDirty, onDirtyStateChange]);
+        if (!isNew || !defaultAccountName || !runAsBlankMeansDefault(schemaInfo.type)) return;
+        const currentValues = methods.getValues("values") as Record<string, unknown> | undefined;
+        const ignored = runAsIsIgnored(schemaInfo.type, currentValues);
+        for (const fieldName of runAsFieldNames) {
+            const fieldPath = `values.${fieldName}` as const;
+            const used = !ignored && matchesConditionalDisplay(schemaInfo.schema?.[fieldName]?.conditionalDisplay, currentValues);
+            const value = methods.getValues(fieldPath as any);
+            if (used && isBlankValue(value)) {
+                setValue(fieldPath as any, defaultAccountName, { shouldDirty: false });
+                prefilledRunAs.current.add(fieldName);
+            } else if (!used && prefilledRunAs.current.has(fieldName) && value === defaultAccountName) {
+                setValue(fieldPath as any, "", { shouldDirty: false });
+                prefilledRunAs.current.delete(fieldName);
+            }
+        }
+    }, [isNew, defaultAccountName, defaultValues, formValuesJson, runAsFieldNames, schemaInfo.type, schemaInfo.schema, methods, setValue]);
+
+    useEffect(() => {
+        onDirtyStateChange?.(isDirty || ruleDrafts.isDirty);
+    }, [isDirty, ruleDrafts.isDirty, onDirtyStateChange]);
+
+    const submitWithoutUnusedRunAs = useCallback((gateway: Gateway) => onSubmit(schemaInfo?.schema && gateway.values ? { ...gateway, values: withoutUnusedRunAs(schemaInfo.type, schemaInfo.schema, gateway.values) } : gateway), [onSubmit, schemaInfo]);
 
     const onSubmitWithDirtyTracking = useSecretAwareSubmit({
-        onSubmit,
+        onSubmit: submitWithoutUnusedRunAs,
         isNew,
         formState: { dirtyFields, touchedFields },
         fieldsWithStoredSecrets,
@@ -142,18 +251,20 @@ export const GatewayEdit = ({ schemaInfo, initialGatewayToEdit, isNew, onSubmit,
     const handleInvalidSubmit = useCallback(
         (formErrors: FieldErrors<Gateway>) => {
             trackFormErrors(formErrors, "entrypoint");
-            const hiddenLabels: string[] = [];
+            const unshownProblems: string[] = [];
             const valueErrors = formErrors.values as Record<string, unknown> | undefined;
             if (valueErrors) {
                 const currentValues = methods.getValues("values");
                 for (const fieldName of Object.keys(valueErrors)) {
                     const fieldConfig = schemaInfo.schema?.[fieldName];
                     if (fieldConfig && !matchesConditionalDisplay(fieldConfig.conditionalDisplay, currentValues)) {
-                        hiddenLabels.push(fieldConfig.label ?? fieldName);
+                        unshownProblems.push(fieldConfig.label ?? fieldName);
+                    } else if (fieldConfig?.type === "event_rules") {
+                        unshownProblems.push(...eventRuleProblems(valueErrors[fieldName], currentValues?.[fieldName]));
                     }
                 }
             }
-            setSubmitErrorMessage(hiddenLabels.length > 0 ? `Cannot save. Please correct: ${hiddenLabels.join(", ")}.` : null);
+            setSubmitErrorMessage(unshownProblems.length > 0 ? `Cannot save. Please correct: ${unshownProblems.join(", ")}.` : null);
         },
         [schemaInfo, methods]
     );
@@ -202,8 +313,6 @@ export const GatewayEdit = ({ schemaInfo, initialGatewayToEdit, isNew, onSubmit,
         });
     }, [autoFillPairs, autoFillSourceValues, setValue, touchedFields, methods]);
 
-    const formValuesJson = JSON.stringify(formValues);
-
     const clearWhenHiddenFields = useMemo(() => {
         if (!schemaInfo?.schema) return [] as Array<[string, GatewayFieldSchema]>;
         return Object.entries(schemaInfo.schema).filter(([, fieldConfig]) => fieldConfig.clearWhenHidden);
@@ -227,6 +336,29 @@ export const GatewayEdit = ({ schemaInfo, initialGatewayToEdit, isNew, onSubmit,
             setValue("slug", "", { shouldDirty: true });
         }
     }, [showCustomEndpoint, methods, setValue]);
+
+    const { validate: validateRules, toRules, isDirty: rulesEdited } = ruleDrafts;
+
+    const validateStep = useCallback(
+        async (step: EntrypointWizardStep): Promise<boolean> => {
+            if (step === "rules") {
+                if (!validateRules()) return false;
+                const rules = toRules();
+                if (JSON.stringify(rules) !== JSON.stringify(methods.getValues("values.event_rules" as any))) setValue("values.event_rules" as any, rules, { shouldDirty: rulesEdited });
+                return true;
+            }
+            if (step !== "broker") return true;
+            const currentValues = methods.getValues("values");
+            const valueFieldPaths = Object.entries(schemaInfo.schema)
+                .filter(entry => !isRulesField(entry) && matchesConditionalDisplay(entry[1].conditionalDisplay, currentValues))
+                .map(([fieldName]) => `values.${fieldName}`);
+            const identityFieldPaths = ["name", "description", ...(showCustomEndpoint && isNew ? ["slug"] : [])];
+            return methods.trigger([...identityFieldPaths, ...valueFieldPaths] as any, { shouldFocus: true });
+        },
+        [methods, setValue, validateRules, toRules, rulesEdited, schemaInfo.schema, showCustomEndpoint, isNew]
+    );
+
+    useImperativeHandle(apiRef, () => ({ validateStep }), [validateStep]);
 
     useEffect(() => {
         setConnectionTestResult(null);
@@ -261,27 +393,22 @@ export const GatewayEdit = ({ schemaInfo, initialGatewayToEdit, isNew, onSubmit,
         }
     }, [schemaInfo.type, formValues, isTestingConnection, isNew, initialGatewayToEdit?.id]);
 
+    const gatedSubmit = useConnectionGatedSubmit({
+        gatewayType: schemaInfo.type,
+        gatewayId: initialGatewayToEdit?.id,
+        isNew,
+        onSubmit: onSubmitWithDirtyTracking,
+        onTestingChange: setIsTestingConnection,
+        onResult: setConnectionTestResult,
+        onSavingTestChange: onConnectionTestChange,
+    });
+
     const submitWithConnectionGate = useCallback(
-        async (data: Gateway) => {
-            if (schemaInfo.type === "event_mesh") {
-                setIsTestingConnection(true);
-                setConnectionTestResult(null);
-                let result: { success: boolean; message: string };
-                try {
-                    const testRequest: GatewayConnectionTestRequest = { type: schemaInfo.type, values: data.values };
-                    if (!isNew && initialGatewayToEdit?.id) testRequest.gatewayId = initialGatewayToEdit.id;
-                    result = await gatewaysApi.testConnection(testRequest);
-                } catch (error) {
-                    result = { success: false, message: getErrorMessage(error, "Connection test failed") };
-                } finally {
-                    setIsTestingConnection(false);
-                }
-                setConnectionTestResult(result);
-                if (!result.success) return;
-            }
-            onSubmitWithDirtyTracking(data);
+        (data: Gateway) => {
+            setSubmitErrorMessage(null);
+            return gatedSubmit(data);
         },
-        [schemaInfo.type, isNew, initialGatewayToEdit?.id, onSubmitWithDirtyTracking]
+        [gatedSubmit]
     );
 
     const shouldShowTestConnection = useMemo(() => {
@@ -324,22 +451,26 @@ export const GatewayEdit = ({ schemaInfo, initialGatewayToEdit, isNew, onSubmit,
         formValues?.oauth2_client_secret,
     ]);
 
-    const shouldDisplayField = (fieldConfig: GatewayFieldSchema): boolean => matchesConditionalDisplay(fieldConfig.conditionalDisplay, formValues);
+    const shouldDisplayField = (fieldConfig: GatewayFieldSchema): boolean => !runAsFieldIsHidden(schemaInfo.type, fieldConfig, formValues) && matchesConditionalDisplay(fieldConfig.conditionalDisplay, formValues);
+
+    const runAsRequiredOnCreate = !!isNew && runAsBlankMeansDefault(schemaInfo.type);
 
     const isConditionalFieldActive = (fieldConfig: GatewayFieldSchema): boolean => {
-        return !!fieldConfig.required;
+        return !!fieldConfig.required || (isRunAsField(fieldConfig) && runAsRequiredOnCreate);
     };
 
     const renderValuesField = ([fieldName, fieldConfig]: [string, GatewayFieldSchema], sideBySide: boolean) => {
         const fieldPath = `values.${fieldName}`;
         const fieldError = errors.values && typeof errors.values === "object" ? (errors.values as Record<string, any>)[fieldName] : undefined;
 
-        const fieldOptsIntoTestConnection = fieldName === "broker_password" || fieldConfig.showTestConnection === true;
+        const isEventMesh = schemaInfo.type === "event_mesh";
+        const fieldOptsIntoTestConnection = fieldName === EVENT_MESH_TEST_CONNECTION_FIELD || fieldConfig.showTestConnection === true;
         const showTestConnectionForField = fieldOptsIntoTestConnection && shouldShowTestConnection;
+        const testConnectionCredentialField = isEventMesh ? EVENT_MESH_CREDENTIAL_FIELD : fieldName;
 
         const showTemplateLookupForField = fieldConfig.showTemplateLookup === true;
 
-        return (
+        const formField = (
             <GatewayFormField
                 key={fieldPath}
                 name={fieldPath}
@@ -350,7 +481,7 @@ export const GatewayEdit = ({ schemaInfo, initialGatewayToEdit, isNew, onSubmit,
                 options={fieldConfig.options}
                 itemKey={fieldConfig.itemKey}
                 itemLabel={fieldConfig.itemLabel}
-                placeholder={fieldConfig.placeholder}
+                placeholder={isRunAsField(fieldConfig) && runAsBlankMeansDefault(schemaInfo.type) ? (fieldConfig.placeholder ?? runAsPlaceholder(!!isNew)) : fieldConfig.placeholder}
                 fillWidth={sideBySide}
                 register={register as any}
                 control={control as any}
@@ -362,9 +493,18 @@ export const GatewayEdit = ({ schemaInfo, initialGatewayToEdit, isNew, onSubmit,
                 onDismissConnectionTest={() => setConnectionTestResult(null)}
                 isTestConnectionEnabled={isTestConnectionEnabled}
                 storedSecretNeedsReentry={connectionTestDestinationIsChanged && isConnectionTestCredential(schemaInfo.type, fieldName)}
+                testConnectionNeedsReentry={connectionTestDestinationIsChanged && isConnectionTestCredential(schemaInfo.type, testConnectionCredentialField)}
+                testConnectionCredentialTyped={!!formValues?.[testConnectionCredentialField]}
                 showTemplateLookup={showTemplateLookupForField}
                 onTemplateLookup={showTemplateLookupForField ? () => setIsTemplateLookupOpen(true) : undefined}
             />
+        );
+        if (!isRunAsField(fieldConfig)) return formField;
+        return (
+            <div key={fieldPath} className="space-y-2">
+                <RunAsAccountBanners loadFailed={runAsChoices.isError} noAccounts={noRunAsAccounts} />
+                {formField}
+            </div>
         );
     };
 
@@ -391,67 +531,89 @@ export const GatewayEdit = ({ schemaInfo, initialGatewayToEdit, isNew, onSubmit,
         );
     };
 
-    const renderValuesFields = () => {
+    const renderValuesFields = (include: (entry: FieldEntry) => boolean = () => true) => {
         const configFields = schemaInfo.schema;
-        const visibleFields = sortFieldsByOrder(configFields).filter(([_, fieldConfig]) => shouldDisplayField(fieldConfig));
+        const visibleFields = sortFieldsByOrder(configFields).filter(entry => include(entry) && shouldDisplayField(entry[1]));
 
         return groupFieldsIntoSections(visibleFields).map((section, index) => (
             <PageSection key={`${index}-${section.title}`} className={index === 0 ? "mt-8" : "mt-14"}>
-                <div className="pb-2.5 text-lg font-semibold">{section.title}</div>
+                <div className={sectionTitleClasses(!!wizard)}>{section.title}</div>
                 {index === 0 && renderInlinePrerequisites()}
                 <div className="space-y-6">{groupFieldsIntoRows(section.fields).map(renderFieldRow)}</div>
             </PageSection>
         ));
     };
 
+    const renderStepFields = () => {
+        if (!wizard || wizard.step === "broker") return renderValuesFields(entry => !isRulesField(entry));
+        if (wizard.step === "rules") return <EventRulesStep rules={ruleDrafts} runAs={eventRuleRunAs} />;
+        return <EntrypointSummary name={watch("name")} description={watch("description")} schemaInfo={schemaInfo} values={(formValues ?? {}) as Record<string, unknown>} />;
+    };
+
+    const showIdentityFields = !wizard || wizard.step === "broker";
+
+    const formContent = (
+        <div className={wizard ? stepPageClasses(wizard.step) : PAGE_COMMON_CLASSES}>
+            <form ref={formRef} id="gateway-form" className={stepFillsPane(wizard?.step) ? "flex min-h-0 flex-1 flex-col" : undefined} onSubmit={handleSubmit(submitWithConnectionGate, handleInvalidSubmit)}>
+                {wizard && showIdentityFields && (
+                    <div className="mb-6">
+                        <EntrypointStepHeading step="broker" />
+                    </div>
+                )}
+                {schemaInfo.warning && !prerequisitesDocsLink && showIdentityFields && <MessageBanner variant="info" className="mb-6" message={schemaInfo.warning} role="note" aria-live="off" data-testid="entrypointPrerequisitesWarning" />}
+                {showIdentityFields && (
+                    <PageSection className="gap-6">
+                        <div>
+                            <PageLabel className="mb-1">Type</PageLabel>
+                            <div>{schemaInfo.name}</div>
+                        </div>
+                        <GatewayFormField name="name" label={wizard ? "Entrypoint Name" : "Name"} type="string" required register={register as any} error={errors.name as any} />
+                        <GatewayFormField name="description" label="Description" type="text" required register={register as any} error={errors.description as any} maxLength={1000} />
+                        {showCustomEndpoint &&
+                            (isNew ? (
+                                <GatewayFormField
+                                    name="slug"
+                                    label="Custom endpoint (optional)"
+                                    type="string"
+                                    register={register as any}
+                                    error={errors.slug as any}
+                                    hint="Sets the client-facing URL path /gw/<endpoint>. Lowercase letters, digits, and dashes; 3–63 characters. Leave blank to use the entrypoint's generated id. Cannot be changed after creation."
+                                />
+                            ) : (
+                                initialGatewayToEdit?.slug && (
+                                    <div>
+                                        <PageLabel className="mb-1">Custom endpoint</PageLabel>
+                                        <div className="font-mono text-sm">{initialGatewayToEdit.slug}</div>
+                                    </div>
+                                )
+                            ))}
+                    </PageSection>
+                )}
+                {renderStepFields()}
+                <WhatsAppTemplateDialog
+                    open={isTemplateLookupOpen}
+                    onOpenChange={setIsTemplateLookupOpen}
+                    values={(formValues ?? {}) as Record<string, unknown>}
+                    gatewayId={isNew ? undefined : initialGatewayToEdit?.id}
+                    onSelect={(name, language) => {
+                        setValue("values.contact_request_template" as any, name, { shouldDirty: true });
+                        setValue("values.contact_request_template_language" as any, language, { shouldDirty: true });
+                    }}
+                />
+                {wizard?.step === "summary" && connectionTestResult && !connectionTestResult.success && (
+                    <ScrolledErrorBanner message={connectionGateMessage(connectionTestResult.message)} onDismiss={() => setConnectionTestResult(null)} testId="summaryConnectionTestFailed" />
+                )}
+                {submitErrorMessage && <MessageBanner variant="error" message={submitErrorMessage} dismissible onDismiss={() => setSubmitErrorMessage(null)} className="mt-4" />}
+                {footer}
+            </form>
+        </div>
+    );
+
     return (
         <StoredSecretsContext.Provider value={fieldsWithStoredSecrets}>
-            <FormProvider {...methods}>
-                <div className={PAGE_COMMON_CLASSES}>
-                    <form ref={formRef} id="gateway-form" onSubmit={handleSubmit(submitWithConnectionGate, handleInvalidSubmit)}>
-                        {schemaInfo.warning && !prerequisitesDocsLink && <MessageBanner variant="info" className="mb-6" message={schemaInfo.warning} role="note" aria-live="off" data-testid="entrypointPrerequisitesWarning" />}
-                        <PageSection className="gap-6">
-                            <div>
-                                <PageLabel className="mb-1">Type</PageLabel>
-                                <div>{schemaInfo.name}</div>
-                            </div>
-                            <GatewayFormField name="name" label="Name" type="string" required register={register as any} error={errors.name as any} />
-                            <GatewayFormField name="description" label="Description" type="text" required register={register as any} error={errors.description as any} maxLength={1000} />
-                            {showCustomEndpoint &&
-                                (isNew ? (
-                                    <GatewayFormField
-                                        name="slug"
-                                        label="Custom endpoint (optional)"
-                                        type="string"
-                                        register={register as any}
-                                        error={errors.slug as any}
-                                        hint="Sets the client-facing URL path /gw/<endpoint>. Lowercase letters, digits, and dashes; 3–63 characters. Leave blank to use the entrypoint's generated id. Cannot be changed after creation."
-                                    />
-                                ) : (
-                                    initialGatewayToEdit?.slug && (
-                                        <div>
-                                            <PageLabel className="mb-1">Custom endpoint</PageLabel>
-                                            <div className="font-mono text-sm">{initialGatewayToEdit.slug}</div>
-                                        </div>
-                                    )
-                                ))}
-                        </PageSection>
-                        {renderValuesFields()}
-                        <WhatsAppTemplateDialog
-                            open={isTemplateLookupOpen}
-                            onOpenChange={setIsTemplateLookupOpen}
-                            values={(formValues ?? {}) as Record<string, unknown>}
-                            gatewayId={isNew ? undefined : initialGatewayToEdit?.id}
-                            onSelect={(name, language) => {
-                                setValue("values.contact_request_template" as any, name, { shouldDirty: true });
-                                setValue("values.contact_request_template_language" as any, language, { shouldDirty: true });
-                            }}
-                        />
-                        {submitErrorMessage && <MessageBanner variant="error" message={submitErrorMessage} dismissible onDismiss={() => setSubmitErrorMessage(null)} className="mt-4" />}
-                        {footer}
-                    </form>
-                </div>
-            </FormProvider>
+            <FormProvider {...methods}>{runAsAccountsLoading ? <LoadingBlocker isLoading /> : formContent}</FormProvider>
         </StoredSecretsContext.Provider>
     );
 };
+
+export const GatewayEdit = (props: GatewayEditProps) => <GatewayEditForm key={props.initialGatewayToEdit?.id ?? "new"} {...props} />;

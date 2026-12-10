@@ -44,6 +44,10 @@ apps:
       # (<class>-tools-worker); one without is the default STR and serves only
       # the shared class, with the flag on or off.
       execution_class: ${STR_EXECUTION_CLASS, ""}
+      # Logs custom tools' output (stderr, error text, paths) in full, as for
+      # built-in tools. For self-hosted installs, whose operator owns both the
+      # tools and the logs. Off by default so customer output stays out of logs.
+      log_custom_tool_output: ${STR_LOG_CUSTOM_TOOL_OUTPUT, false}
       skills_dir: ${SAM_SKILLS_DIR, /opt/sam/skills}
       toolsets_dir: ${SAM_TOOLS_DIR, /opt/sam/tools}
       sandbox:
@@ -53,6 +57,14 @@ apps:
         # path when tools stage large artifacts, so staging doesn't eat the
         # memory budget the in-flight limiter is trying to protect.
         work_base_dir: ${STR_WORK_BASE_DIR, /tmp/sam-str-work}
+        # A tool started in direct or prlimit-only mode inherits only an
+        # allowlist of this process's environment (internal/str/tool_env.go),
+        # because the rest holds the mesh's credentials. Name here any other
+        # variable a toolset needs, as a list or a comma-separated string; it
+        # then reaches every tool. A credential held in a variable, such as
+        # GH_TOKEN or GITHUB_TOKEN, reaches a tool only when named here.
+        # bwrap and kubernetes-job modes ignore this list.
+        tool_env_passthrough: ${STR_TOOL_ENV_PASSTHROUGH, []}
         # Above soft_percent of the container memory limit, new tool calls
         # wait for memory. Above hard_percent, the tool calls that use the most
         # memory are stopped with TOOL_MEMORY_EXCEEDED, so the kernel does not
@@ -61,6 +73,15 @@ apps:
           soft_percent: ${STR_MEMORY_SOFT_PERCENT, 85}
           hard_percent: ${STR_MEMORY_HARD_PERCENT, 95}
           disabled: ${STR_MEMORY_GUARD_DISABLED, false}
+        # Each call claims per_call_disk_budget_mb plus the known sizes of its inputs.
+        # The guard samples growth above the starting work directory size every 2 seconds.
+        # Set work_disk_size_mb to match the sizeLimit of a Kubernetes emptyDir.
+        disk_guard:
+          work_disk_reserve_mb: ${STR_WORK_DISK_RESERVE_MB, 256}
+          work_disk_size_mb: ${STR_WORK_DISK_SIZE_MB, 0}
+          per_call_disk_budget_mb: ${STR_PER_CALL_DISK_BUDGET_MB, 32}
+          per_call_disk_limit_mb: ${STR_PER_CALL_DISK_LIMIT_MB, 512}
+          disabled: ${STR_DISK_GUARD_DISABLED, false}
         # Job template of an STR in kubernetes-job mode (STR_SANDBOX_MODE). In
         # that mode every call this STR serves runs as its own Kubernetes Job
         # built from this block, and nothing runs as a subprocess of the pod.
@@ -71,7 +92,8 @@ apps:
           namespace: ${STR_JOB_NAMESPACE, ""}
           # Image the Job pod runs. Empty means this pod's own image.
           image: ${STR_JOB_IMAGE, ""}
-          # Base URL Job pods fetch tool files from, e.g. http://<str-service>:8090.
+          # Base URL Job pods fetch tool files from. Empty means this pod's own
+          # address and management port, so a Job reads from the STR that created it.
           package_url: ${STR_JOB_PACKAGE_URL, ""}
           image_pull_secret: ${STR_JOB_IMAGE_PULL_SECRET, ""}
           runtime_class: ${STR_JOB_RUNTIME_CLASS, ""}
@@ -91,23 +113,25 @@ apps:
         # tool or the calling agent asked for more. Agents wait as long as this
         # STR advertises, so raising it lets a slow tool hold its caller longer.
         max_timeout_seconds: 3600
-        # Admission is fully automatic. The compute budget starts at 2x GOMAXPROCS
-        # (min 2) and then adapts at runtime: it grows while tools are queued and
-        # the cgroup reports no CPU throttling, and backs off when the CPU quota
-        # throttles, between that starting value and the in-flight budget. With
-        # no CPU quota set it holds at the starting value, since throttling can
-        # never be observed then. The in-flight budget is derived from the
-        # container's cgroup memory limit.
-        # There are no operator knobs to size either.
+        # The compute budget starts at 2x GOMAXPROCS (min 2) and then adapts at
+        # runtime: it grows while tools are queued and the cgroup reports no CPU
+        # throttling, and backs off when the CPU quota throttles, between that
+        # starting value and the in-flight budget. With no CPU quota set it holds
+        # at the starting value, since throttling can never be observed then.
+        # With volumes enabled, the in-flight budget is the lowest of the
+        # memory-derived capacity, usable work disk divided by
+        # per_call_disk_budget_mb, and a positive MAX_CONCURRENT_EXECUTIONS. The
+        # disk term is skipped in kubernetes_job mode and when the disk guard is
+        # disabled.
 
-      # Which model in-tool LLM callbacks use. Applies to skill-bundled tools that
-      # call samtoolsdk.ToolContext.CallLLM in their own subprocess — e.g.
+      # Which model in-tool LLM callbacks use. Applies to every remote tool that
+      # calls samtoolsdk.ToolContext.CallLLM (Python: ctx.call_llm) — e.g.
       # sam-test-harness's generate_test_plan / generate_recommendations.
       #
       # THIS is the lever: the alias below is resolved through the platform's
       # model-config bindings on every call, so rotations and model swaps land
-      # without an STR restart. An individual invocation can override it with the
-      # reserved `_model_alias` key in its skill tool_config.
+      # without an STR restart. A tool can override it with the reserved
+      # `_model_alias` key in its tool_config, set on the toolset, skill or agent.
       #
       # Leaving this at the default "general" keeps the fallback behaviour below.
       # Setting it to anything else is an explicit choice, so an unresolvable alias
@@ -139,4 +163,6 @@ apps:
         endpoint_url: ${S3_ENDPOINT_URL}
         base_path: ${SAM_DATA_DIR, ./sam-data}
 
+      volume_service:
+        type: ${SAM_VOLUME_SERVICE_TYPE, filesystem}
       volume_root: ${SAM_VOLUME_ROOT, /app/data/volumes}

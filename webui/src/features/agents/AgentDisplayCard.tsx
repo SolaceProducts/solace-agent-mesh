@@ -4,7 +4,7 @@
 // included in the LICENSE file.
 
 import React, { useCallback } from "react";
-import { Bot, MessageSquare, MoreHorizontal, Workflow } from "lucide-react";
+import { Bot, MessageCircle, MoreHorizontal, Workflow } from "lucide-react";
 
 import { useAgentSelection } from "@/hooks/useAgentSelection";
 
@@ -62,7 +62,7 @@ const AgentDisplayCardComponent: React.FC<AgentDisplayCardProps> = ({ agent, onS
                     <div className="flex shrink-0 items-center gap-1">
                         {!agent.isWorkflow && (
                             <Button variant="ghost" size="icon" className="h-8 w-8" tooltip="Chat With Agent" onClick={e => handleChatWithAgent(e)} onKeyDown={e => e.stopPropagation()}>
-                                <MessageSquare />
+                                <MessageCircle />
                             </Button>
                         )}
                         <AgentActionsPopover agent={agent} userAgent={userAgent} selectedState="active" viewOnly onAgentDeleted={onAgentDeleted} onDeployed={onDeployed}>

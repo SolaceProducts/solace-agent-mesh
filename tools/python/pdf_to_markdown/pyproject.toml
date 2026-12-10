@@ -13,7 +13,7 @@ dependencies = [
     # Promotes markitdown[pdf]'s transitive pdfplumber to a direct dependency because the tool
     # now calls extract_tables() itself. The pin has to satisfy markitdown's own range, since
     # the two share one copy of the library.
-    "pdfplumber==0.11.10",
+    "pdfplumber==0.11.11",
 ]
 
 [project.scripts]

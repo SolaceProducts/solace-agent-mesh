@@ -19,6 +19,11 @@ const handlers = withDefaults(
     getEmptyResponse("*/api/v1/config/features")
 );
 const emptyHandlers = withDefaults(getEmptyResponse("*/api/v1/config/features"));
+const sharedSessions = mockSessions.map((session, index) => ({ ...session, shareScope: (["organization", "invited", "private"] as const)[index % 3] }));
+const sharedHandlers = withDefaults(
+    http.get("*/api/v1/sessions", () => HttpResponse.json(paginatedResponse(sharedSessions, 20))),
+    getEmptyResponse("*/api/v1/config/features")
+);
 
 const meta = {
     title: "Chat/RecentChatsPage",
@@ -44,6 +49,22 @@ export const WithSessions: Story = {
         await canvas.findByText("Session 2");
         await canvas.findByText("Session 3");
         await canvas.findByText("New Chat", { selector: "button" });
+    },
+};
+
+export const WithSharedChats: Story = {
+    parameters: {
+        msw: { handlers: sharedHandlers },
+        featureContext: { chat_sharing: true },
+        configContext: { persistenceEnabled: true, identityServiceType: "okta" },
+    },
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement);
+
+        await canvas.findByText("Session 1");
+        expect(await canvas.findByRole("img", { name: "Shared with your organization" })).toBeInTheDocument();
+        expect(canvas.getByRole("img", { name: "Shared with specific people" })).toBeInTheDocument();
+        expect(canvas.queryAllByRole("img", { name: /^Shared with/ })).toHaveLength(2);
     },
 };
 
@@ -89,6 +110,6 @@ export const AgentMode: Story = {
 
         expect(canvas.queryByText("Scheduled Tasks")).not.toBeInTheDocument();
         expect(canvas.queryByText("Shared with Me")).not.toBeInTheDocument();
-        expect(canvas.queryByText("Project:")).not.toBeInTheDocument();
+        expect(canvas.queryByText("Project:", { selector: "label" })).not.toBeInTheDocument();
     },
 };

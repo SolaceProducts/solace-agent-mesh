@@ -44,6 +44,7 @@ func staleCopy(t *testing.T, checkpoints bool, nodes ...*NodeConfig) (b, c *Work
 }
 
 func TestFence_StaleCopyDoesNotAnswerTheCaller(t *testing.T) {
+	t.Parallel()
 	for name, checkpoints := range map[string]bool{"checkpoints off": false, "checkpoints on": true} {
 		t.Run(name, func(t *testing.T) {
 			b, c, _, _, taskID, _, executionID := staleCopy(t, checkpoints, gatedCallNode(), afterNode())
@@ -75,6 +76,7 @@ func TestFence_StaleCopyDoesNotAnswerTheCaller(t *testing.T) {
 }
 
 func TestFence_StaleCopyDoesNotAskAgain(t *testing.T) {
+	t.Parallel()
 	second := &NodeConfig{ID: "gate2", Type: "tool", ToolName: "gated_call", DependsOn: []string{"after"}}
 	b, _, _, _, taskID, _, _ := staleCopy(t, false, gatedCallNode(), afterNode(), second)
 	before := len(pausesOf(t, b, taskID))
@@ -91,6 +93,7 @@ func TestFence_StaleCopyDoesNotAskAgain(t *testing.T) {
 }
 
 func TestFence_StaleCopyDoesNotRunAnApprovedTool(t *testing.T) {
+	t.Parallel()
 	second := &NodeConfig{ID: "gate2", Type: "tool", ToolName: "gated_call", DependsOn: []string{"after"}}
 	sibling := &NodeConfig{ID: "other", Type: "agent", AgentName: "otherAgent", DependsOn: []string{"after"}}
 	a, _ := newHILWorkflow(t, gatedCallNode(), afterNode(), second, sibling)
@@ -195,6 +198,7 @@ func assertCopyStopped(t *testing.T, stale, holder *WorkflowInstance, replies br
 }
 
 func TestFence_StaleCopyStopsAtItsPark(t *testing.T) {
+	t.Parallel()
 	b, c, _, _, taskID, executionID := stalePair(t, false)
 	replies := subscribed(t, b.svc.Broker(), requestAckReplyTo)
 	holderKey := runRowOf(t, c, executionID).HeldBy
@@ -206,6 +210,7 @@ func TestFence_StaleCopyStopsAtItsPark(t *testing.T) {
 }
 
 func TestFence_StaleCopyDoesNotApplyAnAnswerFromTheQueue(t *testing.T) {
+	t.Parallel()
 	b, c, recB, g2, taskID, executionID := stalePair(t, false)
 	replies := subscribed(t, b.svc.Broker(), requestAckReplyTo)
 	holderKey := runRowOf(t, c, executionID).HeldBy
@@ -225,6 +230,7 @@ func TestFence_StaleCopyDoesNotApplyAnAnswerFromTheQueue(t *testing.T) {
 }
 
 func TestFence_StaleCopyStopsAtItsStepWrite(t *testing.T) {
+	t.Parallel()
 	next := &NodeConfig{ID: "next", Type: "agent", AgentName: "nextAgent", DependsOn: []string{"after"}}
 	b, c, _, _, taskID, _, executionID := staleCopy(t, true, gatedCallNode(), afterNode(), next)
 	replies := subscribed(t, b.svc.Broker(), requestAckReplyTo)
@@ -237,6 +243,7 @@ func TestFence_StaleCopyStopsAtItsStepWrite(t *testing.T) {
 }
 
 func TestFence_StaleRequestCopyStopsAtItsStepWrite(t *testing.T) {
+	t.Parallel()
 	steps := []*NodeConfig{
 		{ID: "s1", Type: "agent", AgentName: "s1Agent"},
 		{ID: "s2", Type: "agent", AgentName: "s2Agent", DependsOn: []string{"s1"}},
@@ -274,6 +281,7 @@ func TestFence_StaleRequestCopyStopsAtItsStepWrite(t *testing.T) {
 }
 
 func TestFence_RefusedFinalMarkStopsTheCopy(t *testing.T) {
+	t.Parallel()
 	b, _, _, _, taskID, _, _ := staleCopy(t, false, gatedCallNode(), afterNode())
 	e := executionFor(b, taskID).Executor
 	e.mu.Lock()
@@ -286,6 +294,7 @@ func TestFence_RefusedFinalMarkStopsTheCopy(t *testing.T) {
 }
 
 func TestRun_RefusedParkRetryAcknowledgesTheRequest(t *testing.T) {
+	t.Parallel()
 	for name, unsure := range map[string]bool{"after a failed park": true, "with no failed park": false} {
 		t.Run(name, func(t *testing.T) {
 			a, _ := newHILWorkflow(t, gatedCallNode(), otherAgentNode())
@@ -321,6 +330,7 @@ func TestRun_RefusedParkRetryAcknowledgesTheRequest(t *testing.T) {
 }
 
 func TestFence_CopyWhoseFirstWriteLostItsReplyIsFencedAfterARetake(t *testing.T) {
+	t.Parallel()
 	a, _ := newHILWorkflow(t, &NodeConfig{ID: "s1", Type: "agent", AgentName: "s1Agent"})
 	a.checkpointRepo = wfstore.NewRunRepo(a.pausedDB)
 	replies := subscribed(t, a.svc.Broker(), requestAckReplyTo)

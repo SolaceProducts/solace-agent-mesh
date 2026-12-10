@@ -773,8 +773,10 @@ func TestRBACScopesReference_OmitsScopesOfDisabledFeatures(t *testing.T) {
 	t.Setenv("SAM_FEATURE_NOTIFY_SERVICE", "false")
 	t.Setenv("SAM_FEATURE_OBSERVABILITY_AGENT", "false")
 	t.Setenv("SAM_FEATURE_EVENT_CATALOG", "false")
+	t.Setenv("SAM_FEATURE_AGENT_MEMORY", "false")
+	t.Setenv("SAM_FEATURE_LIVE_AGENTS", "false")
 	off := string(renderRBACScopesReference())
-	for _, scope := range []string{"`notify:_:send`", "`analytics:_:read`", "`event_catalog:*:read`", "`event_catalog:*:create`", "`event_catalog:*:update`", "`event_catalog:*:delete`"} {
+	for _, scope := range []string{"`notify:_:send`", "`analytics:_:read`", "`event_catalog:*:read`", "`event_catalog:*:create`", "`event_catalog:*:update`", "`event_catalog:*:delete`", "`memory:*:read`", "`memory:*:update`", "`live_agent:*:create`", "`live_agent:*:read`", "`live_agent:*:update`", "`live_agent:*:delete`"} {
 		if strings.Contains(off, scope) {
 			t.Errorf("rbac-scopes.md lists %s although its feature is off", scope)
 		}
@@ -788,18 +790,17 @@ func TestRBACScopesReference_OmitsScopesOfDisabledFeatures(t *testing.T) {
 	t.Setenv("SAM_FEATURE_NOTIFY_SERVICE", "true")
 	t.Setenv("SAM_FEATURE_OBSERVABILITY_AGENT", "true")
 	t.Setenv("SAM_FEATURE_EVENT_CATALOG", "true")
+	t.Setenv("SAM_FEATURE_AGENT_MEMORY", "true")
+	t.Setenv("SAM_FEATURE_LIVE_AGENTS", "true")
 	on := string(renderRBACScopesReference())
-	for _, scope := range []string{"`notify:_:send`", "`analytics:_:read`", "`event_catalog:*:read`", "`event_catalog:*:delete`", "`budget:*:read`"} {
+	for _, scope := range []string{"`notify:_:send`", "`analytics:_:read`", "`event_catalog:*:read`", "`event_catalog:*:delete`", "`budget:*:read`", "`memory:*:read`", "`memory:*:update`", "`live_agent:*:create`", "`live_agent:*:delete`"} {
 		if !strings.Contains(on, scope) {
 			t.Errorf("rbac-scopes.md omits %s although its feature is on", scope)
 		}
 	}
 	for _, scope := range []string{"`budget:*:create`", "`budget:*:update`", "`budget:*:delete`", "`budget:*:assign`"} {
-		if strings.Contains(on, "| "+scope+" |") {
-			t.Errorf("rbac-scopes.md lists %s in the catalog, which is not assignable", scope)
-		}
-		if !strings.Contains(on, scope) {
-			t.Errorf("rbac-scopes.md does not name %s among the enforced scopes outside the catalog", scope)
+		if !strings.Contains(on, "| "+scope+" |") {
+			t.Errorf("rbac-scopes.md does not list the assignable %s in the catalog", scope)
 		}
 	}
 }

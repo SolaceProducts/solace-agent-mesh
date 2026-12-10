@@ -5,12 +5,12 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { type PanelImperativeHandle, type PanelSize, useDefaultLayout } from "react-resizable-panels";
+import { useDefaultLayout } from "react-resizable-panels";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { api } from "@/api/client";
-import { useShareLink, useShareUsers } from "@/api/share";
 
+import { useChatPaths } from "@/providers/chat/useChatPaths";
 import { UI_MODE, useChatContext, useProjectContext, useUIModeContext } from "@/providers/contexts";
 
 import { FADE_OUT_DURATION_MS, SLIDE_OUT_DURATION_MS } from "@/hooks/useTurnDividerAnimation";
@@ -18,39 +18,31 @@ import { FADE_OUT_DURATION_MS, SLIDE_OUT_DURATION_MS } from "@/hooks/useTurnDivi
 import type { ChatMessageListRef } from "@/ui/chat/chat-message-list";
 import type { CollaborativeUser } from "@/types/collaboration";
 
-import { useChatAgents, useInlineTimelineActive, useSessionActions, useTitleAnimation } from "@/features/chat/hooks";
+import { CHAT_SIDE_PANEL_ID, SIDE_PANEL_COLLAPSED_SIZE, SIDE_PANEL_SIZES, useChatAgents, useChatSharing, useChatSidePanelSizing, useInlineTimelineActive, useSessionRoute, useTitleAnimation } from "@/features/chat/hooks";
 import { PendingChatRequests } from "@/features/notifications/PendingChatRequests";
 import { usePendingChatRequests } from "@/features/notifications/usePendingChatRequests";
 
-import { Header, LoadingMessageRow, PageLayout } from "@/common";
+import { LoadingMessageRow, PageLayout } from "@/common";
 import { useIsAutoTitleGenerationEnabled, useIsChatSharingEnabled, useIsMobile, usePinnedAgentResolution, useTurnDividerAnimation } from "@/hooks";
 import type { Session } from "@/types";
-import { CHAT_STYLES, ChatMessageList, ResizableHandle, ResizablePanel, ResizablePanelGroup, Sheet, SheetContent, SheetTitle, Tooltip, TooltipContent, TooltipTrigger } from "@/ui";
+import { CHAT_STYLES, ChatMessageList, ResizableHandle, ResizablePanel, ResizablePanelGroup, Sheet, SheetContent, SheetTitle } from "@/ui";
+import { cn } from "@/utils";
 
 import { BudgetStatusBanner } from "./BudgetStatusBanner";
 import { ChatInputArea } from "./ChatInputArea";
 import { ChatMessage } from "./ChatMessage";
-import { buildCollaborativeUsers, buildShareNotifications, chatBodyState, computeHeaderButtons, computeShareNotificationInsertions, headerLeadingAction, type ShareNotification } from "./ChatPage.helpers";
+import { buildCollaborativeUsers, buildShareNotifications, chatBodyState, computeHeaderButtons, computeShareNotificationInsertions, headerLeadingAction, RecentChatsDrawer, recentChatsOffsetClass, type ShareNotification } from "./ChatPage.helpers";
 import { ChatSidePanel } from "./ChatSidePanel";
-import { ProjectBadge } from "./file/ProjectBadge";
-import { RecentChatsSidePanel, SessionActionMenu } from "./recentChats";
+import { SessionHeader, useSessionHeaderActions, useSessionSchedule } from "./sessionHeader";
 import { ShareNotificationMessage } from "./ShareNotificationMessage";
 
 const COLLAPSED_STYLE = { height: 0, overflow: "hidden" } as const;
 const NO_OVERFLOW_ANCHOR_STYLE = { overflowAnchor: "none" } as const;
 const OVERFLOW_ANCHOR_AUTO_STYLE = { overflowAnchor: "auto" } as const;
-const COLLAPSED_SIZE = 4;
-const PANEL_SIZES = {
-    chatPanelSizes: {
-        default: 50,
-        min: 30,
-        max: 96,
-    },
-    sidePanelSizes: {
-        default: 50,
-        min: 20,
-        max: 70,
-    },
+const CHAT_PANEL_SIZES = {
+    default: 50,
+    min: 30,
+    max: 96,
 };
 
 const CHAT_PANEL_GROUP_ID = "chat-side-panel";
@@ -64,6 +56,7 @@ export function ChatPage() {
     const isMobile = useIsMobile();
     const location = useLocation();
     const navigate = useNavigate();
+    const chatPaths = useChatPaths();
     const { isLoading: isLoadingAgents, isRefetching, isError: hasAgentsError, refetch } = useChatAgents();
     const {
         agents,
@@ -79,16 +72,22 @@ export function ChatPage() {
         currentUserEmail,
         sessionOwnerName,
         sessionOwnerEmail,
-        handleSwitchSession,
         handleNewSession,
         turnDividerIndex,
         selectedAgentName,
     } = useChatContext();
 
-    const [isSidePanelTransitioning, setIsSidePanelTransitioning] = useState(false);
+    useSessionRoute();
+
     const [isMobileSidePanelOpen, setIsMobileSidePanelOpen] = useState(false);
+    const openMobileSidePanel = useCallback(() => setIsMobileSidePanelOpen(true), []);
+    const { chatSidePanelRef, isSidePanelTransitioning, handleSidepanelToggle, handleSidepanelResize, handlePanelLayoutChange } = useChatSidePanelSizing({
+        isMobile,
+        isSidePanelCollapsed,
+        setIsSidePanelCollapsed,
+        openMobileSidePanel,
+    });
     const [isForkingChat, setIsForkingChat] = useState(false);
-    const { editingSessionId, editingSessionName, setEditingSessionName, inputRef, beginRename, commitRename, cancelRename, renameWithAI, regeneratingTitleForSession, move, remove, goToProject, share } = useSessionActions();
     const [shareNotifications, setShareNotifications] = useState<ShareNotification[]>([]);
     const [sharedEditorUsers, setSharedEditorUsers] = useState<CollaborativeUser[]>([]);
 
@@ -111,15 +110,14 @@ export function ChatPage() {
             const newSessionId = response?.sessionId || response?.session_id || response?.data?.sessionId || response?.data?.session_id;
             if (newSessionId) {
                 window.dispatchEvent(new CustomEvent("new-chat-session"));
-                handleSwitchSession(newSessionId);
-                navigate("/chat");
+                navigate(chatPaths.session(newSessionId));
             }
         } catch (error) {
             console.error("Failed to fork chat:", error);
         } finally {
             setIsForkingChat(false);
         }
-    }, [sessionId, isForkingChat, handleSwitchSession, navigate]);
+    }, [sessionId, isForkingChat, navigate, chatPaths]);
 
     const collaborativeTimestampRef = useRef<number>(Date.now());
     const prevIsCollaborativeRef = useRef(isCollaborativeSession);
@@ -132,8 +130,6 @@ export function ChatPage() {
     const collaborativeTimestamp = collaborativeTimestampRef.current;
 
     const chatMessageListRef = useRef<ChatMessageListRef>(null);
-    const chatSidePanelRef = useRef<PanelImperativeHandle>(null);
-    const lastExpandedSizeRef = useRef<number | null>(null);
 
     const taskToSessionRef = useRef<Map<string, string>>(new Map());
     const [taskMapVersion, setTaskMapVersion] = useState(0);
@@ -156,10 +152,7 @@ export function ChatPage() {
         }
     }, [isExitingHistory]);
 
-    const shareLinkQuery = useShareLink(!isCollaborativeSession ? sessionId : "");
-    const shareLink = shareLinkQuery.data ?? null;
-    const shareUsersQuery = useShareUsers(shareLink?.id);
-    const shareUsers = useMemo(() => shareUsersQuery.data?.users ?? [], [shareUsersQuery.data?.users]);
+    const { shareUsers, shareScope } = useChatSharing(sessionId, isCollaborativeSession);
 
     useEffect(() => {
         if (isCollaborativeSession || !sessionId || shareUsers.length === 0) {
@@ -185,43 +178,7 @@ export function ChatPage() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [currentTaskId, taskMapVersion]);
 
-    const { chatPanelSizes, sidePanelSizes } = PANEL_SIZES;
     const { defaultLayout, onLayoutChanged } = useDefaultLayout({ id: CHAT_PANEL_GROUP_ID, panelIds: isMobile ? ["chat-panel"] : ["chat-panel", "chat-side-panel"] });
-
-    const handleSidepanelToggle = useCallback(
-        (collapsed: boolean) => {
-            setIsSidePanelTransitioning(true);
-            if (chatSidePanelRef.current) {
-                if (collapsed) {
-                    chatSidePanelRef.current.resize(`${COLLAPSED_SIZE}%`);
-                } else {
-                    const targetSize = lastExpandedSizeRef.current || sidePanelSizes.default;
-                    chatSidePanelRef.current.resize(`${targetSize}%`);
-                }
-            }
-            setTimeout(() => setIsSidePanelTransitioning(false), 300);
-        },
-        [sidePanelSizes.default]
-    );
-
-    const handleSidepanelResize = useCallback(
-        (size: PanelSize, _id: string | number | undefined, prevSize: PanelSize | undefined) => {
-            const isCollapsed = size.asPercentage <= COLLAPSED_SIZE + 1;
-            if (!isCollapsed) {
-                lastExpandedSizeRef.current = size.asPercentage;
-            }
-            if (!prevSize) {
-                return;
-            }
-            const wasCollapsed = prevSize.asPercentage <= COLLAPSED_SIZE + 1;
-            if (isCollapsed !== wasCollapsed) {
-                setIsSidePanelCollapsed(isCollapsed);
-            }
-        },
-        [setIsSidePanelCollapsed]
-    );
-
-    const breadcrumbs = undefined;
 
     const rawPageTitle = useMemo(() => {
         return sessionName || "New Chat";
@@ -250,34 +207,6 @@ export function ChatPage() {
         }
         return "opacity-100";
     }, [isWaitingForTitle, isTitleAnimating, autoTitleGenerationEnabled]);
-
-    useEffect(() => {
-        if (chatSidePanelRef.current && isSidePanelCollapsed) {
-            chatSidePanelRef.current.resize(`${COLLAPSED_SIZE}%`);
-        }
-
-        const handleExpandSidePanel = () => {
-            if (isMobile) {
-                setIsMobileSidePanelOpen(true);
-                return;
-            }
-            if (chatSidePanelRef.current && isSidePanelCollapsed) {
-                setIsSidePanelTransitioning(true);
-
-                const targetSize = lastExpandedSizeRef.current || sidePanelSizes.default;
-                chatSidePanelRef.current.resize(`${targetSize}%`);
-
-                setIsSidePanelCollapsed(false);
-
-                setTimeout(() => setIsSidePanelTransitioning(false), 300);
-            }
-        };
-
-        window.addEventListener("expand-side-panel", handleExpandSidePanel);
-        return () => {
-            window.removeEventListener("expand-side-panel", handleExpandSidePanel);
-        };
-    }, [isMobile, isSidePanelCollapsed, setIsSidePanelCollapsed, sidePanelSizes.default]);
 
     const collaborativeUsers = useMemo<CollaborativeUser[]>(() => {
         if (!isCollaborativeSession) return [];
@@ -341,23 +270,17 @@ export function ChatPage() {
     const inlineTimelineActive = useInlineTimelineActive(messages);
 
     const [isRecentChatsOpen, setIsRecentChatsOpen] = useState(false);
-    const recentChatsDrawerOpen = showRecentChatsPanel && isRecentChatsOpen;
+    const drawerOffsetClass = recentChatsOffsetClass(showRecentChatsPanel && isRecentChatsOpen);
 
     useEffect(() => {
-        const state = location.state as {
-            switchToSession?: string;
-            newChat?: boolean;
-        } | null;
-        if (!state) return;
+        const state = location.state as { newChat?: boolean } | null;
+        if (!state?.newChat) return;
 
-        if (state.switchToSession) {
-            handleSwitchSession(state.switchToSession);
-        } else if (state.newChat) {
-            handleNewSession();
-        }
-
+        handleNewSession();
         navigate(location.pathname, { replace: true, state: {} });
-    }, [location.state, location.pathname, navigate, handleSwitchSession, handleNewSession]);
+    }, [location.state, location.pathname, navigate, handleNewSession]);
+
+    const { schedule, scheduledTaskId, scheduledTaskName } = useSessionSchedule(sessionId);
 
     const currentSessionForMenu = useMemo<Session>(
         () => ({
@@ -366,9 +289,13 @@ export function ChatPage() {
             createdAt: "",
             updatedAt: "",
             project: activeProject ? { id: activeProject.id, name: activeProject.name } : null,
+            scheduledTaskId,
+            scheduledTaskName,
         }),
-        [sessionId, sessionName, activeProject]
+        [sessionId, sessionName, activeProject, scheduledTaskId, scheduledTaskName]
     );
+
+    const sessionHeaderActions = useSessionHeaderActions(sessionId ? currentSessionForMenu : null);
 
     const headerButtons = computeHeaderButtons({
         chatSharingEnabled,
@@ -381,84 +308,38 @@ export function ChatPage() {
         isForkingChat,
         isMobile,
         handleForkCollaborativeChat,
-        onShare: () => share(currentSessionForMenu),
+        onShare: sessionHeaderActions.share,
+        shareScope,
         setIsMobileSidePanelOpen,
     });
 
-    const headerButtonsWithMenu = sessionId
-        ? [
-              ...(headerButtons ?? []),
-              <SessionActionMenu
-                  key="session-action-menu"
-                  session={currentSessionForMenu}
-                  onRename={beginRename}
-                  onRenameWithAI={renameWithAI}
-                  onMove={move}
-                  onDelete={remove}
-                  onGoToProject={goToProject}
-                  isRegeneratingTitle={regeneratingTitleForSession === sessionId}
-              />,
-          ]
-        : headerButtons;
-
     return (
         <PageLayout className="relative">
-            {showRecentChatsPanel && (
-                <div inert={!isRecentChatsOpen} className={`absolute top-0 left-0 z-20 h-full transition-[transform,visibility] duration-300 ${isRecentChatsOpen ? "visible translate-x-0" : "invisible -translate-x-full delay-300"}`}>
-                    <RecentChatsSidePanel />
-                </div>
-            )}
-            <div className={`transition-all duration-300 ${recentChatsDrawerOpen ? "ml-100" : "ml-0"}`}>
-                <Header
-                    title={
-                        <div className="flex items-center gap-3">
-                            {sessionId && editingSessionId === sessionId ? (
-                                <input
-                                    ref={inputRef}
-                                    type="text"
-                                    value={editingSessionName}
-                                    onChange={e => setEditingSessionName(e.target.value)}
-                                    onKeyDown={e => {
-                                        if (e.key === "Enter") {
-                                            e.preventDefault();
-                                            commitRename();
-                                        } else if (e.key === "Escape") {
-                                            e.preventDefault();
-                                            cancelRename();
-                                        }
-                                    }}
-                                    onBlur={commitRename}
-                                    className="font-inherit max-w-[400px] min-w-0 flex-1 border-0 bg-transparent p-0 text-inherit focus:outline-none"
-                                />
-                            ) : (
-                                <Tooltip delayDuration={300}>
-                                    <TooltipTrigger className={`font-inherit max-w-[400px] cursor-default truncate border-0 bg-transparent p-0 text-left text-inherit transition-opacity duration-300 hover:bg-transparent ${titleAnimationClass}`}>
-                                        {pageTitle}
-                                    </TooltipTrigger>
-                                    <TooltipContent side="bottom">
-                                        <p>{pageTitle}</p>
-                                    </TooltipContent>
-                                </Tooltip>
-                            )}
-                            {activeProject && <ProjectBadge text={activeProject.name} className="max-w-[360px]" />}
-                        </div>
-                    }
-                    breadcrumbs={breadcrumbs}
+            <RecentChatsDrawer show={showRecentChatsPanel} open={isRecentChatsOpen} />
+            <div className={cn("transition-all duration-300", drawerOffsetClass)}>
+                <SessionHeader
+                    title={pageTitle}
+                    titleClassName={titleAnimationClass}
+                    rename={sessionHeaderActions.rename}
+                    project={activeProject}
+                    schedule={schedule}
                     leadingAction={headerLeadingAction({ showRecentChatsPanel, onToggleRecentChats: () => setIsRecentChatsOpen(open => !open) })}
-                    buttons={headerButtonsWithMenu}
+                    buttons={headerButtons}
+                    menu={sessionHeaderActions.menu}
                 />
                 <BudgetStatusBanner />
             </div>
-            <div className={`flex min-h-0 min-w-0 flex-1 transition-all duration-300 ${recentChatsDrawerOpen ? "ml-100" : "ml-0"}`}>
+            <div className={cn("flex min-h-0 min-w-0 flex-1 transition-all duration-300", drawerOffsetClass)}>
                 <div data-testid="chat-content-area" className="min-h-0 min-w-0 flex-1 overflow-x-auto transition-all duration-300">
                     <ResizablePanelGroup
                         orientation="horizontal"
                         id={CHAT_PANEL_GROUP_ID}
                         defaultLayout={defaultLayout}
+                        onLayoutChange={handlePanelLayoutChange}
                         onLayoutChanged={onLayoutChanged}
                         className={isSidePanelTransitioning ? "h-full [&>[data-panel]]:transition-[flex-grow] [&>[data-panel]]:duration-300 [&>[data-panel]]:ease-in-out" : "h-full"}
                     >
-                        <ResizablePanel defaultSize={`${chatPanelSizes.default}%`} minSize={`${chatPanelSizes.min}%`} maxSize={`${chatPanelSizes.max}%`} id="chat-panel">
+                        <ResizablePanel defaultSize={`${CHAT_PANEL_SIZES.default}%`} minSize={`${CHAT_PANEL_SIZES.min}%`} maxSize={`${CHAT_PANEL_SIZES.max}%`} id="chat-panel">
                             <div className="flex h-full w-full min-w-0 flex-col">
                                 <div className="flex min-h-0 min-w-0 flex-1 flex-col py-6">
                                     {chatBodyState({
@@ -549,22 +430,24 @@ export function ChatPage() {
                                 </div>
                             </div>
                         </ResizablePanel>
-                        {!isMobile && <ResizableHandle />}
                         {!isMobile && (
-                            <ResizablePanel
-                                panelRef={chatSidePanelRef}
-                                defaultSize={`${sidePanelSizes.default}%`}
-                                minSize={`${sidePanelSizes.min}%`}
-                                maxSize={`${sidePanelSizes.max}%`}
-                                collapsedSize={`${COLLAPSED_SIZE}%`}
-                                collapsible={true}
-                                onResize={handleSidepanelResize}
-                                id="chat-side-panel"
-                            >
-                                <div className="h-full">
-                                    <ChatSidePanel onCollapsedToggle={handleSidepanelToggle} isSidePanelCollapsed={isSidePanelCollapsed} setIsSidePanelCollapsed={setIsSidePanelCollapsed} />
-                                </div>
-                            </ResizablePanel>
+                            <>
+                                <ResizableHandle />
+                                <ResizablePanel
+                                    panelRef={chatSidePanelRef}
+                                    defaultSize={`${SIDE_PANEL_SIZES.default}%`}
+                                    minSize={`${SIDE_PANEL_SIZES.min}%`}
+                                    maxSize={`${SIDE_PANEL_SIZES.max}%`}
+                                    collapsedSize={`${SIDE_PANEL_COLLAPSED_SIZE}%`}
+                                    collapsible={true}
+                                    onResize={handleSidepanelResize}
+                                    id={CHAT_SIDE_PANEL_ID}
+                                >
+                                    <div className="h-full" data-testid="chatSidePanel">
+                                        <ChatSidePanel onCollapsedToggle={handleSidepanelToggle} isSidePanelCollapsed={isSidePanelCollapsed} setIsSidePanelCollapsed={setIsSidePanelCollapsed} />
+                                    </div>
+                                </ResizablePanel>
+                            </>
                         )}
                     </ResizablePanelGroup>
                 </div>

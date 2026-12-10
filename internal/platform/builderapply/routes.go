@@ -13,6 +13,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/httputil"
 	platpkg "github.com/SolaceProducts/solace-agent-mesh/internal/platform"
 	entplatform "github.com/SolaceProducts/solace-agent-mesh/internal/platform/admin"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/runas"
 )
 
 const buildsSuffix = "/builder/builds"
@@ -114,6 +115,13 @@ func (h *handler) handleApply(w http.ResponseWriter, r *http.Request) {
 	resp := h.svc.applyRequest(r.Context(), req, identity, plans, reg, httputil.ClientSurface(r))
 
 	entplatform.WriteJSON(w, http.StatusOK, resp)
+}
+
+func callerFrom(identity *auth.Subject) runas.Caller {
+	if identity == nil {
+		return runas.UserCaller("", "", nil)
+	}
+	return runas.UserCaller(actorFrom(identity), identity.CredentialID(), identity.Scopes())
 }
 
 func actorFrom(identity *auth.Subject) string {

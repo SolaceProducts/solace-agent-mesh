@@ -14,7 +14,7 @@ pip install "sam-link-sdk[strands]"     # strands-agents with its OpenAI model
 A Strands agent holds its conversation and rejects concurrent runs, so `run_agent(ctx, build)` takes a function that
 builds a fresh agent for each task, and adds the step reporter to it:
 
-This is the whole agent, `examples/minimal_strands.py`. Set `OPENAI_API_KEY` (and `OPENAI_BASE_URL` for an OpenAI-compatible endpoint) and the SAM variables from the [quick start](../../README.md#quick-start), then run it with `python minimal_strands.py`:
+This is the whole agent, `examples/minimal_strands.py`. Set `OPENAI_API_KEY` (and `OPENAI_BASE_URL` for an OpenAI-compatible endpoint) and the Solace Agent Mesh variables from the [quick start](../../README.md#quick-start), then run it with `python minimal_strands.py`:
 
 ```python
 import asyncio
@@ -79,7 +79,7 @@ steps.
   the input then, so every provider is counted alike. Strands' OpenAI model fails the model call (a `TypeError`) on a
   usage whose `prompt_tokens` and `completion_tokens` were renamed, after the adapter has logged its `token usage
   unread` warning ([behaviour.md](../behaviour.md)).
-- **Hook order:** SAM's hooks run before yours, so SAM sees a tool call before an approval hook asks about it.
+- **Hook order:** Agent Mesh's hooks run before yours, so Agent Mesh sees a tool call before an approval hook asks about it.
 - **Failed model calls** are recorded with their category for the task's error reply.
 - **Reasoning** (with `stream_thinking`): reasoning blocks.
 - **Tracing:** Strands' own OpenTelemetry tracing is off unless you configure it (or read it with
@@ -172,7 +172,7 @@ arrive. Pass `stream_text=False` to send the answer whole when the run ends (`in
 
 ## Stop
 
-Mesh tasks stop on their own: a cancel, a limit or SAM's stop cancels the asyncio task, including an async tool in
+Mesh tasks stop on their own: a cancel, a limit or Agent Mesh's stop cancels the asyncio task, including an async tool in
 flight, and calls `agent.cancel()`. For agents run outside the mesh, `stop_guard(agent)` returns hooks
 (`StopHooks`) that raise `AgentStopped`, unwrapped, when an agent is invoked and before every model and tool
 call: `Agent(model=..., hooks=[stop_guard(mesh_agent)])`.

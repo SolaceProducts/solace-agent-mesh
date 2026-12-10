@@ -21,6 +21,7 @@ func presentNodeOutputs() map[string]map[string]any {
 }
 
 func TestEvaluateCondition_MissingFieldOnPresentNode_IsUnresolved(t *testing.T) {
+	t.Parallel()
 	for name, cond := range map[string]string{
 		"equality":   `'{{find_user.output.mcp_structured_content}}' == '{}'`,
 		"inequality": `'{{find_user.output.mcp_structured_content}}' != '{}'`,
@@ -42,6 +43,7 @@ func TestEvaluateCondition_MissingFieldOnPresentNode_IsUnresolved(t *testing.T) 
 }
 
 func TestEvaluateCondition_MissingNodeStaysLenient(t *testing.T) {
+	t.Parallel()
 	matched, err := EvaluateCondition(`'{{absent.output.val}}' == '{{absent.output.val}}'`, presentNodeOutputs())
 	if err != nil {
 		t.Fatalf("unexpected error for an unknown node: %v", err)
@@ -52,6 +54,7 @@ func TestEvaluateCondition_MissingNodeStaysLenient(t *testing.T) {
 }
 
 func TestEvaluateCondition_PresentFieldStillResolves(t *testing.T) {
+	t.Parallel()
 	matched, err := EvaluateCondition(`'{{find_user.output.status}}' == 'success'`, presentNodeOutputs())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -62,6 +65,7 @@ func TestEvaluateCondition_PresentFieldStillResolves(t *testing.T) {
 }
 
 func TestEvaluateCondition_EmptyStructuredContentIsGateable(t *testing.T) {
+	t.Parallel()
 	outputs := map[string]map[string]any{
 		"find_user": {"output": map[string]any{
 			"mcp_structured_content": map[string]any{},
@@ -78,6 +82,7 @@ func TestEvaluateCondition_EmptyStructuredContentIsGateable(t *testing.T) {
 }
 
 func TestEvaluateCondition_KeepsOtherOutcomesDistinct(t *testing.T) {
+	t.Parallel()
 	if matched, err := EvaluateCondition("", presentNodeOutputs()); err != nil || !matched {
 		t.Errorf("empty condition = (%v, %v), want (true, nil)", matched, err)
 	}

@@ -96,7 +96,7 @@ export function RoleDefaultDialog({ open, onOpenChange }: Readonly<RoleDefaultDi
                     </div>
                 }
             />
-            <RoleFormDialog open={createRoleOpen} onOpenChange={setCreateRoleOpen} />
+            {createRoleOpen && <RoleFormDialog open onOpenChange={setCreateRoleOpen} />}
             <ErrorDialog open={actionError !== null} onOpenChange={open => !open && setActionError(null)} title="Default Roles Update Failed" error={actionError ?? ""} errorSource="api" />
         </>
     );

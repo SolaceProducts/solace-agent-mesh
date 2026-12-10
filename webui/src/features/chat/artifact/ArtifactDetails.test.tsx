@@ -39,6 +39,36 @@ describe("ArtifactDetails outside a ChatProvider", () => {
         expect(screen.queryByText("Version")).not.toBeInTheDocument();
     });
 
+    test("opens the full page without also activating the row it sits in", () => {
+        const onOpenFullPage = vi.fn();
+        const onRowClick = vi.fn();
+        renderWithProviders(
+            <div role="presentation" onClick={onRowClick}>
+                <ArtifactDetails artifactInfo={baseArtifact} onOpenFullPage={onOpenFullPage} isPreview />
+            </div>
+        );
+
+        fireEvent.click(screen.getByRole("button", { name: /open full page/i }));
+
+        expect(onOpenFullPage).toHaveBeenCalledTimes(1);
+        expect(onRowClick).not.toHaveBeenCalled();
+    });
+
+    test("opens the artifact as a full page when the panel offers it", () => {
+        const onOpenFullPage = vi.fn();
+        renderWithProviders(<ArtifactDetails artifactInfo={baseArtifact} onOpenFullPage={onOpenFullPage} isPreview />);
+
+        fireEvent.click(screen.getByRole("button", { name: /open full page/i }));
+
+        expect(onOpenFullPage).toHaveBeenCalledTimes(1);
+    });
+
+    test("offers no full page when the panel does not", () => {
+        renderWithProviders(<ArtifactDetails artifactInfo={baseArtifact} isPreview />);
+
+        expect(screen.queryByRole("button", { name: /open full page/i })).not.toBeInTheDocument();
+    });
+
     test("invokes onDownload when download button is clicked", () => {
         const onDownload = vi.fn();
         renderWithProviders(<ArtifactDetails artifactInfo={baseArtifact} onDownload={onDownload} isPreview />);

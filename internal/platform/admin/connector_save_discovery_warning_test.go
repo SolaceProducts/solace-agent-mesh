@@ -174,7 +174,7 @@ func TestEnrichMCPManifestIfNeeded_AFailedDiscoveryComesBackAsAWarning(t *testin
 	server := startTLSMCPServer(t, pki, true)
 	cs := &ConnectorService{logger: discardLogger(), mcpSvc: NewMCPDiscoveryService(discardLogger(), nil)}
 
-	values, enriched, warnings := cs.enrichMCPManifestIfNeeded(t.Context(), "mcp", saveTimeMCPValues(server.URL, pki.caBundle))
+	values, enriched, warnings := cs.enrichMCPManifestIfNeeded(t.Context(), "mcp", "remote", saveTimeMCPValues(server.URL, pki.caBundle))
 
 	if enriched || values != nil {
 		t.Errorf("enriched = %v with values %v, want discovery to have failed", enriched, values)

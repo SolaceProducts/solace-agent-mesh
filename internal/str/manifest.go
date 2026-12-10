@@ -79,6 +79,8 @@ type ManifestEntry struct {
 
 	Origin string
 
+	ownerSkill string
+
 	inProcess *samtoolsdk.ToolDef
 
 	isDynamic bool
@@ -123,6 +125,7 @@ type ToolDeclaredAuthScheme struct {
 type Manifest struct {
 	sources      []manifestSource
 	builtinRoots []string
+	packagesDir  string
 	logger       *slog.Logger
 	runner       *SandboxRunner
 	classes      classPolicy
@@ -162,6 +165,10 @@ func (m *Manifest) SetBuiltinRoots(roots []string) {
 			m.builtinRoots = append(m.builtinRoots, filepath.Clean(root))
 		}
 	}
+}
+
+func (m *Manifest) SetPackagesDir(dir string) {
+	m.packagesDir = dir
 }
 
 func (m *Manifest) originOf(sourcePath string) string {
@@ -221,8 +228,8 @@ func (m *Manifest) loadUnlocked(ctx context.Context) (map[string]*ManifestEntry,
 			continue
 		}
 		if entry.ToolDir != "" {
-			if err := SetupToolDirWithOptions(ctx, m.runner, entry.ToolDir, entry.isOurs(), m.logger); err != nil {
-				m.logger.Warn("tool setup failed", append(failureLogAttrs(entry.isOurs(), err), "tool", entry.ToolName)...)
+			if err := setupToolDirLeavingPackageZips(ctx, m.runner, entry.ToolDir, m.packagesDir, entry.logsInFull(), m.logger); err != nil {
+				m.logger.Warn("tool setup failed", append(failureLogAttrs(entry.logsInFull(), err), "tool", entry.ToolName)...)
 			}
 		}
 	}
@@ -245,6 +252,11 @@ func (m *Manifest) loadUnlocked(ctx context.Context) (map[string]*ManifestEntry,
 	}
 
 	discoverToolsInto(newEntries, m.runner, m.logger)
+	for _, entry := range newEntries {
+		if !entry.Unservable && needsVolumesInIsolatedPod(m.runner, entry) {
+			withholdIsolatedVolumeTool(entry, m.logger)
+		}
+	}
 
 	return newEntries, mtimes, nil
 }
@@ -994,8 +1006,8 @@ func installDiscoveredEntry(entries map[string]*ManifestEntry, e *ManifestEntry,
 	}
 	if existing.Unservable && !e.Unservable {
 		logger.Warn("discovered tool name matches an unservable entry; the working binary takes the name",
-			"tool", e.ToolName, "replacedExecutable", existing.Executable,
-			"executable", e.Executable, "replacedReason", existing.UnservableReason)
+			append(unservableReasonAttrs(existing.logsInFull(), "replacedReason", existing.UnservableReason),
+				"tool", e.ToolName, "replacedExecutable", existing.Executable, "executable", e.Executable)...)
 		entries[e.ToolName] = e
 		return true
 	}
@@ -1008,12 +1020,25 @@ func installDiscoveredEntry(entries map[string]*ManifestEntry, e *ManifestEntry,
 func markUnservable(entry *ManifestEntry, reason string, logger *slog.Logger) {
 	entry.Unservable = true
 	entry.UnservableReason = reason
-	if entry.isOurs() {
+	if entry.logsInFull() {
 		logger.Warn("manifest entry is unservable",
 			"tool", entry.ToolName, "executable", entry.Executable, "reason", reason)
 		return
 	}
 	logger.Warn("manifest entry is unservable", "tool", entry.ToolName, "reasonLen", len(reason))
+}
+
+const isolatedVolumeToolReason = "this tool declares volume_params, but this tool runtime runs tools in isolated pods, " +
+	"which cannot mount volumes; serve it from a tool runtime that runs tools in its own sandbox"
+
+func needsVolumesInIsolatedPod(runner *SandboxRunner, entry *ManifestEntry) bool {
+	return runner != nil && runner.isolated != nil && !entry.Delegated && entry.inProcess == nil && len(entry.VolumeParams) > 0
+}
+
+func withholdIsolatedVolumeTool(entry *ManifestEntry, logger *slog.Logger) {
+	entry.Unservable = true
+	entry.UnservableReason = isolatedVolumeToolReason
+	logger.Warn("tool not advertised: it declares volume_params, but isolated pods cannot mount volumes", "tool", entry.ToolName)
 }
 
 type discoveryMatch int
@@ -1068,11 +1093,11 @@ func applyDiscoveryFailure(entry *ManifestEntry, err error, logger *slog.Logger)
 	}
 	if entry.BareToolName != "" {
 		logger.Warn("--schema failed; using manifest-supplied parameters, and a dispatch name derived from the prefix rather than observed",
-			append(failureLogAttrs(entry.isOurs(), err), "tool", entry.ToolName, "dispatchName", entry.BareToolName)...)
+			append(failureLogAttrs(entry.logsInFull(), err), "tool", entry.ToolName, "dispatchName", entry.BareToolName)...)
 		return
 	}
 	logger.Warn("--schema failed; using manifest-supplied parameters as fallback",
-		append(failureLogAttrs(entry.isOurs(), err), "tool", entry.ToolName)...)
+		append(failureLogAttrs(entry.logsInFull(), err), "tool", entry.ToolName)...)
 }
 
 func renameToMatchDiscovery(
@@ -1361,7 +1386,7 @@ func (m *Manifest) RefreshToolSchema(toolName string) (SchemaRefresh, error) {
 	if m.fingerprints != nil {
 		m.fingerprints[toolName] = newFP
 	}
-	return SchemaRefresh{Changed: oldFP != newFP, Recovered: current.Unservable}, nil
+	return SchemaRefresh{Changed: oldFP != newFP, Recovered: current.Unservable && !needsVolumesInIsolatedPod(m.runner, current)}, nil
 }
 
 func (m *Manifest) distrustCurrentEntry(toolName, reason string) bool {

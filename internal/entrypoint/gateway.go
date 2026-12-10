@@ -43,6 +43,7 @@ import (
 	"github.com/SolaceProducts/solace-agent-mesh/internal/health"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/identity"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/idgen"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/observability/tracing"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/rbac"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/runtime"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/spend"
@@ -138,6 +139,8 @@ type GatewayCore struct {
 
 	rearmTimers atomic.Bool
 
+	adoptionWaits adoptionWaits
+
 	platformMounted bool
 
 	notifyMounted bool
@@ -231,6 +234,10 @@ type GatewayCore struct {
 	taskTimers *taskTimerRegistry
 
 	endingTasks sync.Map
+
+	spans sync.Map
+
+	withheld sync.Map
 
 	answered *answeredTasks
 
@@ -598,6 +605,8 @@ func (g *GatewayCore) Stop(ctx context.Context) error {
 		}
 	}
 
+	g.forgetAllRequestSpans()
+
 	g.logger.Info("gateway stopped")
 	return nil
 }
@@ -902,7 +911,11 @@ func (g *GatewayCore) fireStatusUpdateHooks(taskID string, event *a2a.TaskStatus
 
 var ErrAgentDelegationDenied = errors.New("agent delegation denied")
 
+var ErrAgentAccessUnconfirmed = errors.New("access to the agent could not be confirmed")
+
 var ErrNoCaller = errors.New("no caller identity")
+
+var ErrTaskPublish = errors.New("task publish failed")
 
 const BuilderAgentName = "Builder"
 
@@ -920,6 +933,9 @@ func (g *GatewayCore) authorizeAgentDelegation(ctx context.Context, identity *au
 		"agentName", agentName,
 		"reason", reason,
 	)
+	if reason == denyReasonAccessUnconfirmed {
+		return fmt.Errorf("%w: %s", ErrAgentAccessUnconfirmed, agentName)
+	}
 	return fmt.Errorf("%w: %s", ErrAgentDelegationDenied, agentName)
 }
 
@@ -933,9 +949,18 @@ const (
 	denyReasonNoCapability   = "missing_capability"
 	denyReasonScope          = "scope_denied"
 	denyReasonRequiredScopes = "required_scopes_missing"
+
+	denyReasonAccessUnconfirmed = "access_unconfirmed"
 )
 
 func (g *GatewayCore) delegationDenialReason(ctx context.Context, identity *auth.Subject, agentName string) string {
+	if reason := g.invokeDenialReason(ctx, identity, agentName); reason != "" {
+		return reason
+	}
+	return g.withheldAgentDenial(ctx, identity, agentName)
+}
+
+func (g *GatewayCore) invokeDenialReason(ctx context.Context, identity *auth.Subject, agentName string) string {
 	allowedUnlessEnforced := func(reason string) string {
 		if g.AuthzEnforced() {
 			return reason
@@ -1095,6 +1120,7 @@ type submitConfig struct {
 	trigger       string
 	channel       string
 	triggerSource a2a.TriggerSource
+	inbound       tracing.Inbound
 }
 
 type SubmitOption func(*submitConfig)
@@ -1121,6 +1147,12 @@ func WithTriggerSource(source a2a.TriggerSource) SubmitOption {
 
 func WithTraceID(traceID string) SubmitOption {
 	return func(c *submitConfig) { c.traceID = traceID }
+}
+
+func WithInboundTraceContext(traceparent, tracestate string) SubmitOption {
+	return func(c *submitConfig) {
+		c.inbound = tracing.Inbound{TraceParent: traceparent, TraceState: tracestate}
+	}
 }
 
 func WithUserTimezone(tz string) SubmitOption {
@@ -1234,17 +1266,19 @@ func (g *GatewayCore) submitTask(ctx context.Context, agentName, taskID string, 
 		g.logUndiscoveredTarget(ctx, taskID)
 	}
 
+	ctx = g.beginRequestSpan(ctx, taskID, agentName, userProps, message, cfg.inbound)
 	if pubErr := g.svc.Broker().PublishGuaranteed(ctx, topic, &broker.Message{
 		Payload:        payload,
 		UserProperties: props,
 		TTL:            g.requestTTL(),
 	}); pubErr != nil {
+		g.endRequestSpan(taskID, nil, &a2a.Error{Message: pubErr.Error()})
 		g.tasks.Remove(taskID)
-		return fmt.Errorf("publish task to %s: %w", agentName, pubErr)
+		return fmt.Errorf("publish task to %s: %w: %w", agentName, ErrTaskPublish, pubErr)
 	}
 	g.startTaskTimeout(taskID)
 
-	g.logger.Debug("task submitted", "taskID", taskID, "agentName", agentName, "traceID", traceID)
+	g.logger.DebugContext(ctx, "task submitted", "taskID", taskID, "agentName", agentName, "traceID", traceID)
 	return nil
 }
 
@@ -1525,6 +1559,7 @@ func (g *GatewayCore) takeAppTasks(ctx context.Context, tasks taskRecordSweeper)
 		g.logger.Info("armed timers for tasks taken by this instance", "count", armed, "held", len(held))
 	}
 	g.endTasksOfUndeployedAgents(ctx, held)
+	g.endTasksLostWithTheBroker(ctx, held, time.Now())
 }
 
 func (g *GatewayCore) endTasksOfUndeployedAgents(ctx context.Context, held []heldTask) {
@@ -1700,9 +1735,17 @@ func (g *GatewayCore) TaskTraceID(taskID string) string {
 func (g *GatewayCore) useDatabase(db *store.DB) {
 	g.db = db
 	g.inbound = store.NewEntrypointInboundRepo(db)
-	tasks := NewDBTaskRegistry(store.NewTaskRecordRepo(db, g.cfg.GatewayID), g.logger)
-	tasks.(*dbTaskRegistry).onEndedElsewhere = g.tasksEndedElsewhere
+	tasks := NewDBTaskRegistry(store.NewTaskRecordRepo(db, g.cfg.GatewayID), g.logger, g.instanceID)
+	dbTasks := tasks.(*dbTaskRegistry)
+	dbTasks.onEndedElsewhere = g.tasksEndedElsewhere
+	dbTasks.onDropped = g.requestSpansDropped
 	g.tasks = tasks
+}
+
+func (g *GatewayCore) requestSpansDropped(taskIDs []string) {
+	for _, id := range taskIDs {
+		g.forgetRequestSpan(id)
+	}
 }
 
 func (g *GatewayCore) tasksEndedElsewhere(taskIDs []string) {
@@ -1716,12 +1759,14 @@ func (g *GatewayCore) tasksEndedElsewhere(taskIDs []string) {
 }
 
 func (g *GatewayCore) ForgetTask(taskID string) {
+	g.forgetRequestSpan(taskID)
 	g.tasks.Remove(taskID)
 	g.forgetTaskState(taskID)
 }
 
 func (g *GatewayCore) forgetTaskState(taskID string) {
 	g.cancelTaskTimeout(taskID)
+	g.adoptionWaits.stop(taskID)
 	g.eventSeqTracker.Forget(taskID)
 }
 
@@ -1985,6 +2030,7 @@ func (g *GatewayCore) handleResponse(ctx context.Context, msg *broker.Message) {
 	}
 
 	if resp.Error != nil {
+		g.endRequestSpan(taskID, nil, resp.Error)
 		g.beginEndingTask(ctx, taskID)
 		g.relayTaskEvent(ctx, taskID, relayedEventType(msg.Topic), payload)
 		g.adapter.OnError(ctx, taskID, resp.Error, payload)
@@ -2000,6 +2046,7 @@ func (g *GatewayCore) handleResponse(ctx context.Context, msg *broker.Message) {
 		return
 	}
 
+	g.endRequestSpan(taskID, &task, nil)
 	g.beginEndingTask(ctx, taskID)
 	g.relayTaskEvent(ctx, taskID, relayedResponse, payload)
 	g.adapter.OnFinalResponse(ctx, taskID, &task, payload)
@@ -2011,6 +2058,7 @@ func (g *GatewayCore) handleResponse(ctx context.Context, msg *broker.Message) {
 func (g *GatewayCore) handleStatusEvent(ctx context.Context, msg *broker.Message) {
 	taskID := extractTaskIDFromTopic(msg.Topic)
 	g.eventSeqTracker.Observe(taskID, g.eventTraceID(taskID, msg.UserProperties), msg.UserProperties)
+	g.adoptionWaits.stop(taskID)
 
 	safePayload := a2a.StripAuthCodeVerifier(msg.Payload)
 
@@ -2026,6 +2074,7 @@ func (g *GatewayCore) handleStatusEvent(ctx context.Context, msg *broker.Message
 			return
 		}
 		g.emitActivityEvent(ctx, taskID, msg.Topic, safePayload)
+		g.endRequestSpan(taskID, nil, resp.Error)
 		g.beginEndingTask(ctx, taskID)
 		g.relayTaskEvent(ctx, taskID, relayedEventType(msg.Topic), safePayload)
 		g.adapter.OnError(ctx, taskID, resp.Error, safePayload)
@@ -2059,9 +2108,22 @@ func (g *GatewayCore) handleStatusEvent(ctx context.Context, msg *broker.Message
 
 		inputPending := statusAwaitsUserInput(&event)
 		inputRequestID := userInputRequestID(&event)
+		waitUntil, workflowWaiting := workflowWaitingUntil(&event)
+		var approvalRequestID string
+		var approvalUntil int64
+		var approvalWaiting bool
+		if !workflowWaiting {
+			approvalRequestID, approvalUntil, approvalWaiting = approvalWaitingUntil(&event)
+		}
+		if endedRequestID, ended := endedApprovalWaitOf(&event); ended && g.tasks != nil {
+			g.tasks.ClearWaiting(taskID, endedRequestID)
+		}
 
 		if inputPending && !event.Final && !authPending {
-			g.pauseTaskTimeoutForUserInput(taskID, inputRequestID)
+			g.pauseTaskTimeoutForUserInput(taskID, inputRequestID, userInputExpiresAt(&event))
+		}
+		if closedRequestID := userInputResponseRequestID(&event); closedRequestID != "" && g.tasks != nil {
+			g.tasks.ClearWaiting(taskID, closedRequestID)
 		}
 
 		payload := safePayload
@@ -2092,6 +2154,10 @@ func (g *GatewayCore) handleStatusEvent(ctx context.Context, msg *broker.Message
 		case authPending:
 			g.cancelTaskTimeout(taskID)
 		case inputPending:
+		case workflowWaiting:
+			g.waitTaskTimeout(taskID, waitUntil)
+		case approvalWaiting:
+			g.holdTaskForApproval(taskID, approvalRequestID, approvalUntil)
 		default:
 			g.startTaskTimeoutFromEvent(taskID)
 		}
@@ -2593,21 +2659,60 @@ func (g *GatewayCore) resolveTemplateBlocksInStatus(ctx context.Context, taskID 
 }
 
 func userInputRequestID(event *a2a.TaskStatusUpdateEvent) string {
+	return dataPartRequestID(event, "user_input_request")
+}
+
+func userInputResponseRequestID(event *a2a.TaskStatusUpdateEvent) string {
+	return dataPartRequestID(event, string(a2a.SignalUserInputResponse))
+}
+
+func dataPartRequestID(event *a2a.TaskStatusUpdateEvent, dataType string) string {
+	id, _ := statusDataPart(event, dataType)["request_id"].(string)
+	return id
+}
+
+func statusDataPart(event *a2a.TaskStatusUpdateEvent, dataType string) map[string]any {
 	if event.Status.Message == nil {
-		return ""
+		return nil
 	}
 	for _, part := range event.Status.Message.Parts {
 		if part.Kind != "data" {
 			continue
 		}
-		data, ok := part.Data.(map[string]any)
-		if !ok || data["type"] != "user_input_request" {
-			continue
+		if data, ok := part.Data.(map[string]any); ok && data["type"] == dataType {
+			return data
 		}
-		id, _ := data["request_id"].(string)
-		return id
 	}
-	return ""
+	return nil
+}
+
+func userInputExpiresAt(event *a2a.TaskStatusUpdateEvent) int64 {
+	iso, _ := statusDataPart(event, string(a2a.SignalUserInputRequest))["expires_at"].(string)
+	at, err := time.Parse(time.RFC3339, iso)
+	if err != nil {
+		return 0
+	}
+	return at.UnixMilli()
+}
+
+func workflowWaitingUntil(event *a2a.TaskStatusUpdateEvent) (until int64, waiting bool) {
+	data := statusDataPart(event, string(a2a.SignalWorkflowWaiting))
+	if data == nil {
+		return 0, false
+	}
+	raw, present := data["until"]
+	if !present {
+		return store.WaitUnbounded, true
+	}
+	iso, ok := raw.(string)
+	if !ok {
+		return 0, false
+	}
+	at, err := time.Parse(time.RFC3339, iso)
+	if err != nil || at.UnixMilli() <= store.WaitUnbounded {
+		return 0, false
+	}
+	return at.UnixMilli(), true
 }
 
 func statusAwaitsUserInput(event *a2a.TaskStatusUpdateEvent) bool {

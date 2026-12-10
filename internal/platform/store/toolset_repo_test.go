@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SolaceProducts/solace-agent-mesh/internal/dbutil"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/idgen"
 	"github.com/google/go-cmp/cmp"
 )
@@ -504,7 +505,7 @@ func TestToolPackageRepo_UpdateDiscoveryStatus(t *testing.T) {
 	}
 }
 
-func TestToolPackageRepo_MarkReadyIfToolsRegistered(t *testing.T) {
+func TestToolPackageRepo_ApplyCurrentAnnouncementMarksReady(t *testing.T) {
 	badZip := `{"error":"bad zip"}`
 	type discovery struct {
 		Status string
@@ -573,9 +574,14 @@ func TestToolPackageRepo_MarkReadyIfToolsRegistered(t *testing.T) {
 			if err := repo.UpdateDiscoveryStatus(ctx, pkg.ID, tt.before.Status, tt.before.Errors); err != nil {
 				t.Fatalf("UpdateDiscoveryStatus: %v", err)
 			}
+			if err := repo.db.WithTx(ctx, func(tx *dbutil.Tx) error { return repo.SetContentHashInTx(ctx, tx, pkg.ID, uploadedZipHash) }); err != nil {
+				t.Fatalf("SetContentHashInTx: %v", err)
+			}
 
-			if err := repo.MarkReadyIfToolsRegistered(ctx, pkg.ID, tt.expected); err != nil {
-				t.Fatalf("MarkReadyIfToolsRegistered(%v) = %v, want nil", tt.expected, err)
+			if _, err := repo.ApplyCurrentAnnouncement(ctx, ToolAnnouncement{
+				PackageName: "mark-ready-pkg", ContentHash: uploadedZipHash, PackageTools: tt.expected, MayBecomeReady: true,
+			}); err != nil {
+				t.Fatalf("ApplyCurrentAnnouncement(%v) = %v, want nil", tt.expected, err)
 			}
 
 			got, err := repo.GetByID(ctx, pkg.ID)
@@ -583,17 +589,17 @@ func TestToolPackageRepo_MarkReadyIfToolsRegistered(t *testing.T) {
 				t.Fatalf("GetByID: %v", err)
 			}
 			if diff := cmp.Diff(tt.want, discovery{Status: got.DiscoveryStatus, Errors: got.DiscoveryErrors}); diff != "" {
-				t.Errorf("MarkReadyIfToolsRegistered(%v) discovery mismatch (-want +got):\n%s", tt.expected, diff)
+				t.Errorf("ApplyCurrentAnnouncement(%v) discovery mismatch (-want +got):\n%s", tt.expected, diff)
 			}
 		})
 	}
 }
 
-func TestToolPackageRepo_MarkReadyIfToolsRegistered_UnknownPackageIsNoOp(t *testing.T) {
-	const unknownID = "00000000-0000-0000-0000-000000000000"
+func TestToolPackageRepo_ApplyCurrentAnnouncement_UnknownPackageIsNoOp(t *testing.T) {
 	repo := NewToolPackageRepo(TestDB(t))
-	if err := repo.MarkReadyIfToolsRegistered(t.Context(), unknownID, []string{"echo"}); err != nil {
-		t.Errorf("MarkReadyIfToolsRegistered(%q) = %v, want nil", unknownID, err)
+	out, err := repo.ApplyCurrentAnnouncement(t.Context(), ToolAnnouncement{PackageName: "ghost", ContentHash: uploadedZipHash, PackageTools: []string{"echo"}, MayBecomeReady: true})
+	if err != nil || out.Applied {
+		t.Errorf("ApplyCurrentAnnouncement(ghost) = %+v, %v, want not applied and nil", out, err)
 	}
 }
 

@@ -31,6 +31,7 @@ func fatalMessages(problems []StaticProblem) []string {
 }
 
 func TestStaticToolNodeProblems_RejectsUndeclaredArgument(t *testing.T) {
+	t.Parallel()
 	ts := toolSetWith(t, webRequestResultTool())
 	cfg := planCfg([]any{builtinEntry("web_request")}, nil, &NodeConfig{
 		ID: "fetch", Type: "tool", ToolName: "web_request",
@@ -50,6 +51,7 @@ func TestStaticToolNodeProblems_RejectsUndeclaredArgument(t *testing.T) {
 }
 
 func TestStaticToolNodeProblems_SkipsToolWithNoDeclaredParameters(t *testing.T) {
+	t.Parallel()
 	tests := map[string]tool.Tool{
 		"nil parameter schema":      &schemaTool{name: "opaque"},
 		"schema with no properties": &schemaTool{name: "opaque", props: map[string]any{}},
@@ -69,6 +71,7 @@ func TestStaticToolNodeProblems_SkipsToolWithNoDeclaredParameters(t *testing.T) 
 }
 
 func TestStaticToolNodeProblems_DiscoveredSchemaOnlyAdvises(t *testing.T) {
+	t.Parallel()
 	discovered := webRequestResultTool()
 	discovered.authored = false
 	ts := toolSetWith(t, discovered)
@@ -87,6 +90,7 @@ func TestStaticToolNodeProblems_DiscoveredSchemaOnlyAdvises(t *testing.T) {
 }
 
 func TestStaticToolNodeProblems_ShadowingDemotesToAdvisory(t *testing.T) {
+	t.Parallel()
 	badArgs := map[string]any{"url": "https://example.com", "output_filename": "x.jpg"}
 	node := func() *NodeConfig {
 		return &NodeConfig{ID: "fetch", Type: "tool", ToolName: "web_request", Input: badArgs}
@@ -140,6 +144,7 @@ func TestStaticToolNodeProblems_ShadowingDemotesToAdvisory(t *testing.T) {
 }
 
 func TestStaticToolNodeProblems_PermissiveDemotesEveryProblem(t *testing.T) {
+	t.Parallel()
 	ts := toolSetWith(t, webRequestResultTool())
 	cfg := planCfg([]any{builtinEntry("web_request")}, nil,
 		&NodeConfig{
@@ -167,6 +172,7 @@ func TestStaticToolNodeProblems_PermissiveDemotesEveryProblem(t *testing.T) {
 }
 
 func TestStaticToolNodeProblems_ConnectorBoundNodeIsSkipped(t *testing.T) {
+	t.Parallel()
 	badArgs := map[string]any{"url": "https://example.com", "output_filename": "x.jpg"}
 	connectorNode := func() *NodeConfig {
 		return &NodeConfig{
@@ -208,6 +214,7 @@ func TestStaticToolNodeProblems_ConnectorBoundNodeIsSkipped(t *testing.T) {
 }
 
 func TestStaticToolNodeProblems_ShadowedNameSuppressesReferenceReport(t *testing.T) {
+	t.Parallel()
 	nodes := func() []*NodeConfig {
 		return []*NodeConfig{
 			{ID: "fetch", Type: "tool", ToolName: "web_request",
@@ -250,6 +257,7 @@ func TestStaticToolNodeProblems_ShadowedNameSuppressesReferenceReport(t *testing
 }
 
 func TestStaticToolNodeProblems_SkipsNonToolAndUnknownTools(t *testing.T) {
+	t.Parallel()
 	ts := toolSetWith(t, webRequestResultTool())
 	tests := map[string]*NodeConfig{
 		"agent node": {
@@ -287,6 +295,7 @@ func TestStaticToolNodeProblems_SkipsNonToolAndUnknownTools(t *testing.T) {
 }
 
 func TestStaticToolNodeProblems_OperatorNestedUnderAnArgumentStillChecked(t *testing.T) {
+	t.Parallel()
 	ts := toolSetWith(t, webRequestResultTool())
 	cfg := planCfg([]any{builtinEntry("web_request")}, nil, &NodeConfig{
 		ID: "fetch", Type: "tool", ToolName: "web_request",
@@ -301,6 +310,7 @@ func TestStaticToolNodeProblems_OperatorNestedUnderAnArgumentStillChecked(t *tes
 }
 
 func TestStaticToolNodeProblems_NilArgumentsAreSafe(t *testing.T) {
+	t.Parallel()
 	ts := toolSetWith(t, webRequestResultTool())
 	if problems := StaticToolNodeProblems(nil, ts, StaticCheckOptions{}); problems != nil {
 		t.Errorf("nil config: got %+v", problems)
@@ -315,6 +325,7 @@ func TestStaticToolNodeProblems_NilArgumentsAreSafe(t *testing.T) {
 }
 
 func TestStaticToolNodeProblems_OrderIsDeterministic(t *testing.T) {
+	t.Parallel()
 	ts := toolSetWith(t, webRequestResultTool())
 	newCfg := func() *WorkflowConfig {
 		return planCfg([]any{builtinEntry("web_request")}, nil,
@@ -353,6 +364,7 @@ func equalStrings(a, b []string) bool {
 }
 
 func TestStaticToolNodeProblems_DropsUnverifiedFieldReference(t *testing.T) {
+	t.Parallel()
 	ts := toolSetWith(t, discoveredResultTool())
 	cfg := planCfg(nil, nil,
 		&NodeConfig{ID: "detect", Type: "tool", ToolName: "detect_objects", Input: map[string]any{"image": "x.jpg"}},

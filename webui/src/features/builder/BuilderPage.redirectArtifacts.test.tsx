@@ -98,7 +98,7 @@ describe("BuilderPage redirect-artifact carry", () => {
         const copyIdx = calls().findIndex(c => String(c[0]).endsWith("/artifacts/copy"));
         expect(createIdx).toBeLessThan(copyIdx);
 
-        await waitFor(() => expect(handleSwitchSession).toHaveBeenCalledWith(DEST_SESSION_ID));
+        await waitFor(() => expect(handleSwitchSession).toHaveBeenCalledWith(DEST_SESSION_ID, { allowUncreated: true }));
         expect(addNotification).not.toHaveBeenCalled();
     });
 
@@ -106,7 +106,7 @@ describe("BuilderPage redirect-artifact carry", () => {
         seedRedirect(JSON.stringify({ destSessionId: "some-other-session", sourceSessionId: SOURCE_SESSION_ID, filenames: ["a.txt"] }));
         renderBuilder();
 
-        await waitFor(() => expect(handleSwitchSession).toHaveBeenCalledWith(DEST_SESSION_ID));
+        await waitFor(() => expect(handleSwitchSession).toHaveBeenCalledWith(DEST_SESSION_ID, { allowUncreated: true }));
         expect(copyCalls()).toHaveLength(0);
         expect(createCalls()).toHaveLength(0);
     });
@@ -124,7 +124,7 @@ describe("BuilderPage redirect-artifact carry", () => {
         seedRedirect(null);
         renderBuilder();
 
-        await waitFor(() => expect(handleSwitchSession).toHaveBeenCalledWith(DEST_SESSION_ID));
+        await waitFor(() => expect(handleSwitchSession).toHaveBeenCalledWith(DEST_SESSION_ID, { allowUncreated: true }));
         expect(sessionStorage.getItem(SESSION_STORAGE_KEYS.REDIRECT_PENDING_INPUT)).toBe("Edit workflow X");
         expect(sessionStorage.getItem(SESSION_STORAGE_KEYS.REDIRECT_PENDING_INPUT_SESSION)).toBe(DEST_SESSION_ID);
     });
@@ -144,7 +144,7 @@ describe("BuilderPage redirect-artifact carry", () => {
         seedRedirect(null);
         renderBuilder();
 
-        await waitFor(() => expect(handleSwitchSession).toHaveBeenCalledWith(DEST_SESSION_ID));
+        await waitFor(() => expect(handleSwitchSession).toHaveBeenCalledWith(DEST_SESSION_ID, { allowUncreated: true }));
         await waitFor(() => {
             expect(sessionStorage.getItem(SESSION_STORAGE_KEYS.REDIRECT_PENDING_INPUT)).toBeNull();
             expect(sessionStorage.getItem(SESSION_STORAGE_KEYS.REDIRECT_PENDING_INPUT_SESSION)).toBeNull();
@@ -160,7 +160,7 @@ describe("BuilderPage redirect-artifact carry", () => {
         renderBuilder();
 
         await waitFor(() => expect(copyCalls()).toHaveLength(1));
-        await waitFor(() => expect(handleSwitchSession).toHaveBeenCalledWith(DEST_SESSION_ID));
+        await waitFor(() => expect(handleSwitchSession).toHaveBeenCalledWith(DEST_SESSION_ID, { allowUncreated: true }));
         await waitFor(() => expect(handleSubmit).toHaveBeenCalled());
         expect(setSelectedAgentName).toHaveBeenCalledWith("Builder");
         expect(addNotification).not.toHaveBeenCalled();

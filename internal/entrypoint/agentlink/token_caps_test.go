@@ -16,6 +16,7 @@ func modelFinished(input int) map[string]any {
 }
 
 func TestAModelCallReportingMoreTokensThanAnyModelTakesIsRefusedAndNotBilled(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	ledger := r.listen(a2a.SpendEventTopic(testNS))
 	r.taskOn(c, "T1", nil)
@@ -25,6 +26,7 @@ func TestAModelCallReportingMoreTokensThanAnyModelTakesIsRefusedAndNotBilled(t *
 }
 
 func TestATasksReportedTokensAreBoundedAcrossItsModelCalls(t *testing.T) {
+	t.Parallel()
 	r, c := connectedRig(t, nil)
 	ledger := r.listen(a2a.SpendEventTopic(testNS))
 	r.taskOn(c, "T1", nil)

@@ -4,7 +4,7 @@
 // included in the LICENSE file.
 
 import React, { useState } from "react";
-import { Clock, Download, Eye, History, MessageSquare, MoreHorizontal, NotepadText, Pencil, Share2, Tag, Trash2, UserIcon } from "lucide-react";
+import { Clock, Download, Eye, History, MessageCircle, MoreHorizontal, NotepadText, Pencil, Share2, Tag, Trash2, UserIcon } from "lucide-react";
 
 import type { PromptGroup } from "@/types/prompts";
 
@@ -129,7 +129,7 @@ export const PromptCard: React.FC<PromptDisplayCardProps> = ({ prompt, isSelecte
                             <DropdownMenuContent align="end" onClick={e => e.stopPropagation()}>
                                 {onUseInChat && (
                                     <DropdownMenuItem onClick={handleUseInChat}>
-                                        <MessageSquare size={14} className="mr-2" />
+                                        <MessageCircle size={14} className="mr-2" />
                                         Use in New Chat
                                     </DropdownMenuItem>
                                 )}

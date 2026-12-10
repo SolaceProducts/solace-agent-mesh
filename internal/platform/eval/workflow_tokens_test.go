@@ -255,7 +255,14 @@ func TestAttachTrialCostsOnlyReportsACostTheLedgerAccountsFor(t *testing.T) {
 	incomplete := usedTokens("priced")
 	incomplete.Incomplete = true
 	kind := func(k string) *string { return &k }
-	const workflow = store.EvalTargetTypeWorkflow
+	const workflow, agent = store.EvalTargetTypeWorkflow, store.EvalTargetTypeAgent
+	agentTrial := func(trace string, reported int64, adjust func(*RunResultResponse)) RunResultResponse {
+		r := RunResultResponse{TargetType: agent, traceID: trace, TokenUsage: &TokenUsage{TotalTokens: &reported}}
+		if adjust != nil {
+			adjust(&r)
+		}
+		return r
+	}
 	cases := []struct {
 		name           string
 		result         RunResultResponse
@@ -271,12 +278,30 @@ func TestAttachTrialCostsOnlyReportsACostTheLedgerAccountsFor(t *testing.T) {
 		{"an unpriced call", RunResultResponse{TargetType: workflow, TokenBreakdown: usedTokens("unpriced")}, "", false},
 		{"calls not yet all filed", RunResultResponse{TargetType: workflow, TokenBreakdown: usedTokens("filing")}, "", false},
 		{"tokens but nothing filed", RunResultResponse{TargetType: workflow, TokenBreakdown: usedTokens("unfiled")}, "", false},
-		{"an incomplete count", RunResultResponse{TargetType: workflow, TokenBreakdown: incomplete}, "", true},
+		{"an incomplete count, priced from the ledger", RunResultResponse{TargetType: workflow, TokenBreakdown: incomplete}, "0.1234500000", true},
 		{"timed out", RunResultResponse{TargetType: workflow, FailureKind: kind(FailureKindTimeout), TokenBreakdown: usedTokens("priced")}, "", false},
 		{"cancelled", RunResultResponse{TargetType: workflow, FailureKind: kind(FailureKindCancelled), TokenBreakdown: noCalls("tool-only")}, "", true},
 		{"no trace", RunResultResponse{TargetType: workflow, TokenBreakdown: noCalls("")}, "", false},
 		{"a legacy row without a breakdown", RunResultResponse{TargetType: workflow, FailureKind: kind(FailureKindNodeFailed)}, "", false},
-		{"an agent trial", RunResultResponse{TargetType: store.EvalTargetTypeAgent, FailureKind: kind(FailureKindInvalidInput)}, "", false},
+		{"an agent trial never sent", RunResultResponse{TargetType: agent, FailureKind: kind(FailureKindInvalidInput)}, "", false},
+		{"an agent trial whose ledger covers its count", agentTrial("priced", 10, nil), "0.1234500000", false},
+		{"an agent trial whose delegates filed more than it counted", agentTrial("tool-only", 10, nil), "0.0000005000", false},
+		{"an agent trial priced at a zero rate", agentTrial("free", 10, nil), "0.0000000000", false},
+		{"an agent trial stopped at a sign-in", agentTrial("priced", 10, func(r *RunResultResponse) {
+			r.ErrorMessage, r.FailureKind = kind("sign in"), kind(FailureKindAuthRequired)
+		}), "0.1234500000", false},
+		{"an agent trial still filing", agentTrial("filing", 10, nil), "", false},
+		{"an agent trial with an unpriced call", agentTrial("unpriced", 10, nil), "", false},
+		{"an agent trial with nothing filed", agentTrial("unfiled", 10, nil), "", false},
+		{"an agent trial that ended in an error", agentTrial("priced", 10, func(r *RunResultResponse) { r.ErrorMessage = kind("timed out") }), "", false},
+		{"an agent trial that reported no tokens", agentTrial("priced", 10, func(r *RunResultResponse) { r.TokenUsage = nil }), "", false},
+		{"an agent trial recorded without a trace", agentTrial("", 10, nil), "", false},
+		{"an agent trial whose provider reported a grand total above prompt plus completion", agentTrial("priced", 25, func(r *RunResultResponse) {
+			r.TokenUsage.InputTokens, r.TokenUsage.OutputTokens = new(int64(6)), new(int64(4))
+		}), "0.1234500000", false},
+		{"an agent trial whose prompt plus completion the ledger has not all filed", agentTrial("filing", 10, func(r *RunResultResponse) {
+			r.TokenUsage.InputTokens, r.TokenUsage.OutputTokens = new(int64(6)), new(int64(4))
+		}), "", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -317,7 +342,7 @@ func TestAttachTrialCostsMarksACountTheLedgerExceedsIncomplete(t *testing.T) {
 		wantIncomplete bool
 	}{
 		{"ledger matching the count", RunResultResponse{TokenBreakdown: counted("exact")}, "0.0000000010", false},
-		{"ledger matching a count already incomplete", RunResultResponse{TokenBreakdown: alreadyIncomplete}, "", true},
+		{"ledger matching a count already incomplete", RunResultResponse{TokenBreakdown: alreadyIncomplete}, "0.0000000010", true},
 		{"ledger one token over", RunResultResponse{TokenBreakdown: counted("one-over")}, "0.0000000011", true},
 		{"ledger well over", RunResultResponse{TokenBreakdown: counted("more")}, "0.0000000030", true},
 		{"ledger over with an unpriced call", RunResultResponse{TokenBreakdown: counted("unpriced")}, "", true},

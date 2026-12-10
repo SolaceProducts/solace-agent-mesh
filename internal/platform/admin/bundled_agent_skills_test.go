@@ -74,6 +74,18 @@ func TestReconcileBundledAgentSkills_UploadsAllOnEmptyStore(t *testing.T) {
 	}
 }
 
+func TestReconcileBundledAgentSkills_MetadataNamesAreAcceptedByAzureBlob(t *testing.T) {
+	t.Parallel()
+	requireGeneratedSchemas(t)
+	store := newReconcileTestStore()
+
+	if err := reconcileBundledAgentSkills(context.Background(), store, "test-ns", slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatalf("reconcileBundledAgentSkills: %v", err)
+	}
+
+	assertMetadataNamesAcceptedByAzureBlob(t, store, "test-ns", expectedBundledAgentSkills())
+}
+
 func TestReconcileBundledAgentSkills_SkipsWhenHashMatches(t *testing.T) {
 	t.Parallel()
 	requireGeneratedSchemas(t)

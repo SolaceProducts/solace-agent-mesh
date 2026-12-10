@@ -57,10 +57,11 @@ func followPlatformAgentsForTest(t *testing.T, p platformAgentsForTest) *aweStat
 		t.Fatalf("follow AWE status: %v", err)
 	}
 	awes.listening = awes.now().Add(-aweStatusSettle)
-	var rollout aweRollout = awes
+	var live aweRollout = awes
 	if p.rollout != nil {
-		rollout = p.rollout(awes)
+		live = p.rollout(awes)
 	}
+	rollout := &stallingRollout{aweRollout: live}
 	if p.agents != nil {
 		p.agents.leader = deploys
 		p.agents.awes = rollout
@@ -145,9 +146,7 @@ func (h *e2eHarness) stallNextRollouts(n int, d time.Duration) <-chan struct{} {
 	h.t.Helper()
 	stalling, ok := h.deploySvc.awes.(*stallingRollout)
 	if !ok {
-		stalling = &stallingRollout{aweRollout: h.deploySvc.awes}
-		h.deploySvc.awes = stalling
-		h.wfDeploySvc.awes = stalling
+		h.t.Fatalf("the harness's AWE rollout is a %T, not the stalling rollout it wires before the reconciler starts", h.deploySvc.awes)
 	}
 	stalling.mu.Lock()
 	defer stalling.mu.Unlock()

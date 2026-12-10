@@ -21,6 +21,7 @@ import (
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/a2a"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/agent/session"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/agentmemory"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/artifact"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/auth"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
@@ -74,6 +75,8 @@ type stubServices struct {
 	httpClient *http.Client
 	art        *artifact.ScopedService
 	creds      auth.CredentialService
+	volumes    volume.Service
+	sessions   session.Store
 }
 
 func (s *stubServices) Broker() broker.Broker              { return s.brk }
@@ -84,7 +87,8 @@ func (s *stubServices) Metrics() runtime.Metrics           { return runtime.Noop
 func (s *stubServices) Tracer() runtime.Tracer             { return runtime.NoopTracer{} }
 func (s *stubServices) LLM(_ string) llm.Client            { return nil }
 func (s *stubServices) Artifacts() *artifact.ScopedService { return s.art }
-func (s *stubServices) Sessions() session.Store            { return nil }
+func (s *stubServices) Sessions() session.Store            { return s.sessions }
+func (s *stubServices) AgentMemory() *agentmemory.Service  { return nil }
 func (s *stubServices) Authenticator() auth.Authenticator {
 	if s.authn != nil {
 		return s.authn
@@ -115,7 +119,7 @@ func (s *stubServices) CredentialService() auth.CredentialService {
 	}
 	return auth.NoopCredentialService{}
 }
-func (s *stubServices) Volumes() volume.Service  { return nil }
+func (s *stubServices) Volumes() volume.Service  { return s.volumes }
 func (s *stubServices) BudgetGate() *budget.Gate { return s.budgetGate }
 func (s *stubServices) HTTPClient() *http.Client {
 	if s.httpClient != nil {
@@ -259,6 +263,7 @@ func withMarkersHidden(completed map[string]string, markerIDs ...string) map[str
 }
 
 func TestGetReadyNodes(t *testing.T) {
+	t.Parallel()
 	chainAB := []*NodeConfig{
 		{ID: "a", Type: "agent", AgentName: "agentA"},
 		{ID: "b", Type: "agent", AgentName: "agentB", DependsOn: []string{"a"}},
@@ -315,6 +320,7 @@ func TestGetReadyNodes(t *testing.T) {
 }
 
 func TestAllNodesComplete(t *testing.T) {
+	t.Parallel()
 	pair := []*NodeConfig{
 		{ID: "a", Type: "agent", AgentName: "agentA"},
 		{ID: "b", Type: "agent", AgentName: "agentB"},
@@ -352,6 +358,7 @@ func TestAllNodesComplete(t *testing.T) {
 }
 
 func TestAllNodesComplete_Empty(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{Nodes: []*NodeConfig{}}
 	dag := &DependencyGraph{Nodes: map[string]*NodeConfig{}, InnerNodes: map[string]bool{}}
 	state := NewExecutionState("wf", "e1")
@@ -364,6 +371,7 @@ func TestAllNodesComplete_Empty(t *testing.T) {
 }
 
 func TestEffectiveRetryStrategy(t *testing.T) {
+	t.Parallel()
 	nodeRetry := &RetryStrategy{Limit: 2, RetryPolicy: "OnFailure"}
 	workflowRetry := &RetryStrategy{Limit: 5, RetryPolicy: "Always"}
 	fallbackRetry := &RetryStrategy{Limit: 5}
@@ -418,6 +426,7 @@ func TestEffectiveRetryStrategy(t *testing.T) {
 }
 
 func TestResolveNodeInput(t *testing.T) {
+	t.Parallel()
 	agentA := &NodeConfig{ID: "a", Type: "agent", AgentName: "agentA"}
 	chainAB := []*NodeConfig{
 		agentA,
@@ -501,6 +510,7 @@ func TestResolveNodeInput(t *testing.T) {
 }
 
 func TestResolveNodeInputWithOutputs(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		node    *NodeConfig
@@ -539,6 +549,7 @@ func TestResolveNodeInputWithOutputs(t *testing.T) {
 }
 
 func TestExecuteSwitchNode(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name        string
 		nodes       []*NodeConfig
@@ -642,6 +653,7 @@ func TestExecuteSwitchNode(t *testing.T) {
 }
 
 func TestSkipNode(t *testing.T) {
+	t.Parallel()
 	type skipStep struct{ id, reason string }
 	tests := []struct {
 		name        string
@@ -710,6 +722,7 @@ func TestSkipNode(t *testing.T) {
 }
 
 func TestSkipBranch(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name        string
 		seed        nodeSeed
@@ -739,6 +752,7 @@ func TestSkipBranch(t *testing.T) {
 }
 
 func TestBuildAgentCard(t *testing.T) {
+	t.Parallel()
 	const (
 		agentTypeURI   = "https://solace.com/a2a/extensions/agent-type"
 		displayNameURI = "https://solace.com/a2a/extensions/display-name"
@@ -893,6 +907,7 @@ func TestBuildAgentCard(t *testing.T) {
 }
 
 func TestNewWorkflowInstance(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{
 		Name:          "my-wf",
 		Namespace:     "ns",
@@ -914,6 +929,7 @@ func TestNewWorkflowInstance(t *testing.T) {
 }
 
 func TestResolveMapItems(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name      string
 		items     any
@@ -968,6 +984,7 @@ func TestResolveMapItems(t *testing.T) {
 }
 
 func TestCalculateBackoff_ZeroFactor(t *testing.T) {
+	t.Parallel()
 	bs := &BackoffStrategy{
 		Duration: 1 * time.Second,
 		Factor:   0,
@@ -978,6 +995,7 @@ func TestCalculateBackoff_ZeroFactor(t *testing.T) {
 }
 
 func TestExitHandlerNodeIDs(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		eh   *ExitHandler
@@ -1003,6 +1021,7 @@ func TestExitHandlerNodeIDs(t *testing.T) {
 }
 
 func TestHandleNodeError(t *testing.T) {
+	t.Parallel()
 	retryAlways := &RetryStrategy{
 		Limit:       2,
 		RetryPolicy: "Always",
@@ -1169,6 +1188,7 @@ func TestHandleNodeError(t *testing.T) {
 }
 
 func TestHandleCompletion(t *testing.T) {
+	t.Parallel()
 	agentA := []*NodeConfig{{ID: "a", Type: "agent", AgentName: "agentA"}}
 	tests := []struct {
 		name           string
@@ -1281,6 +1301,7 @@ func TestHandleCompletion(t *testing.T) {
 }
 
 func TestHandleCompletion_ContextCancelled(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "a", Type: "agent", AgentName: "agentA"},
 	}
@@ -1307,6 +1328,7 @@ func TestHandleCompletion_ContextCancelled(t *testing.T) {
 }
 
 func TestHandleMapChildCompletion(t *testing.T) {
+	t.Parallel()
 	type step struct {
 		completion    NodeCompletion
 		wantMetadata  map[string]any
@@ -1433,6 +1455,7 @@ func TestHandleMapChildCompletion(t *testing.T) {
 }
 
 func TestHandleLoopIterationComplete(t *testing.T) {
+	t.Parallel()
 	body := &NodeConfig{ID: "body1", Type: "agent", AgentName: "agentA", DependsOn: []string{"loop1"}}
 	tests := []struct {
 		name       string
@@ -1521,6 +1544,7 @@ func TestHandleLoopIterationComplete(t *testing.T) {
 }
 
 func TestBuildRequestParts(t *testing.T) {
+	t.Parallel()
 	agentA := []*NodeConfig{{ID: "a", Type: "agent", AgentName: "agentA"}}
 	plainAndText := []*NodeConfig{
 		{ID: "plain", Type: "agent", AgentName: "agentA"},
@@ -1664,6 +1688,7 @@ func TestBuildRequestParts(t *testing.T) {
 }
 
 func TestAdvance(t *testing.T) {
+	t.Parallel()
 	const subTaskPlaceholder = "<dispatched sub-task>"
 	type step struct {
 		event Event
@@ -1852,6 +1877,7 @@ func TestAdvance(t *testing.T) {
 }
 
 func TestExecuteMapNode_EmptyItems(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "map1", Type: "map", TemplateNode: "body1", ItemsExpression: []any{}},
 		{ID: "body1", Type: "agent", AgentName: "agentA", DependsOn: []string{"map1"}},
@@ -1871,6 +1897,7 @@ func TestExecuteMapNode_EmptyItems(t *testing.T) {
 }
 
 func TestExecuteMapNode_MaxItemsLimit(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "map1", Type: "map", TemplateNode: "body1",
 			ItemsExpression: []any{"a", "b", "c", "d"}, MaxItems: 2},
@@ -1900,6 +1927,7 @@ func TestExecuteMapNode_MaxItemsLimit(t *testing.T) {
 }
 
 func TestScheduleRetry_IncrementsCountAndMarksPending(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{
 		Nodes: []*NodeConfig{{ID: "a", Type: "agent", AgentName: "agentA"}},
 		RetryStrategy: &RetryStrategy{
@@ -1926,6 +1954,7 @@ func TestScheduleRetry_IncrementsCountAndMarksPending(t *testing.T) {
 }
 
 func TestRedispatchNode(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		cfg      *WorkflowConfig
@@ -1980,6 +2009,7 @@ func TestRedispatchNode(t *testing.T) {
 }
 
 func TestRedispatchNode_NonexistentNode(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{
 		Nodes:         []*NodeConfig{},
 		FailFast:      true,
@@ -2003,6 +2033,7 @@ func TestRedispatchNode_NonexistentNode(t *testing.T) {
 }
 
 func TestAdvance_ElapsedDeadline(t *testing.T) {
+	t.Parallel()
 	agentA := []*NodeConfig{{ID: "a", Type: "agent", AgentName: "agentA"}}
 	tests := []struct {
 		name  string
@@ -2047,6 +2078,7 @@ func TestAdvance_ElapsedDeadline(t *testing.T) {
 }
 
 func TestRun_EmptyWorkflow(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{
 		Name:          "empty-wf",
 		Namespace:     "ns",
@@ -2073,6 +2105,7 @@ func TestRun_EmptyWorkflow(t *testing.T) {
 }
 
 func TestBeginExitChain(t *testing.T) {
+	t.Parallel()
 	type exitChain struct {
 		InExitHandler    bool
 		ExitHandlersRan  bool
@@ -2142,6 +2175,7 @@ func TestBeginExitChain(t *testing.T) {
 }
 
 func TestBeginExitChain_HandlersThatAlreadyRanAreNotAnnouncedAgain(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{OnExit: &ExitHandler{Always: "cleanup"}}
 	dag := &DependencyGraph{
 		Nodes:      map[string]*NodeConfig{"cleanup": {ID: "cleanup", Type: "agent", AgentName: "cleanupAgent"}},
@@ -2160,6 +2194,7 @@ func TestBeginExitChain_HandlersThatAlreadyRanAreNotAnnouncedAgain(t *testing.T)
 }
 
 func TestPublishNodeStart_DoesNotPanic(t *testing.T) {
+	t.Parallel()
 	for _, nodeType := range []string{"agent", "workflow", "switch", "loop", "map"} {
 		t.Run(nodeType, func(t *testing.T) {
 			node := &NodeConfig{
@@ -2188,6 +2223,7 @@ func TestPublishNodeStart_DoesNotPanic(t *testing.T) {
 }
 
 func TestPublishNodeResult_DoesNotPanic(t *testing.T) {
+	t.Parallel()
 	cfg := &WorkflowConfig{}
 	dag := &DependencyGraph{Nodes: map[string]*NodeConfig{}, InnerNodes: map[string]bool{}}
 	state := NewExecutionState("wf", "e1")
@@ -2200,6 +2236,7 @@ func TestPublishNodeResult_DoesNotPanic(t *testing.T) {
 }
 
 func TestShortID(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		in   string
@@ -2222,6 +2259,7 @@ func TestShortID(t *testing.T) {
 }
 
 func TestInjectWorkflowStatus_PreservesRunID(t *testing.T) {
+	t.Parallel()
 	state := NewExecutionState("wf", "exec-1")
 	state.NodeOutputs["workflow"]["task_id"] = "task-1"
 	e := &DAGExecutor{state: state}
@@ -2245,6 +2283,7 @@ func TestInjectWorkflowStatus_PreservesRunID(t *testing.T) {
 }
 
 func TestExitHandler_SynchronousDispatchFailure_StillFinalizes(t *testing.T) {
+	t.Parallel()
 	nodes := []*NodeConfig{
 		{ID: "main", Type: "agent", AgentName: "mainAgent"},
 		{ID: "cleanup", Type: "workflow", WorkflowName: "NotDeployedWorkflow"},

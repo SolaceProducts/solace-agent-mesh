@@ -30,6 +30,7 @@ describe("SharedChatProvider", () => {
 
         vi.doMock("@/api/share", () => ({
             getSharedArtifactContent: mockGetSharedArtifactContent,
+            sharedArtifactPath: (shareId: string, filename: string) => `/api/v1/share/${shareId}/artifacts/${filename}`,
             getSharedSessionView: vi.fn(),
             createShareLink: vi.fn(),
             updateShareLink: vi.fn(),
@@ -154,7 +155,7 @@ describe("SharedChatProvider", () => {
             result = await getContext().downloadAndResolveArtifact("test.txt");
         });
 
-        expect(mockGetSharedArtifactContent).toHaveBeenCalledWith("share-abc", "test.txt");
+        expect(mockGetSharedArtifactContent).toHaveBeenCalledWith("share-abc", "test.txt", null);
         expect(result).toEqual(
             expect.objectContaining({
                 name: "test.txt",

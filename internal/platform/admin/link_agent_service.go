@@ -38,6 +38,7 @@ const (
 	errGetLinkAgentWrap       = "get link agent: %w"
 	maxLinkAgentTextField     = 256
 	maxLinkAgentPeers         = 64
+	maxLinkAgentToolScopes    = 64
 	maxLinkWakeHeaders        = 32
 	maxLinkWakeTimeoutSeconds = 86400
 
@@ -45,6 +46,7 @@ const (
 	fieldLinkAgentOwner         = "owner"
 	fieldLinkAgentTeam          = "team"
 	fieldLinkAgentPeers         = "peers"
+	fieldLinkAgentToolScopes    = "allowedToolScopes"
 	fieldLinkAgentTokenSHA256   = "tokenSha256"
 	fieldLinkWakeURL            = "wake.url"
 	fieldLinkWakeTokenURL       = "wake.tokenUrl"
@@ -446,6 +448,7 @@ func (s *LinkAgentService) applyRequest(ctx context.Context, agent *store.LinkAg
 	agent.Owner = boundedLinkText(fieldLinkAgentOwner, req.Owner, problem)
 	agent.Team = boundedLinkText(fieldLinkAgentTeam, req.Team, problem)
 	agent.Peers = linkAgentPeers(agent.ID, req.Peers, problem)
+	agent.AllowedToolScopes = linkAgentAllowedToolScopes(req.AllowedToolScopes, problem)
 	if digest := suppliedLinkTokenDigest(req.TokenSHA256, problem); digest != "" && digest != agent.TokenSHA256 {
 		agent.TokenSHA256, agent.TokenPrefix = digest, ""
 		if err := s.checkTokenDigestFree(ctx, agent, problem); err != nil {
@@ -556,6 +559,25 @@ func linkAgentPeers(agentID string, requested []string, problem func(field, mess
 		}
 	}
 	return peers
+}
+
+func linkAgentAllowedToolScopes(requested []string, problem func(field, message string)) []string {
+	scopes := make([]string, 0, len(requested))
+	if len(requested) > maxLinkAgentToolScopes {
+		problem(fieldLinkAgentToolScopes, fmt.Sprintf("allowedToolScopes lists more than %d scopes", maxLinkAgentToolScopes))
+		return scopes
+	}
+	for _, scope := range requested {
+		switch {
+		case agentlink.ValidateAllowedToolScope(scope) != nil:
+			problem(fieldLinkAgentToolScopes, fmt.Sprintf("scope %q is not a scope: use * or three segments, <category>:<resource>:<verb>, of letters, digits, '_', '-' and '*'", scope))
+		case slices.Contains(scopes, scope):
+			problem(fieldLinkAgentToolScopes, fmt.Sprintf("scope %q is listed more than once", scope))
+		default:
+			scopes = append(scopes, scope)
+		}
+	}
+	return scopes
 }
 
 func (s *LinkAgentService) checkEntrypoint(ctx context.Context, entrypointID string, stored *store.LinkAgent, mayBeLive bool, problem func(field, message string)) error {
@@ -856,26 +878,27 @@ func (s *LinkAgentService) buildResponse(ctx context.Context, a *store.LinkAgent
 	}
 	connect := s.connectDetails(ctx, a.EntrypointID, connects)
 	resp := &LinkAgentResponse{
-		ID:               a.ID,
-		Name:             a.Name,
-		InstanceName:     linkAgentMeshName(a.ID),
-		Description:      a.Description,
-		EntrypointID:     a.EntrypointID,
-		ConnectURL:       connect.url,
-		ConnectPath:      connect.path,
-		TokenPrefix:      a.TokenPrefix,
-		Enabled:          a.Enabled,
-		Owner:            a.Owner,
-		Team:             a.Team,
-		Peers:            append([]string{}, a.Peers...),
-		ShareUserProfile: a.ShareUserProfile,
-		Wake:             redactedLinkWake(a.Wake),
-		DeploymentStatus: deploymentStatus,
-		RuntimeStatus:    s.runtimeStatus(a.ID, deploymentStatus),
-		CreatedBy:        a.CreatedBy,
-		UpdatedBy:        a.UpdatedBy,
-		CreatedTime:      Timestamp(a.CreatedTime),
-		UpdatedTime:      Timestamp(a.UpdatedTime),
+		ID:                a.ID,
+		Name:              a.Name,
+		InstanceName:      linkAgentMeshName(a.ID),
+		Description:       a.Description,
+		EntrypointID:      a.EntrypointID,
+		ConnectURL:        connect.url,
+		ConnectPath:       connect.path,
+		TokenPrefix:       a.TokenPrefix,
+		Enabled:           a.Enabled,
+		Owner:             a.Owner,
+		Team:              a.Team,
+		Peers:             append([]string{}, a.Peers...),
+		ShareUserProfile:  a.ShareUserProfile,
+		Wake:              redactedLinkWake(a.Wake),
+		AllowedToolScopes: append([]string{}, a.AllowedToolScopes...),
+		DeploymentStatus:  deploymentStatus,
+		RuntimeStatus:     s.runtimeStatus(a.ID, deploymentStatus),
+		CreatedBy:         a.CreatedBy,
+		UpdatedBy:         a.UpdatedBy,
+		CreatedTime:       Timestamp(a.CreatedTime),
+		UpdatedTime:       Timestamp(a.UpdatedTime),
 	}
 	isDeployed := deploymentStatus == DisplayStatusDeployed || deploymentStatus == DisplayStatusDeployFailed
 	if !isDeployed || latestDeploy == nil {
@@ -891,6 +914,9 @@ func (s *LinkAgentService) buildResponse(ctx context.Context, a *store.LinkAgent
 	if deployed != nil {
 		if deployed.Peers == nil {
 			deployed.Peers = []string{}
+		}
+		if deployed.AllowedToolScopes == nil {
+			deployed.AllowedToolScopes = []string{}
 		}
 		deployed.DeployedAt = Timestamp(latestDeploy.CreatedTime)
 		deployed.DeployedBy = latestDeploy.CreatedBy
@@ -913,7 +939,7 @@ func (s *LinkAgentService) runtimeStatus(agentID, deploymentStatus string) Runti
 	if s.agentRegistry != nil {
 		instance := linkAgentMeshName(agentID)
 		if s.agentRegistry.Get(instance) != nil {
-			return RunningStatus(s.agentRegistry.RuntimeProblems(instance))
+			return RunningStatus(s.agentRegistry.LinkAgentRuntimeProblems(instance))
 		}
 	}
 	if deploymentStatus == DisplayStatusDeployed {

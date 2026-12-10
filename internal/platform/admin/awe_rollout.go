@@ -180,8 +180,13 @@ func (t *aweStatusTracker) outcome(name, deploymentID string) (done bool, failur
 
 func (t *aweStatusTracker) removeQueues(instance string) error {
 	var errs []error
-	for _, kind := range []string{"a2a", "proxy"} {
-		if err := t.brk.DeprovisionQueue(a2a.QueueName(t.namespace, kind, instance)); err != nil {
+	queues := []string{
+		a2a.QueueName(t.namespace, "a2a", instance),
+		a2a.QueueName(t.namespace, "proxy", instance),
+		a2a.WorkflowStepReplyQueueName(t.namespace, instance),
+	}
+	for _, queue := range queues {
+		if err := t.brk.DeprovisionQueue(queue); err != nil {
 			errs = append(errs, err)
 		}
 	}

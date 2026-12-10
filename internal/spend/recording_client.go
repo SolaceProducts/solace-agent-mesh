@@ -148,13 +148,18 @@ func hasTokens(u llm.Usage) bool {
 }
 
 func (c *recordingClient) settle(req *llm.ChatRequest, end callEnd) {
-	model := cmp.Or(end.model, samapp.SentModelName(req.EffectiveModel(c.boundModel)))
+	c.record(req.Spend, req.EffectiveModel(c.boundModel), end)
+}
+
+func (c *recordingClient) record(attribution *llm.SpendAttribution, requestedModel string, end callEnd) {
+	model := cmp.Or(end.model, samapp.SentModelName(requestedModel))
 	if end.usage == nil {
 		c.missingUsage.note(c.logger, model, end.completed())
 		return
 	}
-	event := NewEvent(req.Spend, model, TokensFromUsage(*end.usage), end.attempts)
+	event := NewEvent(attribution, model, TokensFromUsage(*end.usage), end.attempts)
 	event.CacheWritesReported = new(end.usage.CacheWritesReported)
+	event.ModalityTokens = ModalityTokensFromUsage(*end.usage)
 	c.publisher.Record(event)
 }
 

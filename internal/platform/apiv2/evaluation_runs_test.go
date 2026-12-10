@@ -7,18 +7,25 @@ package apiv2
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/SolaceProducts/solace-agent-mesh/internal/broker"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/dbutil"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/idgen"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/eval"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/platform/store"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/pricing"
 	"github.com/SolaceProducts/solace-agent-mesh/internal/rbac"
+	"github.com/SolaceProducts/solace-agent-mesh/internal/spend"
 )
 
 const rawRunFailure = "agent crashed: connection reset by 10.1.2.3"
@@ -82,6 +89,184 @@ func (f experimentFixture) exec(query string, args ...any) {
 	f.api.t.Helper()
 	if _, err := f.api.core.DB().ExecContext(f.api.t.Context(), query, args...); err != nil {
 		f.api.t.Fatalf("%s: %v", query, err)
+	}
+}
+
+func (f experimentFixture) tracedTrial(runID, trace string, calls map[spend.Surface]bool) {
+	f.api.t.Helper()
+	ctx, db := f.api.t.Context(), f.api.core.DB()
+	exampleID, err := dbutil.QueryVal[string](ctx, db, `SELECT id FROM eval_examples WHERE dataset_id = ?`, f.datasetID)
+	if err != nil {
+		f.api.t.Fatalf("read the dataset's example: %v", err)
+	}
+	if err := store.NewEvalRunResultRepo(db).Create(ctx, &store.EvalRunResult{RunID: runID, ExampleID: exampleID, TraceID: &trace}); err != nil {
+		f.api.t.Fatalf("record trial: %v", err)
+	}
+	var entries []store.SpendLedgerEntry
+	for surface, priced := range calls {
+		e := store.SpendLedgerEntry{
+			ID: idgen.New(), CompletedTime: 1_760_000_000_000, UserID: new(idgen.New()),
+			Surface: string(surface), TraceID: &trace, UncachedInputTokens: 10, OutputTokens: 5,
+			ModelName: new("bare-model"),
+		}
+		if priced {
+			e.ModelName, e.ModelConfigID, e.Cost = nil, new(idgen.New()), &spend.Cost{UncachedInput: 600, Output: 400}
+		}
+		entries = append(entries, e)
+	}
+	if _, err := store.NewSpendLedgerRepo(db).Insert(ctx, entries); err != nil {
+		f.api.t.Fatalf("file spend: %v", err)
+	}
+}
+
+func TestRuns_CostOnEveryRunAndTheGroupLeavesOutTheJudge(t *testing.T) {
+	f := newExperimentFixture(t)
+	experiment := f.createWithModels("cost-experiment", "support_agent", "model-a", "model-b")
+	op := f.trigger(experiment.ID, map[string]any{})
+	runs := f.groupRuns(op.ID)
+	priced, unpriced := runs[0].ID, runs[1].ID
+	f.tracedTrial(priced, "trace-priced", map[spend.Surface]bool{spend.SurfaceAgent: true, spend.SurfaceEvalJudge: false})
+	f.tracedTrial(unpriced, "trace-unpriced", map[spend.Surface]bool{spend.SurfaceAgent: false, spend.SurfaceEvalJudge: true})
+
+	one := pricing.FormatCost(1_000)
+	wantPriced := RunCost{Total: &one, Trials: 1, PricedTrials: 1}
+	wantUnpriced := RunCost{Trials: 1}
+	expectCost := func(where string, got *RunCost, want RunCost) {
+		t.Helper()
+		if got == nil {
+			t.Errorf("%s: cost = null, want %+v", where, want)
+			return
+		}
+		if derefOrEmpty(got.Total) != derefOrEmpty(want.Total) || (got.Total == nil) != (want.Total == nil) ||
+			got.Trials != want.Trials || got.PricedTrials != want.PricedTrials {
+			t.Errorf("%s: cost = total %v, %d of %d trials priced; want total %v, %d of %d",
+				where, got.Total, got.PricedTrials, got.Trials, want.Total, want.PricedTrials, want.Trials)
+		}
+	}
+
+	rec := f.api.call(http.MethodGet, runGroupsPath+"/"+op.ID, nil)
+	expectStatus(t, rec, http.StatusOK)
+	group := decodeData[RunGroup](t, rec)
+	expectCost("run group", group.Cost, RunCost{Total: &one, Trials: 2, PricedTrials: 1})
+	for _, run := range group.Runs {
+		want := map[string]RunCost{priced: wantPriced, unpriced: wantUnpriced}[run.ID]
+		expectCost("run group's run "+run.ID, run.Cost, want)
+	}
+	var raw struct {
+		Data struct {
+			Runs []struct {
+				Cost map[string]any `json:"cost"`
+			} `json:"runs"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("decode run group: %v", err)
+	}
+	for _, run := range raw.Data.Runs {
+		for _, field := range []string{"total", "trials", "pricedTrials"} {
+			if _, present := run.Cost[field]; !present {
+				t.Errorf("a run's cost leaves out %s, want every field present, null when unknown", field)
+			}
+		}
+	}
+
+	listed := decodeList[RunGroupSummary](t, f.api.call(http.MethodGet, runGroupsPath, nil)).Data
+	if len(listed) != 1 || listed[0].ID != op.ID {
+		t.Fatalf("listed run groups = %+v, want only %s", listed, op.ID)
+	}
+	expectCost("listed run group", listed[0].Cost, RunCost{Total: &one, Trials: 2, PricedTrials: 1})
+
+	expectCost("get run", decodeData[Run](t, f.api.call(http.MethodGet, runsPath+"/"+priced, nil)).Cost, wantPriced)
+	for _, run := range decodeList[Run](t, f.api.call(http.MethodGet, experimentsPath+"/"+experiment.ID+"/runs", nil)).Data {
+		want := map[string]RunCost{priced: wantPriced, unpriced: wantUnpriced}[run.ID]
+		expectCost("listed run "+run.ID, run.Cost, want)
+	}
+	cancelled := f.api.call(http.MethodPut, runsPath+"/"+unpriced+"/cancel", nil)
+	expectStatus(t, cancelled, http.StatusOK)
+	expectCost("cancelled run", decodeData[Run](t, cancelled).Cost, wantUnpriced)
+}
+
+func TestRuns_CostIsNullOnEveryRouteWhenItCannotBeShown(t *testing.T) {
+	cases := map[string]struct {
+		scopes      []string
+		breakLedger func(experimentFixture)
+	}{
+		"a caller without read_usage": {scopes: []string{rbac.ScopeEvaluationRead, rbac.ScopeEvaluationInvoke}},
+		"the ledger lookup failing": {breakLedger: func(f experimentFixture) {
+			f.exec(`ALTER TABLE token_spend_ledger RENAME TO token_spend_ledger_unreachable`)
+		}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newExperimentFixture(t)
+			experiment := f.createWithModels("hidden-cost", "support_agent", "model-a")
+			op := f.trigger(experiment.ID, map[string]any{})
+			runID := f.groupRuns(op.ID)[0].ID
+			f.tracedTrial(runID, "trace-hidden", map[spend.Surface]bool{spend.SurfaceAgent: true})
+			f.exec(`UPDATE eval_run_results SET total_tokens = 15`)
+			if tc.breakLedger != nil {
+				tc.breakLedger(f)
+			}
+			api := f.api.apiClient
+			if tc.scopes != nil {
+				api = api.as(tc.scopes...)
+			}
+			get := func(method, path string) *httptest.ResponseRecorder {
+				t.Helper()
+				rec := api.call(method, path, nil)
+				expectStatus(t, rec, http.StatusOK)
+				return rec
+			}
+			expectNull := func(route string, cost any) {
+				t.Helper()
+				if !reflect.ValueOf(cost).IsNil() {
+					t.Errorf("%s: cost = %v, want null", route, cost)
+				}
+			}
+
+			group := decodeData[RunGroup](t, get(http.MethodGet, runGroupsPath+"/"+op.ID))
+			expectNull("getRunGroup", group.Cost)
+			expectNull("getRunGroup's run", group.Runs[0].Cost)
+			for _, g := range decodeList[RunGroupSummary](t, get(http.MethodGet, runGroupsPath)).Data {
+				expectNull("listRunGroups", g.Cost)
+			}
+			expectNull("getRun", decodeData[Run](t, get(http.MethodGet, runsPath+"/"+runID)).Cost)
+			for _, r := range decodeList[Run](t, get(http.MethodGet, experimentsPath+"/"+experiment.ID+"/runs")).Data {
+				expectNull("listRuns", r.Cost)
+			}
+			for _, r := range decodeList[RunResult](t, get(http.MethodGet, fmt.Sprintf(resultsOfRunFormat, runID))).Data {
+				expectNull("listRunResults", r.Cost)
+			}
+			expectNull("cancelRun", decodeData[Run](t, get(http.MethodPut, runsPath+"/"+runID+"/cancel")).Cost)
+		})
+	}
+}
+
+func TestRunResults_AnAgentTrialCarriesItsOwnCostWithoutTheJudge(t *testing.T) {
+	f := newExperimentFixture(t)
+	experiment := f.createWithModels("agent-trial-cost", "support_agent", "model-a", "model-b")
+	runs := f.groupRuns(f.trigger(experiment.ID, map[string]any{}).ID)
+	priced, unpriced := runs[0].ID, runs[1].ID
+	f.tracedTrial(priced, "trace-priced", map[spend.Surface]bool{spend.SurfaceAgent: true, spend.SurfaceEvalJudge: true})
+	f.tracedTrial(unpriced, "trace-unpriced", map[spend.Surface]bool{spend.SurfaceAgent: false})
+	if _, err := f.api.core.DB().ExecContext(t.Context(), `UPDATE eval_run_results SET total_tokens = 15`); err != nil {
+		t.Fatalf("record the agents' token counts: %v", err)
+	}
+
+	costOf := func(runID string) *string {
+		t.Helper()
+		results := decodeList[RunResult](t, f.api.call(http.MethodGet, fmt.Sprintf(resultsOfRunFormat, runID), nil)).Data
+		if len(results) != 1 {
+			t.Fatalf("run %s has %d results, want 1", runID, len(results))
+		}
+		return results[0].Cost
+	}
+
+	if got, want := costOf(priced), pricing.FormatCost(1_000); got == nil || *got != want {
+		t.Errorf("priced agent trial cost = %v, want %s: its own calls, not the judge's", got, want)
+	}
+	if got := costOf(unpriced); got != nil {
+		t.Errorf("agent trial with an unpriced call cost = %s, want null", *got)
 	}
 }
 

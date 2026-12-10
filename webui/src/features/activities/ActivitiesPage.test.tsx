@@ -100,6 +100,8 @@ const openTask = async (user: ReturnType<typeof userEvent.setup>, taskText: stri
     return screen.findByTestId("task-detail-panel");
 };
 
+const eventsLine = (count: number) => (_content: string, element: Element | null) => element?.tagName === "P" && element.textContent === `Events: ${count}`;
+
 describe("ActivitiesPage artifact fetch", () => {
     let apiGetSpy: ReturnType<typeof vi.spyOn>;
 
@@ -206,8 +208,8 @@ describe("ActivitiesPage task-logger list", () => {
         });
 
         await screen.findByText("Second REST task");
-        expect(screen.getByText("Events: 3")).toBeInTheDocument();
-        expect(screen.getByText("Events: 12")).toBeInTheDocument();
+        expect(screen.getByText(eventsLine(3))).toBeInTheDocument();
+        expect(screen.getByText(eventsLine(12))).toBeInTheDocument();
     });
 
     test("names the user each listed task ran as", async () => {
@@ -333,8 +335,8 @@ describe("ActivitiesPage task-logger list", () => {
         });
 
         await screen.findByText("Task one");
-        expect(screen.getByText("Events: 9")).toBeInTheDocument();
-        expect(screen.queryByText("Events: 3")).not.toBeInTheDocument();
+        expect(screen.getByText(eventsLine(9))).toBeInTheDocument();
+        expect(screen.queryByText(eventsLine(3))).not.toBeInTheDocument();
     });
 
     test("Refresh button refetches the task list", async () => {
@@ -422,7 +424,7 @@ describe("ActivitiesPage session list and task details panel", () => {
 
         const session = sessionRowOf("Second turn");
         expect(within(session).getByTestId("session-list-item-turns")).toHaveTextContent("2 turns");
-        expect(within(session).getByText("Events: 10")).toBeInTheDocument();
+        expect(within(session).getByText(eventsLine(10))).toBeInTheDocument();
         expect(within(sessionRowOf("Other session")).getByTestId("session-list-item-turns")).toHaveTextContent("1 turn");
 
         await user.click(within(session).getByRole("button", { expanded: false }));
@@ -509,7 +511,7 @@ describe("ActivitiesPage session list and task details panel", () => {
             return Promise.resolve(url.includes("/api/v1/tasks") ? { data: [] } : { artifacts: [], nextPage: null });
         });
         await user.type(input, " t-1 ");
-        await waitFor(() => expect(tasksRequestUrls(apiGetSpy).at(-1)).toContain("search=t-1"));
+        await waitFor(() => expect(tasksRequestUrls(apiGetSpy)).toContainEqual(expect.stringContaining("search=t-1")));
         expect(tasksRequestUrls(apiGetSpy).filter((url: string) => url.includes("search=")).length).toBe(1);
         await waitFor(() => expect(screen.getAllByText("Second turn")).toHaveLength(2));
         expect(tasksRequestUrls(apiGetSpy).at(-1)).toContain("sessionIds=sess-a");
@@ -975,7 +977,7 @@ describe("ActivitiesPage token usage", () => {
         queryClient.clear();
     });
 
-    test("a session row sums its turns and sub-tasks, each task row shows its own, and a row without usage shows none", async () => {
+    test("a session row sums its turns and sub-tasks, a task row sums itself and its sub-tasks, and a row without usage shows none", async () => {
         routeGet(apiGetSpy, {
             tasks: [
                 { ...taskRow("turn-2", "Second turn", { lastActivityTime: "2026-01-01T00:01:00Z" }), sessionId: "sess-a", totalInputTokens: 1200, totalOutputTokens: 300 },
@@ -995,11 +997,53 @@ describe("ActivitiesPage token usage", () => {
         expect(within(sessionRowOf("No usage")).queryByTestId("session-list-item-tokens")).not.toBeInTheDocument();
 
         await user.click(within(session).getByRole("button", { expanded: false }));
-        expect(within(taskRowOf("Second turn")).getByTestId("task-list-item-tokens").textContent).toBe("1.2K300");
+        const parentTokens = within(taskRowOf("Second turn")).getByTestId("task-list-item-tokens");
+        expect(parentTokens.textContent).toBe("1.3K305");
+        expect(parentTokens).toHaveAttribute("title", "Tokens: 1,555 total · 1,250 sent (prompt, cached input included) · 305 received (completion)\nSub-tasks are included. This task alone: 1,200 sent · 300 received.");
         expect(within(taskRowOf("First turn")).queryByTestId("task-list-item-tokens")).not.toBeInTheDocument();
 
         await user.click(within(taskRowOf("Second turn")).getByTitle("Expand sub-tasks"));
-        expect(within(taskRowOf("Delegated work")).getByTestId("task-list-item-tokens").textContent).toBe("505");
+        const subTaskTokens = within(taskRowOf("Delegated work")).getByTestId("task-list-item-tokens");
+        expect(subTaskTokens.textContent).toBe("505");
+        expect(subTaskTokens).toHaveAttribute("title", "Tokens: 55 total · 50 sent (prompt, cached input included) · 5 received (completion)");
+    });
+
+    test("a session row adds up its tasks' recorded cost, a task row adds its sub-tasks' to its own, and a row with no recorded spend shows none", async () => {
+        routeGet(apiGetSpy, {
+            tasks: [
+                { ...taskRow("turn-2", "Second turn", { lastActivityTime: "2026-01-01T00:01:00Z" }), sessionId: "sess-a", traceId: "trace-2" },
+                { ...taskRow("sub-1", "Delegated work"), sessionId: "sess-a", parentTaskId: "turn-2", traceId: "trace-2" },
+                { ...taskRow("old", "Before the upgrade"), sessionId: "sess-b" },
+            ],
+        });
+        const recordedCosts = {
+            data: [
+                { taskId: "turn-2", traceId: "trace-2", cost: "0.0400000000", calls: 2, unpricedCalls: 0 },
+                { taskId: "sub-1", traceId: "trace-2", cost: "0.0100000000", calls: 3, unpricedCalls: 1 },
+            ],
+        };
+        const postSpy = vi.spyOn(api.platform, "post").mockImplementation((() => Promise.resolve(recordedCosts)) as unknown as typeof api.platform.post);
+        const user = userEvent.setup();
+        renderActivitiesPage();
+
+        await screen.findByText("Second turn");
+        const session = sessionRowOf("Second turn");
+        const sessionCost = await within(session).findByTestId("sessionListItemCost");
+        expect(sessionCost.textContent).toBe("Cost: $0.050+");
+        expect(sessionCost).toHaveAttribute("title", "Cost: $0.05 for 4 model calls. 1 model call to a model with no price set is left out.");
+        expect(postSpy).toHaveBeenCalledExactlyOnceWith("/api/internal/platform/usage/taskCosts", { traceIds: ["trace-2"] });
+        expect(within(sessionRowOf("Before the upgrade")).queryByTestId("sessionListItemCost")).not.toBeInTheDocument();
+
+        await user.click(within(session).getByRole("button", { expanded: false }));
+        const parentCost = within(taskRowOf("Second turn")).getByTestId("taskListItemCost");
+        expect(parentCost.textContent).toBe("Cost: $0.050+");
+        expect(parentCost).toHaveAttribute("title", "Cost: $0.05 for 4 model calls. 1 model call to a model with no price set is left out.\nSub-tasks are included. This task alone: $0.040.");
+        await user.click(within(taskRowOf("Second turn")).getByTitle("Expand sub-tasks"));
+        expect(within(taskRowOf("Delegated work")).getByTestId("taskListItemCost").textContent).toBe("Cost: $0.010+");
+
+        await user.click(screen.getByTestId("refresh-tasks"));
+        await waitFor(() => expect(postSpy).toHaveBeenCalledTimes(2));
+        postSpy.mockRestore();
     });
 
     test("shows the list's token totals even when the row is already in the task store without them", async () => {
